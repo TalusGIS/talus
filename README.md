@@ -184,10 +184,9 @@ Copyright © 2026 Talus GIS LLC. The core is licensed under the GNU Affero Gener
 - **Talus+ modules and AI assists:** proprietary, run by Talus GIS LLC.
 - **The "Talus GIS" name:** U.S. trademark application pending (Serial No. 50129159), owned by Talus GIS LLC.
 
-Talus doesn't accept outside code contributions. It's maintained by one person today, and like SQLite it doesn't take
-code from outside. Bug reports, feature requests and notes on how Talus works with other software are welcome, as
-issues, in Discussions or by email. See [CONTRIBUTING.md](CONTRIBUTING.md). Why nothing can turn off an installed
-Talus is in the [FAQ](docs/faq.md#can-talus-be-turned-off-once-we-have-it).
+Like SQLite, Talus doesn't accept outside code contributions. Bug reports, feature requests and notes on how Talus
+works with other software are welcome, as issues, in Discussions or by email. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Why nothing can turn off an installed Talus is in the [FAQ](docs/faq.md#can-talus-be-turned-off-once-we-have-it).
 
 ## Under the hood
 

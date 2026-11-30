@@ -66,8 +66,8 @@ file is pinned by content digest. Dependencies are kept current automatically in
 repository where Talus is developed, and the third-party CI action the published workflows use is
 pinned by commit hash.
 
-There is also no untrusted-contributor path: Talus is maintained by one person and takes no outside
-code (the SQLite model — outside pull requests are declined automatically), so the most common real-world
+There is also no untrusted-contributor path: Talus takes no outside code (the SQLite
+model — outside pull requests are declined automatically), so the most common real-world
 open-source supply-chain compromise — a hijacked contributor — has no ingress.
 
 The honest remaining gap: release images are not yet cryptographically signed (no

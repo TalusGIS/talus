@@ -5,16 +5,16 @@ anything, because our contribution model is deliberately unusual.
 
 ## Talus does not accept outside code contributions
 
-Talus is **maintained by one person today**, and takes no outside code by design. Every capability in this codebase went through a
+Talus takes no outside code, by design. Every capability in this codebase went through a
 written design decision before a line of code was written, ships with its own verification
 sweep and security negative-tests, and is built against a deliberately narrow product thesis
-(see the README). That discipline — one owner, decision-doc-before-code, a security review of
-every change — *is* the engineering model, and drive-by code changes don't compose with it.
+(see the README). That discipline — decision-doc-before-code, a security review of every change —
+*is* the engineering model, and drive-by code changes don't compose with it.
 
 There is also a legal dimension: the platform core is AGPLv3 with commercial licensing
 available, and that dual-licensing arrangement requires a **single copyright holder with
 complete rights over the codebase**. Accepting outside code would require contributor license
-agreements and review overhead that a solo project is better off without.
+agreements and review overhead that this project is better off without.
 
 **Pull requests are therefore closed automatically**, regardless of quality — it's policy,
 not a judgment of your work. (The precedent here is SQLite, which has operated this way,

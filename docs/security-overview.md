@@ -269,8 +269,8 @@ change**:
   (no downstream vendor can take it closed). This is a control the closed alternative it replaces structurally
   cannot offer: with a proprietary product you are trusting a vendor's *assertion*; here you can verify the
   *artifact*.
-- **No untrusted-contributor code path.** Talus is **solo-maintained by design and accepts no outside code
-  contributions** (the SQLite model — pull requests are closed automatically); every change lands through a
+- **No untrusted-contributor code path.** Talus **accepts no outside code contributions, by design** (the SQLite
+  model — pull requests are closed automatically); every change lands through a
   written design decision and a per-change security gate. The most common real-world open-source supply-chain
   compromise — a malicious or hijacked *contributor* getting code into the project — has no ingress here:
   there is a single accountable copyright holder, not an open commit bit. (Bug reports and private security
