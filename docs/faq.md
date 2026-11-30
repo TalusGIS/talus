@@ -94,25 +94,19 @@ implementation is reviewed, and the verification suite in this repository is the
 public face. Judge the result by the running system: fail-closed, audited, and testable on your
 own install.
 
-## Talus is one person. What happens if that person stops?
+## Can Talus be turned off once we have it?
 
-Today Talus GIS is one person: a 25-year GIS practitioner, who directs the work
-and answers the mail. The plan is to add people as revenue allows. Until then, this is what protects
-you if that person is unavailable:
+No. Once Talus is installed, nothing can turn it off:
 
-- **Your data stays yours.** Your data stays in PostgreSQL on your own server, cannot be turned off,
-  and continues to function as usual. ArcGIS Pro and QGIS read every layer through the standard doors,
-  so you can save a copy in any format they write.
+- **Your data stays yours.** Your data stays in PostgreSQL on your own server and continues to function as
+  usual. ArcGIS Pro and QGIS read every layer through the standard doors, so you can save a copy in any
+  format they write.
 - **Nothing checks in with us.** There is no license server and no update check. An installed server
-  keeps running whether or not Talus GIS exists.
+  keeps running on its own.
 - **The core is open source.** Under the AGPLv3 you, or anyone you hire, can read the code, fix it and
   run it for as long as you like.
-- **Talus+ keeps working.** When a Talus+ term ends, nothing installed is disabled.
-- **The operations are documented.** Installing, upgrading, backing up and restoring each have
-  documentation in `docs/`, so the next person does not start from nothing.
-
-What this cannot cover: if development stopped, new features and security fixes would stop until
-someone else picked the code up. We would rather you knew that going in.
+- **Talus+ keeps working.** When a Talus+ term ends, nothing installed is disabled. The AI assists,
+  which run on our service, pause until you renew.
 
 ## Deployment and scale
 

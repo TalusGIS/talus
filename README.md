@@ -186,8 +186,8 @@ Copyright © 2026 Talus GIS LLC. The core is licensed under the GNU Affero Gener
 
 Talus doesn't accept outside code contributions. It's maintained by one person today, and like SQLite it doesn't take
 code from outside. Bug reports, feature requests and notes on how Talus works with other software are welcome, as
-issues, in Discussions or by email. See [CONTRIBUTING.md](CONTRIBUTING.md). What being one person means for you, and
-what protects you, is in the [FAQ](docs/faq.md#talus-is-one-person-what-happens-if-that-person-stops).
+issues, in Discussions or by email. See [CONTRIBUTING.md](CONTRIBUTING.md). Why nothing can turn off an installed
+Talus is in the [FAQ](docs/faq.md#can-talus-be-turned-off-once-we-have-it).
 
 ## Under the hood
 
