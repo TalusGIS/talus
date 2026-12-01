@@ -3,6 +3,39 @@
 All notable changes to Talus GIS are documented here. Versions follow semantic
 versioning; entries describe the product surface, not internal development history.
 
+## v1.2.0 (2026-12-01)
+
+Optional release notices, the right version on Admin → Health, and a tighter check on one layer setting. **A new
+api image and a database migration.**
+
+### ★ Read before upgrading
+
+- **Upgrade by the standard procedure** in `docs/upgrade-runbook.md`, from 1.1.0, 1.1.1, 1.1.2 or 1.1.3. Take the
+  `pg_dump -Fc` its first step asks for: this release adds a database migration, which the procedure applies.
+- **Talus+ needs the 1.2.0 bundle.** An earlier bundle is refused.
+
+### Added
+
+- **Release notices, off unless you turn them on.** An administrator can let the server ask GitHub once a day
+  whether a newer Talus release exists. Nothing about your server is sent. When one is out, administrators see it on
+  **Admin → Health**, with links to its release notes and the upgrade steps, and a small dot on the Admin tab. A new
+  install asks during setup; an upgraded install asks on Admin → Health. Security fixes go to the latest release
+  only, so it is worth knowing when one appears.
+
+### Fixed
+
+- **Admin → Health shows the release you are running.** Earlier releases showed "Talus 0.1.0" there and in the
+  server's logs.
+- **Reading which field titles a layer's pop-ups now requires being able to view the layer.** A signed-in user who
+  could not view a layer could read the name of that one column.
+
+### Changed
+
+- **Documentation:** the FAQ and the security overview describe release notices; `SECURITY.md` says security fixes
+  go to the latest release; `docs/design/` gains five design notes and a glossary of the terms used in code
+  comments; a correction to the database-pull guide.
+- **Updated Python dependencies**, among them FastAPI, Pillow and pyarrow.
+
 ## v1.1.3 (2026-11-25)
 
 Two small changes to maps. **A new api image. No database migration.**
