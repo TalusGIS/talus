@@ -655,7 +655,7 @@ async def transfer_group(
 # group-owner, or admin. This is the EXISTING share permission surfaced from the group page — it
 # writes the same `shared_group` tuple the item's own share dialog does, additively (never the
 # full-replace set_object_shares, which would clobber the item's other group shares). NOT a
-# content-UPLOAD surface (drift fence) — the item must already exist and be owned by the caller.
+# content-UPLOAD surface, deliberately — the item must already exist and be owned by the caller.
 
 ShareableType = Literal["layer", "web_map", "raster"]
 

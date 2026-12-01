@@ -134,7 +134,9 @@ class Settings(BaseSettings):
 
     # Observability / logging.
     environment: str = "development"        # development | staging | production
-    service_version: str = "0.1.0"          # surfaced on every log line
+    # The release this server is: set by the api image (SERVICE_VERSION, from the build's TALUS_VERSION),
+    # shown on Admin → Health and on every log line. Outside an image nothing names a release, so "dev".
+    service_version: str = "dev"
     # None => derive from environment (JSON unless development). Override via LOG_JSON_FORMAT.
     log_json_format: bool | None = None
 

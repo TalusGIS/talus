@@ -18,7 +18,7 @@ function SearchGlyph() {
  * The PUBLIC Open Data catalog (Talus 33) — a searchable list of the org's curated public datasets,
  * for anonymous visitors AND signed-in staff. Deliberately its OWN lightweight surface, not the
  * authenticated CatalogView (which carries favorites / manage / scopes that have no place on a public
- * page). Title/keyword/abstract search only — no taxonomy (drift fence; a faceted filter is a later
+ * page). Title/keyword/abstract search only — no taxonomy (on purpose; a faceted filter is a later
  * add now that T31 keywords exist). Reads are optional-auth: anon sees the public subset.
  */
 export default function OpenDataView() {

@@ -7,7 +7,7 @@ Read-only operational reports an admin reads in-portal AND downloads as CSV:
     Users-tab gather (`users.gather_human_users`) so the two can never drift.
 
 Counts + tables only — NO charts, NO dashboard builder, NO BI over the GIS data (decision-admin-reports
-§1 drift fence). `?format=csv` returns the same rows as a download. Every route behind _require_admin.
+§1: kept out of scope on purpose). `?format=csv` returns the same rows as a download. Every route behind _require_admin.
 """
 import csv
 import io

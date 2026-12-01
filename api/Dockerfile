@@ -96,6 +96,10 @@ RUN pip install -r requirements.txt
 ARG TALUS_RELEASE=0
 ARG TALUS_VERSION=dev
 ARG TALUS_THIRD_PARTY_CHECK=enforce
+# The running server reports the same release: Admin → Health and every log line read SERVICE_VERSION.
+# Without this line a release image reported the settings default instead of its own version. An image
+# built without --build-arg TALUS_VERSION says "dev", which is the truth about it.
+ENV SERVICE_VERSION=${TALUS_VERSION}
 COPY third_party_notices/ ./third_party_notices/
 RUN export TALUS_RELEASE="$TALUS_RELEASE" TALUS_THIRD_PARTY_CHECK="$TALUS_THIRD_PARTY_CHECK" \
  && python3 -m third_party_notices check \

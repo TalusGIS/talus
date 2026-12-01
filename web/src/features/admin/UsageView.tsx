@@ -25,7 +25,7 @@ import {
 /**
  * Admin → Usage (Talus 29; renamed from ReportsView by handoff-admin-1a §1). Operational reporting: a content inventory + sharing breakdown, and the
  * member roster — each viewable as a table and downloadable as CSV. Counts + tables ONLY: no charts,
- * no dashboard builder, no BI over the GIS data (the drift fence). Admin-gated
+ * no dashboard builder, no BI over the GIS data (kept out of scope on purpose). Admin-gated
  * server-side; this screen sits behind RequireAdmin.
  */
 type ReportKind =

@@ -2,7 +2,7 @@
 # Invariant (Talus+ AI, decision-ai-substrate.md §4) — the AI module is gated on the signed licence's
 # MODULE LIST, never on within_term, and every AI door is authenticated.
 #
-# The trap this guards (kickoff §0.4): the licensing model says "AI service = term", and a builder
+# The trap this guards: the licensing model says "AI service = term", and a builder
 # reading that beside entitlement.py's bolded rule reaches for `within_term` to gate the module.
 # Wrong twice — the module gates like every other module (signed_and_valid + "ai" in modules); the
 # SERVICE ends because the gateway token expires. So an EXPIRED-term licence that grants "ai" must

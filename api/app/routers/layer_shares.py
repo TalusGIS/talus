@@ -37,6 +37,7 @@ from ..authz import (
     manage_allowed,
     set_object_public,
     set_object_shares,
+    view_allowed,
 )
 from ..db import get_db
 from ..models.edit_ops import EditOps
@@ -572,7 +573,7 @@ async def set_layer_attachments_enabled(
 # column in the attribute table; a NULL means "unset" (the read path derives a first-text-field default —
 # /me/layers.displayField carries the EFFECTIVE value, this endpoint the RAW one so the star reflects only an
 # explicit choice). Write is MANAGE (owner/admin, fork F4) — moving the name field alters the layer for
-# everyone in every map, a config act; a viewer/editor sees the filled star (GET is open, returns canManage)
+# everyone in every map, a config act; a viewer/editor sees the filled star (GET needs view, returns canManage)
 # but can't move it (PUT 403s). The starred name is validated to a REAL field of the layer at set time (fork
 # F6), mirroring the geocoder address-field check.
 
@@ -612,7 +613,7 @@ async def _is_real_layer_field(conn: AsyncConnection, layer_id: str, field: str)
 
 @router.get(
     "/layers/{layer_id}/display-field",
-    summary="A layer's RAW display field + whether this caller may change it",
+    summary="A layer's RAW display field + whether this caller may change it (view-gated)",
 )
 async def get_layer_display_field(
     layer_id: str,
@@ -620,10 +621,18 @@ async def get_layer_display_field(
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> LayerDisplayField:
-    # Open to any authenticated caller (like public-share): a viewer/editor SEES which column is starred and
-    # that they can't move it (canManage=false). No manage gate on the read — the field name isn't sensitive
-    # (the /columns schema already exposes every field name to viewers).
+    # Any caller who may VIEW the layer may read which column is starred, and learns from canManage that
+    # they cannot move it. A viewer already reads every column name through /columns, so the read needs
+    # no manage gate; it does need the same view gate /columns has, because the reply is a column name.
     await _require_registered(conn, layer_id)
+    if not await view_allowed(user, layer_id):
+        log.info(
+            "authz_rejected", capability=f"{layer_id}:view",
+            reason="no_view_access", user_id=str(user.id),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail=f"not authorized to view {layer_id}"
+        )
     async with conn.cursor() as cur:
         await cur.execute(
             "SELECT display_field FROM platform.layers WHERE layer_id = %s", (layer_id,)

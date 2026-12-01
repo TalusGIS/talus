@@ -501,7 +501,7 @@ export function UseInContent({
   )
 }
 
-/** The honest inline gates (kickoff §3.2): real layer state, plainly stated. */
+/** The honest inline gates: real layer state, plainly stated. */
 function Gates({ layer, editingOn }: { layer: MyLayer; editingOn: boolean | null }) {
   return (
     <>

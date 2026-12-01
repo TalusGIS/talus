@@ -367,7 +367,7 @@ const EMPTY_COPY: Record<Scope, string> = {
 }
 
 /** The 'all' scope with nothing narrowing it is the first screen of every fresh install — the
- * catalog ships empty by ruling (no seed data; the user brings their own), so it names the next
+ * catalog ships empty by design (no seed data; the user brings their own), so it names the next
  * step instead of dead-ending, the way the Maps facet already does. Gated on `canImport` because
  * "Import data" is publisher-only: naming a control a viewer cannot see would be a worse dead end
  * than the plain sentence. */

@@ -16,7 +16,7 @@ nothing: the rows live behind the table's own OpenFGA gate.
 same key that gates fields authoring), AND the author must be able to view the related table at
 create time (404-shaped when they can't — a create must not confirm a hidden table exists).
 
-**Fences (North Star, nonspatial arc):** documented-FK only — no PG constraint is created, no
+**Deliberate limits:** documented-FK only — no PG constraint is created, no
 cascade, no relationship classes, no editing through a relate. Cardinality is a display label.
 Key pairs are IMMUTABLE after create (rekey = delete + re-add, mirroring layer_fields' immutable
 field_key) so a relate can never silently re-point.

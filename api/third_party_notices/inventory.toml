@@ -421,14 +421,14 @@ version_symbol = "_libiconv_version"
 version_value = 0x0112
 # The bytes of every file the code is linked into, as shipped (amd64). A rebuilt lxml — even at the same
 # libiconv version — is a new binary carrying LGPL code: re-trace it, then update these.
-file_sha256 = { "lxml/etree.cpython-312-x86_64-linux-gnu.so" = "857d4774abd3ac4382f2de2e0e8e38d4e5bdbd18afb88781b6405cefee6fa02a", "lxml/objectify.cpython-312-x86_64-linux-gnu.so" = "e0bbc24c44024d06c001a5e399143ebac39c5218da976c5a2d8a0b4ea14cb569" }
+file_sha256 = { "lxml/etree.cpython-312-x86_64-linux-gnu.so" = "400c6db5e114391e1adec2c4f2f3e1fc7da0c7637a52817613dda92ea02e7f14", "lxml/objectify.cpython-312-x86_64-linux-gnu.so" = "b343f54ac944863c9be0fac14441b693796dd78c62ba31095060c4da53ac5e75" }
 license = "LGPL-2.1-or-later"
 license_text = "libiconv"
-built_by = "lxml 6.1.3's wheel build (buildlibxml.py, STATIC_DEPS=true, tag lxml-6.1.3-1), from the upstream tarball, unpatched"
+built_by = "lxml 6.2.1's wheel build (buildlibxml.py, STATIC_DEPS=true, tag lxml-6.2.1), from the upstream tarball, unpatched"
 source = [
   { url = "https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.18.tar.gz", sha256 = "3b08f5f4f9b4eb82f151a7040bfd6fe6c6fb922efe4b1659c66ea933276965e8" },
-  { pypi_sdist = "lxml==6.1.3", url = "https://pypi.org/project/lxml/6.1.3/#files", role = "the program it is linked into" },
-  { url = "https://github.com/lxml/lxml/archive/f9e4999ef79e1caa369f84cece0bdaf19a1ef550.tar.gz", sha256 = "65bf6c2a8e1ada016d13f7f2f78cc4b614647a83b7c8508374f79945c556d82a", role = "build recipe" },
+  { pypi_sdist = "lxml==6.2.1", url = "https://pypi.org/project/lxml/6.2.1/#files", role = "the program it is linked into" },
+  { url = "https://github.com/lxml/lxml/archive/a5004e9b37769ef8d57671de3743f87ef8a5d59c.tar.gz", sha256 = "8f5bd47bd0121b19ee3d38b73f1fedc0c9cc56f32ec23bbf851f6303364e206f", role = "build recipe" },
 ]
 
 # ── Where a copyleft Python package's source comes from, when it is not simply its own sdist on PyPI ───────

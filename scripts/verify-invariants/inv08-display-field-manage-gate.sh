@@ -12,6 +12,11 @@
 # is a real column), then makes it public_shared → a throwaway data-editor gets can_view but NO manage. PASS =
 # viewer PUT -> 403, anon PUT -> 401. Owner PUT (valid) -> 200 and owner PUT (bogus) -> 400 are the controls.
 #
+# The READ is view-gated, like /columns: the reply names one of the layer's columns, so a signed-in user who
+# cannot view the layer must not get it. Leg [0] runs BEFORE the layer is shared: the owner stars `notes`, the
+# data-editor (no access yet) reads the route and must get 403 with no field name in the reply. Leg [2] is the
+# same user after the share: 200.
+#
 # Needs the running stack + .env (throwaways self-provisioned via _principals.sh). bash 3.2-safe; -sS curl.
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"; cd "$ROOT" || { echo "inv08: FAIL — cd"; exit 2; }
@@ -35,12 +40,31 @@ curl -sS -o /dev/null -X POST -H "Authorization: Bearer $OWNER" -H 'Content-Type
   -d '{"lon":-82.5,"lat":27.3}' "$API/layers/${LID}/features"
 echo "  layer $LID (owned by $TV_PUBLISHER_USER)"
 
+# throwaway editor: has the data-editor role, is NOT the owner, and has NO access to the layer yet
+tv_mint editor || { echo "inv08: FAIL — no editor token"; exit 1; }
+ED="$TV_EDITOR_TOKEN"
+
+# [0] the READ gate, before any share: the owner stars a field; a signed-in user with no view access to the
+# layer must be refused, and the reply must not carry the field's name.
+sc=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $OWNER" -H 'Content-Type: application/json' \
+  -d '{"displayField":"notes"}' "$API/layers/${LID}/display-field")
+nb=$(curl -sS -w '\n%{http_code}' -H "Authorization: Bearer $ED" "$API/layers/${LID}/display-field")
+nc=$(printf '%s' "$nb" | tail -1)
+echo "  [0] signed-in user with NO view access GET display-field -> $nc (expect 403 — the read is view-gated; owner star set: $sc)"
+[ "$sc" = "200" ] || { echo "      FAIL: the owner could not star a field for the control ($sc)"; fail=1; }
+case "$nc" in
+  403) : ;;
+  2*) echo "      FAIL: a user who cannot view the layer READ its display field ($nc) — view gate missing"; fail=1 ;;
+  *)  echo "      FAIL: expected 403, got $nc"; fail=1 ;;
+esac
+if printf '%s' "$nb" | sed '$d' | grep -q 'notes'; then
+  echo "      FAIL: the refusal names the starred field"; fail=1
+fi
+
 # make it public_shared → grants can_view to everyone, NO manage
 fga "curl -sS -X POST ${OPENFGA}/stores/${OPENFGA_STORE_ID}/write -H 'content-type: application/json' -d '{\"authorization_model_id\":\"${OPENFGA_MODEL_ID}\",\"writes\":{\"tuple_keys\":[{\"user\":\"user:*\",\"relation\":\"public_shared\",\"object\":\"layer:${LID}\"}]}}'" >/dev/null 2>&1
 
-# throwaway editor: has the data-editor role, is NOT the owner, sees the layer only via public share
-tv_mint editor || { echo "inv08: FAIL — no editor token"; exit 1; }
-ED="$TV_EDITOR_TOKEN"
+# from here the editor sees the layer, only via the public share
 
 # [1] the ASSERTION: an editor-role viewer cannot MOVE the display field
 wc=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $ED" -H 'Content-Type: application/json' \
@@ -52,11 +76,12 @@ case "$wc" in
   *)  echo "      FAIL: expected 403, got $wc"; fail=1 ;;
 esac
 
-# [2] the viewer STILL SEES the field + that they can't move it (GET is open; canManage:false)
-cm=$(curl -sS -H "Authorization: Bearer $ED" "$API/layers/${LID}/display-field" \
-  | python3 -c "import sys,json;print(json.load(sys.stdin).get('canManage'))" 2>/dev/null)
-echo "  [2] editor-role viewer GET canManage -> $cm (expect False — sees the star, can't move it)"
-[ "$cm" = "False" ] || { echo "      FAIL: viewer GET canManage was $cm (expected False)"; fail=1; }
+# [2] the viewer STILL SEES the field + that they can't move it (GET needs view only; canManage:false)
+vb=$(curl -sS -w '\n%{http_code}' -H "Authorization: Bearer $ED" "$API/layers/${LID}/display-field")
+vc=$(printf '%s' "$vb" | tail -1)
+cm=$(printf '%s' "$vb" | sed '$d' | python3 -c "import sys,json;d=json.load(sys.stdin);print(d.get('canManage'), d.get('displayField'))" 2>/dev/null)
+echo "  [2] editor-role viewer GET -> $vc, canManage and field -> $cm (expect 200, False notes — sees the star, can't move it)"
+[ "$vc" = "200" ] && [ "$cm" = "False notes" ] || { echo "      FAIL: viewer GET was $vc with '$cm' (expected 200 with 'False notes')"; fail=1; }
 
 # [3] anon is denied the write entirely (no new anon surface)
 ac=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT -H 'Content-Type: application/json' \

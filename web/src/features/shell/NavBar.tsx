@@ -10,6 +10,7 @@ import { LICENSES_URL, SOURCE_URL } from '@/lib/release'
 import { userDisplayName } from '@/lib/auth/user'
 import { useTheme } from '@/lib/theme'
 
+import { useReleaseCheck } from './releaseCheck'
 import SyncIndicator from './SyncIndicator'
 
 type Tab = { to: string; label: string; end?: boolean }
@@ -102,6 +103,11 @@ export default function NavBar() {
   }
 
   const tabs = isAuthed ? AUTHED_TABS : ANON_TABS
+  const isAdmin = isAuthed && hasAdminRole(auth.user)
+  const release = useReleaseCheck(isAdmin)
+  const releaseLabel = release?.updateAvailable
+    ? `Talus ${release.latest} is available` + (release.security ? ', with security fixes' : '')
+    : ''
   const role = primaryRoleLabel(auth.user)
 
   return (
@@ -170,9 +176,19 @@ export default function NavBar() {
             entitlement probe against the API. Today that is Field alone; the create actions for the
             other modules live in the New menu above. */}
         <PaidNavLinks />
-        {isAuthed && hasAdminRole(auth.user) && (
+        {isAdmin && (
           <NavLink to={ADMIN_TAB.to} className={tabClass}>
             {ADMIN_TAB.label}
+            {/* A newer Talus release exists (administrators only; off unless the release check is
+                switched on). Quiet on purpose: a small dot with its reason in its label. */}
+            {release?.updateAvailable ? (
+              <span
+                className="navbar__tab-dot"
+                role="img"
+                aria-label={releaseLabel}
+                title={releaseLabel}
+              />
+            ) : null}
           </NavLink>
         )}
       </nav>

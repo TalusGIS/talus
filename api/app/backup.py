@@ -21,7 +21,7 @@ Design decisions (docs/decision-dr-backup-restore.md §4):
   - F-scope: blobs are effectively immutable (a photo isn't edited; a deleted sign orphans its blob, swept by
     T39 after a grace window), so an APPEND-ONLY copy makes the media archive a superset of any retained DB
     dump's references => a point-in-time `pg_restore` is always consistent with it. This is a backup that
-    includes blobs, NOT a multi-target replication manager (the drift fence).
+    includes blobs, NOT a multi-target replication manager (kept out of scope on purpose).
   - F-target: the backup target is the V090 admin-set override when present, else BACKUP_S3_* env
     (all three set => off-host S3; default: the local `talus-backups` subtree on the data volume —
     a same-host copy, honestly labeled, R2 of decision-object-store-build.md). Resolved PER RUN

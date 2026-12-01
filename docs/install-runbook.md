@@ -104,7 +104,10 @@ Every question comes first, and **nothing is installed until all of them are ans
 
 1. *Your name* and *your email*.
 2. *Password*, twice. It is not shown as you type.
-3. *What hostname will users reach this portal at?*
+3. *Turn on release notices?* Answer **y** or **n**. With yes, the server asks GitHub once a day for the latest Talus
+   release, and administrators see on **Admin → Health** when a newer one is out. Nothing about the server is sent.
+   You can change it there later.
+4. *What hostname will users reach this portal at?*
    - **Have a DNS name?** Type it. You'll then be asked whether to request **public
      certificates** automatically — answer yes only if this server is reachable from the
      internet on ports 80/443; the summary tells you honestly whether issuance worked. It

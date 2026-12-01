@@ -26,6 +26,10 @@ This is version 1.1. It has been tested on real municipal data: more than 12,000
 35,000 street segments, and county-wide parcels and aerial imagery. Each release is on the
 [Releases](https://github.com/TalusGIS/talus/releases) page, and `CHANGELOG.md` says what changed in each one.
 
+To hear when a new release comes out, choose **Watch → Custom → Releases** at the top of this repository on GitHub,
+or add the releases feed to your feed reader: `https://github.com/TalusGIS/talus/releases.atom`. Security fixes go to
+the latest release only, so it is worth knowing when one appears.
+
 ## How this is built
 
 Talus is built with [Claude Code](https://docs.claude.com/en/docs/claude-code/overview), an AI coding tool, doing the

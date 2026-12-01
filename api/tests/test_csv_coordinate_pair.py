@@ -6,7 +6,7 @@ axis, linear units on the other. `detected` fell to None, the user declared a pr
 points landed in the ocean with no error raised. The same two-line test was duplicated inline in the
 ingest's manual-override branch, so fixing the helper alone would have left that path broken.
 
-Two things these tests pin, in the kickoff's own words: the fix must NOT narrow the good cases (both-
+Two things these tests pin, as the fix was specified: the fix must NOT narrow the good cases (both-
 geographic and both-projected headers keep working exactly as before), and a mixed pair must route
 into the EXISTING 422s — no new error surface.
 """

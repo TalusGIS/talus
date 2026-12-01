@@ -18,7 +18,7 @@ import CloseButton from '@/components/CloseButton'
  * panel (there's no "add all" — you never want every layer on one map).
  *
  * Add-only: removal lives in the TOC (LayerPane), so this panel never needs to deregister a layer.
- * Route layer is deliberately absent (routing is a North-Star drift alarm); media is omitted (lean-no).
+ * Route layer is deliberately absent (routing is out of scope for Talus), and so is media.
  *
  * A MODAL since handoff-map-2a §2 (commit 4): it is a catalog browse — the one panel that wants
  * width — so it rides the .modal shell instead of the map__panel float.

@@ -1,43 +1,43 @@
-fastapi>=0.141.1,<0.142.0
-uvicorn[standard]>=0.52.4,<0.53.0
+fastapi>=0.165.0,<0.166.0
+uvicorn[standard]>=0.54.0,<0.55.0
 # Pinned exactly, on purpose: psycopg-binary is LGPL and publishes no source of its own, so its source line in
 # third_party_notices/inventory.toml is traced by hand for ONE version. Move this pin only together with that
 # row (and the two bundled-library rows that name the wheel); a floating range stops a release build the day
 # upstream publishes.
 psycopg[binary,pool]==3.3.9
-pydantic>=2.13.5,<3.0.0
-pydantic-settings>=2.15.0,<3.0.0
-pyjwt[crypto]>=2.13.0,<3.0.0
+pydantic>=2.14.4,<3.0.0
+pydantic-settings>=2.16.3,<3.0.0
+pyjwt[crypto]>=2.15.1,<3.0.0
 # Secrets-at-rest house pattern (decision-geocoder-token-locators.md §3 F1): app/secrets.py Fernet
 # over TALUS_ENCRYPTION_KEY. Was already in the tree transitively via pyjwt[crypto] — pinned
 # explicitly now that app code imports it directly.
-cryptography>=50.0.1,<51.0.0
+cryptography>=50.0.2,<51.0.0
 structlog>=26.1.0,<27.0.0
 httpx>=0.28.1,<0.29.0
 # Multipart form parsing for FEATURE ATTACHMENT uploads (decision-attachments.md A-1) + the GeoServices
 # addAttachment endpoint (A-2). starlette needs this for any UploadFile/File(...) route; I-3 deliberately
 # avoided it for urlencoded façade bodies (hand-parsed), but a real binary file upload needs true multipart.
-python-multipart>=0.0.32,<0.1.0
+python-multipart>=0.0.34,<0.1.0
 minio>=7.2.20,<8.0.0
-pyshp>=3.1.6,<4.0.0   # pure-Python Shapefile writer (Open Data export, Talus 33) — no GDAL
+pyshp>=3.1.9,<4.0.0   # pure-Python Shapefile writer (Open Data export, Talus 33) — no GDAL
 # GeoParquet INGEST (decision-geoparquet-ingest.md F2): pyarrow reads the parquet table; PostGIS does
 # ALL geometry work (WKB via ST_GeomFromWKB — no shapely/pandas/geopandas, and the GDAL boundary above
 # stays raster-only). Ceiling-pinned; core parquet module is the only surface used.
-pyarrow>=25.0.1,<26.0.0
+pyarrow>=26.0.1,<27.0.0
 # Raster store & serve (V045+): rio-tiler serves COG tiles dynamically EMBEDDED IN THE api (no separate
 # titiler daemon — keeps the docker-compose-up install simple); rio-cogeo validates/inspects uploaded COGs at
 # ingest. Both pull rasterio, whose manylinux wheel BUNDLES GDAL — so no apt GDAL on slim-bookworm
 # (glibc). This is the deliberate GDAL dependency the raster slice accepts (cf. pyshp's "no GDAL").
-rio-tiler>=9.4.3,<10.0.0
-rio-cogeo>=7.0.2,<8.0.0
+rio-tiler>=9.4.14,<10.0.0
+rio-cogeo>=7.0.4,<8.0.0
 # Pinned exactly, on purpose: numpy reaches the image through rasterio and rio-tiler, pycryptodome through minio.
 # Unpinned, a rebuild of the same release took the version published that day, which no test had run. Move either
 # pin only after the test suites have run on the new version.
-numpy==2.5.4
-pycryptodome==4.4.0
+numpy==2.5.5
+pycryptodome==4.5.0
 # Attachment thumbnails (decision-attachments-a4.md §3.3): on-the-fly ≤256px JPEG for the popup strip.
 # Plain Pillow only — HEIC decoding (pillow-heif) deliberately NOT pulled in; undecodable → file chip.
-pillow>=12.3.0,<13.0.0
+pillow>=13.0.0,<14.0.0
 
 # Talus+ reports F7-B (decision-scheduled-reports.md r8): fill a customer's .docx template by
 # string replacement into run text (XML-escaped by the library — never a template language).
@@ -54,4 +54,4 @@ python-docx>=1.2.0,<2.0.0
 # them fail here, never on a customer. Exit: when a pyOpenSSL release accepts cryptography>=50, delete the
 # shim, loosen this pin, add pyOpenSSL back.
 python-tds==1.17.1
-PyMySQL==1.2.3               # MySQL / MariaDB dialect (decision-sql-source-pull.md §14) — MIT, pure Python
+PyMySQL==1.2.4               # MySQL / MariaDB dialect (decision-sql-source-pull.md §14) — MIT, pure Python

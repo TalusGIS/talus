@@ -14,7 +14,7 @@ temp password is returned only on full success.
 
 Roles/groups are the EXISTING set (no new permission primitives): a single realm-role tier +
 membership in registered platform.groups. Deliberately NO custom-role builder, NO per-permission
-editor, NO self-service signup (North-Star drift guard — Keycloak stays the identity store; this is
+editor, NO self-service signup (deliberately — Keycloak stays the identity store; this is
 the thin admin surface over it). Every endpoint is behind _require_admin.
 
 This commit (c1) ships list + create; disable/re-enable, role/group edit, and offboard-reassign land

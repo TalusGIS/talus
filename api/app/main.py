@@ -58,6 +58,7 @@ from .routers import (
     publisher,
     rasters,
     relates,
+    release_check,
     reports,
     search,
     service_accounts,
@@ -280,6 +281,7 @@ _PRODUCT_ROUTERS = (
     field_projects.router,  # .qgz intake + the Import-URL door (decision-field-projects.md)
     usage.router,  # where-used per-item + /admin/reports/usage (decision-where-used.md)
     system_health.router,  # Admin → System glance: probes + operational state (decision-system-health.md)
+    release_check.router,  # Admin → the optional daily check for a newer Talus release (admin-only)
     ogc.public_router,   # /api/v1/ogc — anon-friendly, never challenges (harvesters/QGIS/scripts)
     ogc.auth_router,     # /api/v1/ogc-auth — challenges unauthenticated (ArcGIS Pro & signed-in desktop)
     geoservices.public_router,  # /api/v1/esri — GeoServices FeatureServer, anon-friendly (I-3)

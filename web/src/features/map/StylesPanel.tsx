@@ -139,7 +139,7 @@ export default function StylesPanel({
   // labelled stops with raw codes AND silently dropped domain values that had no rows —
   // the Signs twin's Good->Replace ramp lost `replace` entirely (zero rows) on a re-pick.
   //
-  // Fork A ruling: the domain list WINS. A value present in the data but absent from the
+  // By design, the domain list WINS. A value present in the data but absent from the
   // domain gets no stop and paints as the «No value» default, exactly as the bespoke path
   // has always behaved.
   async function loadFieldValues(f: SymbolizableField): Promise<void> {
@@ -164,7 +164,7 @@ export default function StylesPanel({
         next = res.values.map((v, i) => ({ value: v, color: colorFor(v, i), label: v }))
         serverTruncated = res.truncated
       }
-      // Fork B ruling: the soft cardinality warning applies to the DOMAIN paths too, not just
+      // By design, the soft cardinality warning applies to the DOMAIN paths too, not just
       // the scan. It never used to matter — the largest built-in code table is 14 values — but
       // a hosted layer can bind a 1,155-value MUTCD domain, and building that many stops in
       // silence is a surprise, not a choice.

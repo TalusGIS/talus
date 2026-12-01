@@ -1,7 +1,9 @@
 import { Link } from 'react-router'
 
 import { basemapIsStale } from '@/features/admin/BasemapSection'
+import { NewerRelease, ReleaseCheckSwitch, ReleaseQuestion } from '@/features/admin/ReleaseCheckRows'
 import { issueDestination, useAdminStatus } from '@/features/shell/adminStatus'
+import { useReleaseCheck } from '@/features/shell/releaseCheck'
 import type { SystemProbe } from '@/lib/api'
 
 /**
@@ -18,6 +20,9 @@ import type { SystemProbe } from '@/lib/api'
  * issues; severity is server-derived policy (this file renders the verdict, it does not compute
  * one). Data arrives via AdminView's layout-level 30 s poll (Outlet context) — the same feed
  * that lights the rail's attention dots. Admin-gated server-side; behind RequireAdmin.
+ * ★ One exception to "status only": the release-check switch and its one-time question live here,
+ * beside the version line, because that is where an administrator looks to see what they are
+ * running and whether a newer release exists (ReleaseCheckRows.tsx). Everything else stays status.
  */
 const SERVICE_LABELS: Record<string, string> = {
   postgres: 'Database (PostGIS)',
@@ -68,6 +73,7 @@ function fmtBytes(n: number | null): string {
 
 export default function HealthView() {
   const { health: data, healthError: error, basemap } = useAdminStatus()
+  const release = useReleaseCheck(true)
 
   if (error) return <p className="sa__error">{error}</p>
   if (!data) return <p className="sa__muted">Checking…</p>
@@ -103,13 +109,15 @@ export default function HealthView() {
           <h1 className="admin__title">Health</h1>
           <p className="admin__note">
             Live service checks and the operational state your portal already records. Status
-            only — each issue links to the page that fixes it.
+            only, apart from the release check — each issue links to the page that fixes it.
           </p>
         </div>
         <p className="health-meta">
           checked {fmtAgo(data.generatedAt)} · refreshes every 30 s
         </p>
       </div>
+
+      <ReleaseQuestion rc={release} />
 
       <div role="status" className={`callout callout--${tone}`}>
         <p className="callout__headline">{headline}</p>
@@ -264,6 +272,12 @@ export default function HealthView() {
           {data.version.migrationHead ? (
             <span className="sa__muted"> · schema {data.version.migrationHead}</span>
           ) : null}
+          <NewerRelease rc={release} />
+        </div>
+
+        <div className="health-state__key">Release check</div>
+        <div className="health-state__val">
+          <ReleaseCheckSwitch rc={release} ago={fmtAgo} />
         </div>
       </section>
 

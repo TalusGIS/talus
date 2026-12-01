@@ -276,7 +276,7 @@ change**:
   there is a single accountable copyright holder, not an open commit bit. (Bug reports and private security
   disclosures are welcome; see `CONTRIBUTING.md` and *Reporting a vulnerability*.)
 - **Nothing phones home — and the outbound connections that do exist are yours to see.** Talus contains no
-  telemetry, no usage reporting, no update checker, and no license server; the Talus+ license is a signed
+  telemetry, no usage reporting, and no license server; the Talus+ license is a signed
   file verified offline. The connections a deployment *can* make to the internet are listed here. Two are
   switched on at install (the address search and streamed map backgrounds); every one can be switched off or
   left unconfigured, and each is visible at the firewall:
@@ -318,6 +318,9 @@ change**:
     addresses on; loopback and link-local addresses are refused always, and the address is checked again at
     every send. The mail relay for emailed reports is not held to that rule, because a relay is normally on the
     local network; it must use TLS and sign in;
+  - the release check, only when an administrator turns it on (**Admin → Health**): once a day the server asks
+    GitHub (`api.github.com`) for the latest Talus release. The request carries nothing about the installation
+    (no version, name or identifier); GitHub sees the server's internet address. A new install starts with it off;
   - **Talus+ with AI enabled only:** the AI module's calls (see *AI module data handling*).
   Switch off the address search and the streamed maps, configure none of the rest, and the server makes no
   outbound connection at all and sends no viewer's browser past itself — a property you can confirm at the
@@ -364,7 +367,8 @@ have yet*.
   resides exactly where it is deployed. (Because it is self-hosted, data-residency questions are answered by the
   deployment location, not by a vendor's regional policy.)
 - **There is no telemetry.** Not opt-out, not opt-in — Talus's own code contains none: no usage reporting, no
-  update check, no license check over the network. Nothing leaves a deployment except through the connections
+  license check over the network. The optional release check is not telemetry: it sends nothing about the
+  installation and is off until an administrator turns it on. Nothing leaves a deployment except through the connections
   listed under *Nothing phones home* above and, in Talus+ with AI enabled, what the AI module sends (next
   section). Each of those is started by someone in your organization and can be switched off or left unused.
   Most are an administrator's; a database connection or a layer from an outside address is a publisher's to add.

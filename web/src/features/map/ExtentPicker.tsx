@@ -30,7 +30,7 @@ import GeocodeSearch from '@/features/map/GeocodeSearch'
  * before V115 was always USGS imagery. Provisioning is resolved ONLY via `installed` (the admin
  * status), never the DEV fallback archive, so the dev fixture cannot mask unprovisioned behaviour
  * on this surface. With no archive and no streamed map offered there is nothing to draw on: the
- * consumer hides the button and says so, and never mounts this component (the kickoff §0 ruling).
+ * consumer hides the button and says so, and never mounts this component, by design.
  *
  * `streamed` is a NAME the consumer took from the organization's offered list (`offeredStreamed`).
  * This component never reads a build flag or picks a publisher itself, and it has no way to be
@@ -153,7 +153,7 @@ export default function ExtentPicker({
     })
     mapRef.current = map
     // The panel has just expanded: one post-layout resize so a 0-measure at construction can
-    // never pin maplibre's 400×300 default (the kickoff trap §4.2 rule — kept regardless).
+    // never pin maplibre's 400×300 default (a known MapLibre trap — kept regardless).
     requestAnimationFrame(() => map.resize())
     const unsubscribe = whenStyleReady(map, () => {
       map.addSource(VALUE_SRC, { type: 'geojson', data: EMPTY_FC })

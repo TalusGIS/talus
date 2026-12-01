@@ -3637,6 +3637,53 @@ export async function fetchSystemHealth(accessToken: string): Promise<SystemHeal
   return (await res.json()) as SystemHealth
 }
 
+/**
+ * The release check (admin-only): whether this server asks GitHub once a day for a newer Talus
+ * release, and what it last found. Off until an administrator turns it on. The two links are built
+ * by the server from fixed addresses and a checked tag, so they are safe to use as hrefs.
+ */
+export interface ReleaseCheck {
+  enabled: boolean
+  installed: string
+  checkable: boolean
+  askToEnable: boolean
+  attemptedAt: string | null
+  succeededAt: string | null
+  latest: string | null
+  latestPublishedAt: string | null
+  updateAvailable: boolean
+  security: boolean
+  releaseNotesUrl: string | null
+  upgradeUrl: string | null
+}
+
+/** GET /admin/release-check */
+export async function fetchReleaseCheck(accessToken: string): Promise<ReleaseCheck> {
+  const res = await fetch(`${API_BASE_URL}/admin/release-check`, {
+    headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+  })
+  if (!res.ok) throw new ApiError(res.status, await errorDetail(res))
+  return (await res.json()) as ReleaseCheck
+}
+
+/** PUT /admin/release-check — switch it on or off, or answer its question with "Not now". */
+export async function updateReleaseCheck(
+  accessToken: string,
+  body: { enabled: boolean } | { notNow: true },
+): Promise<ReleaseCheck> {
+  const res = await fetch(`${API_BASE_URL}/admin/release-check`, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(body),
+  })
+  if (!res.ok) throw new ApiError(res.status, await errorDetail(res))
+  return (await res.json()) as ReleaseCheck
+}
+
 /** GET /admin/maintenance/runs — housekeeping scheduler run history (admin-only, read-only). */
 export async function fetchMaintenanceRuns(accessToken: string): Promise<MaintenanceRuns> {
   const res = await fetch(`${API_BASE_URL}/admin/maintenance/runs`, {

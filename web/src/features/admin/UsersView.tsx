@@ -29,7 +29,7 @@ import { FieldDevicesAction, fieldOffboardingNote } from '@paid'
  * Admin → Users (Talus 27). The thin in-portal flow to onboard/offboard PEOPLE without the
  * Keycloak console: list · create · disable/re-enable · reset password · edit role & groups ·
  * offboard-reassign. Roles/groups are the EXISTING set (a single role tier + registered groups) —
- * deliberately NOT an identity/IAM console (North-Star drift guard). Keycloak issues the identity +
+ * deliberately NOT an identity/IAM console, deliberately. Keycloak issues the identity +
  * the one-time temporary password, shown ONCE here and never stored. Every endpoint is admin-gated
  * server-side; this screen sits behind RequireAdmin.
  */

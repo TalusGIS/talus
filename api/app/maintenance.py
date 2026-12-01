@@ -13,7 +13,7 @@ Why this mechanism (decision-housekeeping.md §4, F-scheduler):
     the object-store cleanup job).
   - NOT an external cron container — another moving piece to operate; can't share the api's Python.
   - NOT APScheduler — a heavier dep with its own job-store/persistence model that pulls toward an
-    orchestration product (the drift fence). A ~hand-rolled loop is the North-Star-correct harness.
+    orchestration product, which Talus deliberately is not. A ~hand-rolled loop is the right-sized harness.
 
 HARD FENCE (decision §2): the jobs auto-expire CRUFT ONLY — dereferenced idempotency keys, orphaned
 object-store blobs. They NEVER delete authoritative layers/features and NEVER the audit log.
@@ -267,6 +267,23 @@ def _backup_jobs(eff: EffectiveBackupSettings) -> list[MaintenanceJob]:
     ]
 
 
+async def _release_check_jobs(conn: AsyncConnection) -> list[MaintenanceJob]:
+    """The daily release check, only while an administrator has it switched on and this is a release
+    build. While off it is not in the list at all, so no client is ever built. A failure to READ the
+    switch must not cost the backup jobs their tick on this shared connection: roll back, log, skip."""
+    from . import release_check
+
+    if not release_check.can_check():
+        return []
+    try:
+        enabled = await release_check.is_enabled(conn)
+    except Exception:  # noqa: BLE001
+        await conn.rollback()
+        log.warning("release_check_switch_unreadable", exc_info=True)
+        return []
+    return [release_check.job()] if enabled else []
+
+
 def registered_job_names() -> list[str]:
     """The canonical job names — so the Admin → Maintenance panel can show a row for every job (including one
     that has never run yet). Housekeeping always; the backup jobs whenever the deployment does DR at all
@@ -369,6 +386,7 @@ async def _run_due_jobs() -> None:
             jobs = _housekeeping_jobs()
             eff = await get_effective_backup_settings(conn)
             jobs += _backup_jobs(eff)
+            jobs += await _release_check_jobs(conn)
             for job in jobs:
                 if await _is_due(conn, job.name, job.interval_seconds):
                     await _run_and_record(conn, job)

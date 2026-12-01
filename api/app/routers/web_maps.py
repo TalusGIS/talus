@@ -137,7 +137,7 @@ class PopupField(BaseModel):
 class PopupConfig(BaseModel):
     # Per-layer, per-map popup configuration (decision-map-popups.md): the STRUCTURAL subset of Esri's
     # popupInfo — on/off + title field + ordered visible-field list. NO templates/expressions/media (the
-    # standing no-expression-engine fence; every OSS analog is a template engine — kickoff §0). Absent =
+    # standing no-expression-engine fence; every OSS analog is a template engine). Absent =
     # defaults (built-ins curated rows; slots notes+owner fields; views all). Field names are never
     # interpolated into SQL — they only pick keys off already-fetched feature props client-side.
     enabled: bool = True  # False = this layer is skipped by map identify on THIS map

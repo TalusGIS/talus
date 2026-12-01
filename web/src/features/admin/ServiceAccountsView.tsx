@@ -20,7 +20,7 @@ import CloseButton from '@/components/CloseButton'
  * credentials: create + scope + rotate + disable. It does what the dev scripts do, server-side
  * — the portal orchestrates + records; Keycloak issues the secret, shown ONCE here and never
  * stored. Scope = group membership × read/write role (decision-19 Q3/Q4): deliberately NOT a
- * group editor or per-permission console (North-Star drift guard). Every endpoint is admin-
+ * group editor or per-permission console, deliberately. Every endpoint is admin-
  * gated server-side; this screen sits behind RequireAdmin.
  */
 export default function ServiceAccountsView() {

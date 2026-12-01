@@ -21,7 +21,7 @@
 # Modes (_paid.sh, decision-paid-invariants-live.md): DEV mints and pastes its own throwaway token on the
 # local gateway and runs every leg. LIVE — a real box licensed for ai — runs legs 1–5 and 7 against the
 # box's OWN activation (nothing pasted, nothing deleted) and skips leg 6 by name: a real diagnose call
-# would spend the customer's allowance. A box whose AI is not activated yet SKIPs (ruling F2), and so does
+# would spend the customer's allowance. A box whose AI is not activated yet SKIPs (by design), and so does
 # an unlicensed one (inv35 owns the closed doors).
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"; cd "$ROOT" || { echo "inv37: FAIL — cd"; exit 2; }
@@ -62,7 +62,7 @@ else
   ACT=$(curl -sS -H "Authorization: Bearer $ADMIN" "$API/ai-settings" | python3 -c "import sys,json;print('yes' if json.load(sys.stdin).get('tokenSet') else 'no')" 2>/dev/null)
   case "$ACT" in
     yes) echo "inv37: this box's AI is activated — testing against its own token" ;;
-    no)  echo "inv37: SKIP — AI is not activated on this box yet (upload the activation file; ruling F2)"; exit 3 ;;
+    no)  echo "inv37: SKIP — AI is not activated on this box yet (upload the activation file)"; exit 3 ;;
     *)   echo "inv37: FAIL — could not read /ai-settings as an admin"; exit 1 ;;
   esac
 fi

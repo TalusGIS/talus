@@ -79,7 +79,8 @@ or **Clear** to remove it.
      under **A table or layer already in Talus**. The point layer it makes is a copy made at that moment. It does not
      refresh with the pull; geocode the table again when you want a fresh copy. See `guide-geocoding.md`.
 5. *Which column identifies a row?* Pick the key column so later refreshes can tell which rows changed. If you pick
-   **none**, the whole copy is replaced on each refresh.
+   **none**, rows are matched by their content: an unchanged row is left alone, and a row whose values changed is
+   removed and added again, so it gets a new id.
 6. *How often should Talus refresh it?* Pick **Nightly at** an hour, **Every** so many hours, or **Only when I press
    Refresh now**. Times are in the connection's time zone.
 7. Enter the **Name of the new Talus table**.

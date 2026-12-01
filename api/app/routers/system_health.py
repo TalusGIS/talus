@@ -442,8 +442,8 @@ def _issues(
             key="probe_slow", severity="warn",
             summary=f"{len(slow)} service(s) responding slowly: {', '.join(sorted(slow))}."))
 
-    # -- DR is only proven by rehearsal (Talus 44). A4r ruling (decision-deployment-appliance.md
-    #    §6): the nag ARMS 14 days after install (anchored on the first Flyway migration), so a
+    # -- DR is only proven by rehearsal (Talus 44). As decided in decision-deployment-appliance.md
+    #    §6: the nag ARMS 14 days after install (anchored on the first Flyway migration), so a
     #    fresh box gets an honest, quiet fortnight — and one that still never drills goes amber.
     #    installed_at=None (anchor unreadable) means NO grace: fail toward nagging, never silence.
     if restore_drill_ok_at is None:

@@ -1,6 +1,6 @@
 /**
- * Deployment-level desktop connection files (Interop I-4 lean,
- * docs/decision-interop-i4-connection-files.md).
+ * Deployment-level desktop connection files
+ * (docs/decision-interop-i4-connection-files.md).
  *
  * ONE credential-free file per deployment: it carries only the SIGN-IN door URL + the proven
  * client settings. Identity enters at first use (the client prompts for talus + the user's own

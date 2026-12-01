@@ -39,7 +39,7 @@ from .geocode import _MAX_CANDIDATES, GeoCandidate, GeocoderError, GeoSuggestion
 log = structlog.get_logger(__name__)
 
 # Reverse cap: a click farther than this from the nearest address point is "no address here"
-# (kickoff §1; keeps a mid-street click from labeling itself with a far-away parcel).
+# (it keeps a mid-street click from labeling itself with a far-away parcel).
 _REVERSE_CAP_M = 100.0
 
 # Field-mapping bounds (decision §3 F2): 1..N concatenated fields; 6 is plenty for

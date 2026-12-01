@@ -94,7 +94,7 @@ _KML_SCHEMA_TYPES = {
 }
 # Feature-like elements a KML carries that are NOT importable geometry. They are surfaced as
 # failed rows with a reason (visible in the job's error sample) rather than dropped silently —
-# and a NetworkLink's href is NEVER fetched (kickoff F7).
+# and a NetworkLink's href is NEVER fetched.
 _KML_SKIPPED = frozenset({"GroundOverlay", "ScreenOverlay", "PhotoOverlay", "NetworkLink"})
 
 # SHP shapeType -> Talus geometry family (pyshp constants; %10 folds Z/M variants)

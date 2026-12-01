@@ -188,7 +188,7 @@ echo "inv41 leg 5b — the Esri write doors refuse a device token, inside its pa
 # The devices page says the credential "can create and edit features on the layers in that pack and
 # nothing else; it can never delete". The Esri edit doors have deletes and never looked at the pack's
 # layer list, so a device token could add, change and DELETE on every layer its owner may edit. The
-# ruling (F1) is the narrow one: a token that carries a layer list does not edit through these doors
+# chosen rule is the narrow one: a token that carries a layer list does not edit through these doors
 # at all. The refusal is a PER-EDIT result at HTTP 200 (desktop clients show nothing else).
 # Every edit below names OBJECTID 999999999, which no fixture layer holds: refused or not, nothing
 # is written. DEV is still live here (leg 6 retires it); RW is leg 2's ordinary read_write token.

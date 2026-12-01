@@ -10,7 +10,7 @@ Scope stays emergent: OpenFGA group membership × Keycloak realm role (Q4). A re
 membership + NO edit role; a read-write SA also gets talus-data-editor (never publisher/admin —
 no god tokens, Q8). There is deliberately NO group-management UI, NO per-permission editor, and
 NO scope-DSL here — groups are PICKED from the platform.groups registry (V026); creating groups
-stays on the existing publisher path. (North-Star drift guard: this is a provisioning flow, not
+stays on the existing publisher path. (Deliberately so: this is a provisioning flow, not
 an identity console.)
 
 Create ordering (mirrors publisher.py's "visible, recoverable state" discipline): Keycloak

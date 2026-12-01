@@ -472,6 +472,26 @@ first_run_questions() {
   done
   p1=""; p2=""
   [ -n "$FR_PW" ] || die "no acceptable password after three tries — nothing was installed"
+
+  # Release notices: the server can ask GitHub once a day whether a newer Talus release exists. It is
+  # off unless someone says yes, so the question insists on y or n: Enter alone is not an answer. Three
+  # non-answers leave it unanswered rather than stop the install, and Admin > Health asks instead.
+  # A resumed run does not ask again (nothing was recorded the first time); Health asks then too.
+  FR_RELEASE_CHECK=""
+  if [ "$FR_RESUMED" -eq 0 ]; then
+    echo "Talus can check GitHub once a day for a newer release and show administrators when one is"
+    echo "out. Nothing about this server is sent. You can change this later in Admin > Health."
+    t=0
+    while [ "$t" -lt 3 ]; do
+      answer "Turn on release notices? [y/n]: "
+      case "$(printf '%s' "$REPLY_LINE" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+        y|yes) FR_RELEASE_CHECK=yes; break ;;
+        n|no) FR_RELEASE_CHECK=no; break ;;
+      esac
+      echo "  type y or n"; t=$((t+1))
+    done
+    [ -n "$FR_RELEASE_CHECK" ] || echo "  no answer — Admin > Health will ask after you sign in"
+  fi
 }
 
 # Talus+ files sitting beside the install: the release folder itself, or the folder it was unpacked
@@ -694,6 +714,21 @@ if [ "$FIRST_RUN" -eq 1 ]; then
   FR_PW=""
   FR_ADMIN_STATE="$(cat "$FR_RESULT" 2>/dev/null)"; rm -f "$FR_RESULT"
   rm -f "$PENDING_MARK"
+  # The release-notices answer, written once the schema exists. Through the database owner on the
+  # local socket, because no one is signed in yet to use the portal's own switch. Never fatal: if
+  # it cannot be written, the switch stays off and Admin > Health asks the question instead.
+  FR_RELEASE_STATE=""
+  if [ -n "${FR_RELEASE_CHECK:-}" ]; then
+    rc_on=false; [ "$FR_RELEASE_CHECK" = "yes" ] && rc_on=true
+    if docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -q \
+         -U "$(env_value POSTGRES_USER)" -d "$(env_value POSTGRES_DB)" \
+         -c "UPDATE platform.release_check SET enabled = ${rc_on}, decided_at = now(), updated_at = now() WHERE id = true" \
+         >/dev/null 2>&1; then
+      if [ "$rc_on" = "true" ]; then FR_RELEASE_STATE="on"; else FR_RELEASE_STATE="off"; fi
+    else
+      FR_RELEASE_STATE="not recorded — Admin > Health will ask"
+    fi
+  fi
 else
   # shellcheck disable=SC2086
   TALUS_DRIVEN_BY_SETUP=1 ./install.sh --edge $TLS_FLAG || die "install.sh failed — fix the cause and re-run talus-setup (safe to repeat)"
@@ -744,6 +779,13 @@ if [ "$FIRST_RUN" -eq 1 ]; then
     echo "                docs/install-runbook.md."
   else
     echo "   Password:    the one you chose a moment ago (Talus kept no copy)."
+  fi
+  if [ -n "${FR_RELEASE_STATE:-}" ]; then
+    echo ""
+    case "$FR_RELEASE_STATE" in
+      on|off) echo "   Release notices: ${FR_RELEASE_STATE}  (change in Admin > Health)" ;;
+      *)      echo "   Release notices: ${FR_RELEASE_STATE}" ;;
+    esac
   fi
 fi
 if [ "$MODE" = "hostname" ]; then

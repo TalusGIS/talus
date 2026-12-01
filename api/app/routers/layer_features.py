@@ -1143,7 +1143,7 @@ async def import_features(
 
 # --- geometry calculation + bulk set field value (decision-geometry-calc.md) -----
 #
-# The Pro "Calculate Geometry Attributes" analog, fenced GEOMETRY-ONLY (the 2026-07-01 drift ruling —
+# The Pro "Calculate Geometry Attributes" analog, fenced GEOMETRY-ONLY (deliberately —
 # no expressions, no arithmetic, no Z) plus ONE editing op, `set` ("bulk set field value": one bound
 # constant on the scoped rows). One bounded, set-based UPDATE writes props[target_field] for every row
 # the scope matches; the scope is the grid's own predicates — the SAME injection-safe filter grammar as

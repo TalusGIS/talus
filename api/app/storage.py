@@ -112,8 +112,8 @@ def _key_to_path(root: Path, key: str) -> Path:
 
 
 class StorageBackend(Protocol):
-    """The ten-operation surface measured at kickoff, plus ranged read / stat / replace
-    (the basemap consumer the kickoff map missed — build-stage §1.1)."""
+    """The ten-operation surface the first callers needed, plus ranged read / stat / replace
+    (added later for the basemap consumer)."""
 
     def read(self, key: str) -> bytes: ...
     def read_range(self, key: str, offset: int, length: int) -> bytes: ...

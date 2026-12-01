@@ -8,7 +8,7 @@ vector through the OGC doors. Two front doors from ONE factory, mirroring router
   - /api/v1/wmts-auth  (SIGN-IN) — an unauthenticated request gets 401 + the shared BASIC_CHALLENGE
     so a challenge-driven desktop client authenticates.
 
-Scope: GetCapabilities + GetTile ONLY (the North-Star fence — no GetFeatureInfo, no WMS, no styles
+Scope: GetCapabilities + GetTile ONLY (deliberately — no GetFeatureInfo, no WMS, no styles
 beyond `default`, no dimensions). The single well-known GoogleMapsCompatible TileMatrixSet
 (EPSG:3857, z 0..22) — the raster tile core is already XYZ/WebMercator, so WMTS
 TileMatrix/TileRow/TileCol map 1:1 onto z/y/x. Tiles delegate to the existing render path

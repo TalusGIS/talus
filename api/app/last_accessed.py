@@ -5,7 +5,7 @@ a content item was accessed. THROTTLED to at most once/hour per item (a no-op UP
 otherwise) and BEST-EFFORT — any failure rolls back and logs; it must never break the read it rides on.
 Mirrors auth._touch_last_seen.
 
-NORTH-STAR FENCE (decision §1): one timestamp = "when was this last touched via the API". Deliberately
+A DELIBERATE LIMIT (decision §1): one timestamp = "when was this last touched via the API". Deliberately
 NOT a counter, NOT per-user, NOT a time series, NEVER surfaced as "views". Tiles are served by
 pg_tileserv (SELECT-only under S-1) and cannot stamp — this is honestly "last API read", not "last tile".
 """

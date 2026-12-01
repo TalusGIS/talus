@@ -866,7 +866,7 @@ export interface AssetMapProps {
   embed?: boolean
   /** In-app composition mode (decision-story-maps.md s3): embed's reduced chrome, but rendered
    *  INSIDE the SPA (e.g. the Talus+ story viewer), so it KEEPS the viewer's session. The
-   *  embed-is-anon review ruling below is about the any-origin-frameable /embed document; the
+   *  embed-is-anon review decision below is about the any-origin-frameable /embed document; the
    *  main app ships X-Frame-Options DENY (proxy/Caddyfile), so an in-app surface cannot be
    *  framed. Never set this from the /embed mini-app, and never add an in-app route to the
    *  proxy's frame-relaxed path list. */
@@ -6429,8 +6429,8 @@ export default function AssetMap({
                   // viewers keep the READ items above.
                   ...(mapEditable
                     ? [
-                        // The one settings shortcut the menu keeps (decision-layer-zoom-range.md §4.3, lead
-                        // 2026-11-23: "agree"): someone asking "why is this layer not showing" looks here first.
+                        // The one settings shortcut the menu keeps (decision-layer-zoom-range.md §4.3):
+                        // someone asking "why is this layer not showing" looks here first.
                         // A raster opens the same panel on its own in the dock: it has no inspector tabs.
                         {
                           label: 'Visible range',

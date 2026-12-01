@@ -14,7 +14,7 @@ import { DEFAULT_HEADING, DEFAULT_INTRO, HERO_EYEBROW } from './homeContent'
  * gallery is items shared to the reserved 'home' group, filtered server-side to what the viewer may
  * see (anon → public only). Renders for anonymous AND signed-in visitors. The primary destinations
  * (New Map / Catalog / Admin) live in the top nav, so the home stays a discovery surface — the only
- * card here is Open Data (not a nav destination). NOT a dashboard or a page-builder (drift fence).
+ * card here is Open Data (not a nav destination). NOT a dashboard or a page-builder, on purpose.
  *
  * Refreshed (06-main-pages.md): a dark, always-dark branded hero (amber TIN motif + left scrim),
  * Featured tiles with a thumbnail band + Map/Layer type badge, and a single Open Data discovery card.

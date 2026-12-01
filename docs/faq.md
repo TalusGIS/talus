@@ -74,8 +74,9 @@ The honest remaining gap: release images are not yet cryptographically signed (n
 Sigstore/SLSA provenance attestation). That is on the roadmap; until then, the SBOM plus the
 digest-pinned compose plus the readable source are the verification surface.
 
-**Nothing phones home.** There is no telemetry, no update checker, and no license server. A
-deployment *can* reach the internet for a short list of things, including certificate renewal, address search,
+**Nothing phones home.** There is no telemetry and no license server. Talus can check GitHub once a
+day for a newer release, but only if an administrator turns that on, and the check sends nothing about
+your installation. A deployment *can* reach the internet for a short list of things, including certificate renewal, address search,
 streamed map backgrounds, an off-host backup target, and in Talus+ the AI assists. Two of these are
 on when you install, because a new portal is more useful with them: a public address search, and
 street maps that each viewer's browser fetches straight from the publisher, OpenStreetMap by default.
@@ -101,8 +102,8 @@ No. Once Talus is installed, nothing can turn it off:
 - **Your data stays yours.** Your data stays in PostgreSQL on your own server and continues to function as
   usual. ArcGIS Pro and QGIS read every layer through the standard doors, so you can save a copy in any
   format they write.
-- **Nothing checks in with us.** There is no license server and no update check. An installed server
-  keeps running on its own.
+- **Nothing checks in with us.** There is no license server. The optional release check asks GitHub, not
+  us, and only when an administrator has turned it on. An installed server keeps running on its own.
 - **The core is open source.** Under the AGPLv3 you, or anyone you hire, can read the code, fix it and
   run it for as long as you like.
 - **Talus+ keeps working.** When a Talus+ term ends, nothing installed is disabled. The AI assists,

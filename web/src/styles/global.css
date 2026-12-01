@@ -9852,3 +9852,36 @@ button.layer-toggle__range:hover {
   margin: var(--space-2) 0 0;
   padding-left: var(--space-4);
 }
+
+/* A newer Talus release exists: the Admin tab's quiet marker (administrators only). Same amber dot
+   as the admin rail's "needs attention". */
+.navbar__tab-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-left: 0.15rem;
+  border-radius: 50%;
+  background: var(--warning-500);
+}
+
+/* Admin → Health: the release check's one-time question (neutral, not a problem) and its switch. */
+.callout--info {
+  /* The blue tint pair, not --info-*: the dark theme re-maps blue-50/blue-700 and not the info ramp. */
+  background: var(--blue-50);
+  color: var(--blue-700);
+}
+
+.release-question__body {
+  margin: 0.35rem 0 0.6rem;
+  font-size: 0.95rem;
+}
+
+.release-question__actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.release-switch {
+  display: inline-flex;
+  vertical-align: middle;
+}

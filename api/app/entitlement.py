@@ -118,7 +118,7 @@ class EntitlementStatus:
 
     ★ Feature-gating code MUST check `signed_and_valid` and `module in modules` — never
     `within_term` — to decide whether a feature renders. `within_term` exists only to drive the
-    admin renewal notice. See the module docstring: this is the perpetual-fallback ruling made
+    admin renewal notice. See the module docstring: this is the perpetual-fallback rule made
     hard to get backwards by construction (two booleans, not one)."""
 
     signed_and_valid: bool

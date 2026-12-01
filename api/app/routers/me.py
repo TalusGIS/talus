@@ -85,7 +85,7 @@ class LayerCapability(BaseModel):
     # featureCount (Talus 36): live row count of the layer's backing assets.<id> table, for the
     # catalog's zero-features health tell (count == 0 -> orange layer icon). None when the layer has
     # no backing table (unclaimed slot / not yet provisioned) -> no color, which also reserves the
-    # deferred broken->red state. Drives a COLOR only; the number itself is not shown (drift guard).
+    # deferred broken->red state. Drives a COLOR only; the number itself is not shown, by design.
     featureCount: int | None = None
     editable: bool
     displayName: str | None = None

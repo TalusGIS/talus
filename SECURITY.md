@@ -50,12 +50,13 @@ request, a GitHub issue, GitHub Discussions, or any other public place.**
 
 | Version | Security fixes |
 |---|---|
-| 1.0.x (the current line) | Yes |
-| Releases before 1.0.0 | No — upgrade to the latest 1.0.x release |
+| The latest release | Yes |
+| Any earlier release | No — upgrade to the latest release |
 
-A security fix ships as a patch release in the 1.0.x line (releases are tagged, digest-pinned and carry
-SBOMs — see the Releases page and `CHANGELOG.md`). Run the latest 1.0.x release: fixes are not
-back-ported to earlier patch releases, and there is no other maintained release branch.
+A security fix ships as a new release (releases are tagged, digest-pinned and carry SBOMs — see the
+Releases page and `CHANGELOG.md`). Run the latest release: fixes are not back-ported to earlier
+releases, and there is no other maintained release branch. Upgrading from any 1.x release to the
+latest follows `docs/upgrade-runbook.md`.
 
 ## Honesty statement
 

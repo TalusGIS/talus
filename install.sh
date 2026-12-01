@@ -294,7 +294,7 @@ fi
 
 # --- realm settings (2026-10-12) ----------------------------------------------------
 # The realm imports on FIRST boot only; a later release that changes a realm-level setting
-# (the 2026-10-11 ruling: session idle 30 min → 4 h for field crews) would never reach an
+# (for example, session idle raised from 30 min to 4 h for field crews) would never reach an
 # upgraded box unless someone remembered the script. So the installer runs it: it PATCHes only
 # the realm-level fields via the Admin API — users and clients untouched, user count asserted.
 # A failure costs that setting and nothing else, so it warns and the install goes on.

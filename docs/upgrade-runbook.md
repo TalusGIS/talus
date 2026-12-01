@@ -6,6 +6,9 @@ installer with the same flags. This document is that procedure plus the per-vers
 that occasionally matter. Read the target release's `CHANGELOG.md` entry **first** — when a
 version needs anything beyond the standard procedure, it says so there.
 
+**Hearing about a new release.** On GitHub, choose **Watch → Custom → Releases** on the TalusGIS/talus repository,
+or follow `https://github.com/TalusGIS/talus/releases.atom`. Security fixes go to the latest release only.
+
 > **Rule zero: a backup must visibly complete before any upgrade.** Use **Admin → Backups & recovery →
 > "Back up now"** and wait for the new `ok` row — or take the dumps by hand (see
 > `dr-restore-runbook.md`). If your host is a VM, a hypervisor snapshot on top costs one
@@ -63,6 +66,14 @@ A normal upgrade takes **well under a minute** of installer time; the backup is 
 ---
 
 ## Per-version notes
+
+### Upgrading to v1.2.0
+
+- **From 1.1.0, 1.1.1, 1.1.2 or 1.1.3, by the standard procedure above.** This release adds a database migration;
+  the procedure applies it, after the backup its first step asks for. The upgrade pulls a new api image.
+- **Talus+ needs the 1.2.0 bundle.** Apply it as step 2 of **Talus+ installs** below; an earlier bundle is refused.
+- **After upgrading, Admin → Health asks once whether to turn on release notices.** They stay off until an
+  administrator says yes.
 
 ### Upgrading to v1.1.3
 

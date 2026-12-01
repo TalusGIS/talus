@@ -255,7 +255,7 @@ function Downloads({ dataset, token }: { dataset: OpenDataset; token?: string })
  * Renders through `.data-table` with the SAME `data-kind` discipline as the grid and the record
  * drawer, sourced from format.ts's `columnKind()` — one authority, three surfaces.
  *
- * NO badges for coded columns, unlike the grid (ruling §6.7). `/domains` requires auth and the
+ * NO badges for coded columns, unlike the grid, by design. `/domains` requires auth and the
  * `<col>_label` join exists only on the CSV export path, so an anon caller has no labels: a badge
  * here would dress a raw code (`R8-3`) as a resolved label. Passing `{}` as codeLabels makes
  * `cell()` fall through to the raw code, which is the honest rendering.
