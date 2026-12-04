@@ -2,13 +2,15 @@
 
 **An open-source platform that replaces ArcGIS Enterprise for organizations that don't need exotic features.**
 
+![A Talus web map of Venice, Florida: parcels coloured by zoning, with one parcel's details open](docs/images/readme-parcels-map.jpg)
+
 Talus GIS is a web GIS you install on your own server. It's built for organizations whose GIS work is collecting data in
 the field, publishing web maps with simple editing, and sharing data with staff or the public. It doesn't do Utility
 Network, Parcel Fabric, branch versioning or heavy imagery analysis, and it isn't trying to.
 
-It's designed to install in five minutes with sensible defaults, to run without a dedicated GIS administrator, and to be
-simpler to run and cheaper to own than ArcGIS Enterprise for the work it covers. It doesn't try to match ArcGIS feature
-for feature. The goal is a GIS that is easy to run and costs little to own.
+It's designed to install in five minutes with sensible defaults and to run without a dedicated GIS administrator. The
+goal is a GIS that is simpler to run and cheaper to own than ArcGIS Enterprise for the work it covers, not one that
+matches ArcGIS feature for feature.
 
 The core is free and open source. A paid edition, Talus+, adds support and a few extra modules (see
 [the two editions](#the-two-editions) below).
@@ -16,107 +18,83 @@ The core is free and open source. A paid edition, Talus+, adds support and a few
 ## Try it first
 
 There's a live demo at [demo.talusgis.com](https://demo.talusgis.com/). It's a real Talus Community server loaded with
-a Florida county's open data. You can look at the maps without an account, or sign in with the shared login shown on
-its front page to edit two practice layers. That login can't upload data or create layers, and everything you change is
-erased at 3 a.m. Eastern each night. Talus+ isn't installed on it.
-
-## Where it stands
-
-It has been tested on real municipal data: more than 12,000 signs, over 300,000 address points, 35,000 street
-segments, and county-wide parcels and aerial imagery. The current version is the one marked **Latest** on the
-[Releases](https://github.com/TalusGIS/talus/releases) page, and `CHANGELOG.md` says what changed in each one.
-
-To hear when a new release comes out, choose **Watch → Custom → Releases** at the top of this repository on GitHub,
-or add the releases feed to your feed reader: `https://github.com/TalusGIS/talus/releases.atom`. Security fixes go to
-the latest release only, so it is worth knowing when one appears.
-
-## How this is built
-
-Talus is built with [Claude Code](https://docs.claude.com/en/docs/claude-code/overview), an AI coding tool, doing the
-programming, directed by the project lead, a 25-year GIS practitioner. Every significant feature
-starts with a design discussion and a written decision before any code is written, and gets a security review; every
-new way of reaching data also gets tests that try to get past its access checks. Those tests are in this repository, so
-you can run them on your own server instead of taking our word for it.
-
-**Where the history is.** Development started in May 2026 in a private repository, which has more than 3,000 commits.
-This repository is published one release at a time: each release arrives here as a few commits, so the number of
-commits here counts releases, not the work behind them. `CHANGELOG.md` covers every release since the first beta in
-August 2026. Before a release is published it passes the API test suite and a license check of the third-party software
-it includes, and it's rehearsed as an upgrade on a running server before it's announced.
-
-**What the references in the code comments are.** Many comments name a document, such as `decision-layer-zoom-range.md
-§5`. Those are the written decisions described above. They are working documents kept in the private repository,
-because they also hold things that don't belong in public: customer names, server addresses, and how past security
-problems were found. Public versions of them, written for readers outside the project, are being added under
-[`docs/design/`](docs/design/), starting with the ones the code cites most. Where a comment cites a document that
-isn't there yet, the comment itself should still say why the code is the way it is; if one doesn't, that's a bug in
-the comment, and you're welcome to report it.
+a Florida county's open data. Look at the maps without an account, or sign in with the shared login on its front page
+to edit two practice layers. Everything you change is erased at 3 a.m. Eastern each night. Talus+ isn't installed on it.
 
 ## What it does
 
 **Your data**
-- Hosted point, line and polygon layers, and tables with no geometry. You create them when you need them; there's no
+- Hosted point, line and polygon layers, and tables with no geometry. Create them when you need them: there's no
   separate publishing step and no fixed number of slots.
-- Your own fields, reusable pick lists (coded-value domains), validation rules and default values. They're built on
-  ordinary PostgreSQL, with no special expression language to learn.
-- Import from Shapefile, GeoPackage, GeoJSON, KML or CSV, or make a one-time copy of an ArcGIS feature layer from its
-  URL. Imports as big as a whole county run in the background, you can preview one before it runs, and data is
-  reprojected on the way in. Layer designs can be exported and imported too (CSV, GeoPackage, or Esri XML Workspace).
+- Your own fields, reusable pick lists (coded-value domains), validation rules and default values, built on ordinary
+  PostgreSQL with no special expression language to learn.
+- Import from Shapefile, GeoPackage, GeoJSON, KML or CSV, or copy an ArcGIS feature layer from its URL. County-sized
+  imports run in the background, you can preview one first, and data is reprojected on the way in. Layer designs
+  export and import as CSV, GeoPackage or Esri XML Workspace.
 - Keep your data in your local coordinate system, such as State Plane, if you choose.
 - Calculate geometry, and attach photos and documents to features.
-- Several people can edit at the same time. If two people change the same feature, the second save is stopped rather
-  than quietly overwriting the first. Every change is recorded: who made it, when, and what it was.
-- Turn editing on or off for each layer, and share a filtered or trimmed version of a layer as a view layer without
-  copying the data.
+- Several people can edit at once. If two people change the same feature, the second save is stopped instead of
+  quietly overwriting the first, and every change records who made it, when, and what it was.
+- Turn editing on or off for each layer, and share a filtered or trimmed view of a layer without copying the data.
 
 **Maps**
-- Build web maps with basemaps (including your own aerial imagery), filters, labels, pop-ups, bookmarks, sketches and
-  map notes, and attribute tables.
-- Search for features, with partial and approximate matching, and search addresses. Address search can use an outside geocoder or a
-  built-in one that works from your own address points with no internet connection.
-- Export a map as a PNG picture or a one-page PDF. The PDF is georeferenced, so it opens as a map in Avenza Maps, QGIS
-  and Acrobat.
-- Aerial imagery and other rasters: upload GeoTIFF, JPEG 2000 or ERDAS IMG files. Talus converts them to
-  cloud-optimized GeoTIFF, draws them as map tiles, and lets people clip out an area and download it.
+- Web maps with basemaps (including your own aerial imagery), filters, labels, pop-ups, bookmarks, sketches, map notes
+  and attribute tables.
+- Feature search with partial and approximate matching, and address search through an outside geocoder or a built-in
+  one that works from your own address points with no internet connection.
+- Export a map as a PNG or a one-page PDF. The PDF is georeferenced, so it opens as a map in Avenza Maps, QGIS and
+  Acrobat.
+- Aerial imagery and other rasters: upload GeoTIFF, JPEG 2000 or ERDAS IMG. Talus converts them to cloud-optimized
+  GeoTIFF, serves them as map tiles, and lets people clip out an area and download it.
 
 **The portal and sharing**
 - One catalog of your layers, tables, imagery and web maps, showing who owns each item, whether it's shared and where
   it's used. Items can be marked as favorites, handed to a new owner, and protected from deletion.
 - Share an item with no one, a group, your whole organization, or the public. Public access is off until an
-  administrator turns it on (Admin → Sharing & access). If Talus can't confirm that someone is allowed to see
-  something, the answer is no.
+  administrator turns it on. If Talus can't confirm that someone is allowed to see something, the answer is no.
 - Metadata based on ISO 19115, with a check that flags what's missing, and an Open Data page where the public can
-  download data as CSV, GeoJSON or Shapefile. It publishes a DCAT-US feed for data catalogs and exports metadata as
-  ISO 19139 or QGIS QMD.
-- Admin pages for users (single sign-on and local accounts side by side, bulk import from a CSV file, and
-  offboarding), service accounts, geocoders, organization settings, usage lists you can download as CSV, backups and
-  maintenance.
+  download data as CSV, GeoJSON or Shapefile, with a DCAT-US feed for data catalogs. Metadata exports as ISO 19139 or
+  QGIS QMD.
+- Admin pages for users (single sign-on and local accounts side by side, bulk import from CSV, and offboarding),
+  service accounts, geocoders, organization settings, usage reports, backups and maintenance.
+
+![The Talus catalog: one publisher's layers, each marked as shared with the public, the organization, or no one](docs/images/readme-catalog.jpg)
 
 **ArcGIS Pro and QGIS**
 - ArcGIS Pro and QGIS can both read *and edit* Talus layers, attachments included, using a personal access token.
   Talus speaks OGC API Features, WMTS and the Esri FeatureServer format, so there is nothing to publish first.
-- One connection file gives Pro or QGIS everything in the catalog that person is allowed to see. A "Use in…" helper
-  walks people through it, and data downloads as GeoPackage, Shapefile, CSV or GeoJSON.
+- One connection file gives Pro or QGIS everything in the catalog that person is allowed to see, and a "Use in…"
+  helper walks people through it.
 - **ArcGIS Pro users:** connect with the connection files or a pasted layer link. Pro's "New ArcGIS Server Connection"
   dialog won't work; it needs Esri's own administration interface, which no non-Esri server has.
-- A documented API (`/api/v1`) with service-account tokens, for your own scripts on your own computers.
+- A documented API (`/api/v1`) with service-account tokens, for your own scripts.
 
 **Running it**
 - Everything runs as one Docker Compose stack on one Linux machine. Photos, imagery and backups are ordinary files on
   disk, with no separate storage server to run.
-- Scheduled backups of all three databases plus the photos and files, with optional encryption, an off-site backup
-  destination you can test with one button, minimum retention, restore drills and recovery of single items.
-  Housekeeping jobs clear out temporary files on their own. See [`docs/dr-restore-runbook.md`](docs/dr-restore-runbook.md) and
-  [`docs/dr-hardening.md`](docs/dr-hardening.md).
+- Scheduled backups of all three databases plus the photos and files, with optional encryption, an off-site destination
+  you can test with one button, minimum retention, restore drills and recovery of single items. See
+  [`docs/dr-restore-runbook.md`](docs/dr-restore-runbook.md) and [`docs/dr-hardening.md`](docs/dr-hardening.md).
 - Every request is checked for permission, and when a check can't be made the request is refused. The audit trail
-  can't be bypassed. Talus connects to its database with only the rights it needs, sends standard browser security
-  headers, and starts with strict sign-in settings. A set of tests in `scripts/verify-invariants/` lets you check on
-  your own server that access is refused where it should be.
+  can't be bypassed, and Talus connects to its database with only the rights it needs. The tests in
+  `scripts/verify-invariants/` let you check on your own server that access is refused where it should be.
 - Every container image is pinned to an exact version, and each release comes with a software bill of materials
   (CycloneDX SBOMs for the source and the images).
 
 **Not in the free version:** dashboards, reports, story maps, the Talus Field app and the AI assists. Those are part of
 Talus+. The free version has no AI features and doesn't depend on any service run by Talus GIS.
+
+## The two editions
+
+| Edition | What you get | License |
+|---|---|---|
+| **Talus Community** | The full GIS: hosted layers and tables, web maps, editing, sharing, ArcGIS Pro, QGIS and QField connections, address search, imagery, backups and restore. No AI features. | Open source (AGPLv3): this repository |
+| **Talus+** | Everything in Community, plus support, the paid modules (dashboards, reports, story maps, and Talus Field, an offline field-collection app for phones), and the AI assists: a documentation assistant any signed-in user can ask, and a diagnose mode for administrators that reads a snapshot they see before it's sent and explains without changing anything (built, not yet field-tested). Authoring helpers with single-feature Vision capture are on the roadmap; they will suggest, never decide. | Commercial subscription |
+
+**Either edition can run with no internet connection at all.** That's a way of installing it, not a separate edition.
+A Talus+ server with no internet keeps every module and only loses the AI assists. No AI feature in this release changes
+your data or suggests changes to it. Every answer from the Talus Helper is labeled as written by AI and names the model
+and the versions of the prompt and documentation behind it.
 
 ## Install
 
@@ -161,17 +139,34 @@ Never post a security problem in an issue or in Discussions: report it privately
 describes. How support works
 for each edition: [`docs/support.md`](docs/support.md).
 
-## The two editions
+## Where it stands
 
-| Edition | What you get | License |
-|---|---|---|
-| **Talus Community** | The full GIS: hosted layers and tables, web maps, editing, sharing, ArcGIS Pro, QGIS and QField connections, address search, imagery, backups and restore. No AI features. | Open source (AGPLv3): this repository |
-| **Talus+** | Everything in Community, plus support, the paid modules (dashboards, reports, story maps, and Talus Field, the field-collection app for phones that works offline), and the AI assists. The assists are a documentation assistant any signed-in user can ask, and a diagnose mode for administrators that reads a snapshot the administrator sees before it's sent. Diagnose mode is built but not yet field-tested; it explains, and never changes anything. Authoring helpers with single-feature Vision capture are on the roadmap and not built yet; they will suggest, never decide. | Commercial subscription |
+It has been tested on real municipal data: more than 12,000 signs, over 300,000 address points, 35,000 street
+segments, and county-wide parcels and aerial imagery. The current version is the one marked **Latest** on the
+[Releases](https://github.com/TalusGIS/talus/releases) page, and `CHANGELOG.md` says what changed in each one.
 
-**Either edition can run with no internet connection at all.** That's a way of installing it, not a separate edition.
-A Talus+ server with no internet keeps every module and only loses the AI assists. No AI feature in this release changes
-your data or suggests changes to it. Every answer from the Talus Helper is labeled as written by AI and
-names the model and the versions of the prompt and documentation behind it.
+To hear when a new release comes out, choose **Watch → Custom → Releases** at the top of this repository, or add
+`https://github.com/TalusGIS/talus/releases.atom` to your feed reader. Security fixes go to the latest release only.
+
+## How this is built
+
+Talus is built with [Claude Code](https://docs.claude.com/en/docs/claude-code/overview), an AI coding tool, doing the
+programming, directed by the project lead, a 25-year GIS practitioner. Every significant feature starts with a design
+discussion and a written decision before any code is written, and gets a security review. Every new way of reaching
+data gets tests that try to get past its access checks; those tests are in this repository, so you can run them on
+your own server instead of taking our word for it.
+
+**Where the history is.** Development started in May 2026 in a private repository, which has more than 3,000 commits.
+This repository receives one release at a time, so its commit count counts releases, not the work behind them.
+`CHANGELOG.md` covers every release since the first beta in August 2026. Before a release is published it passes the
+API test suite and a license check of the third-party software it includes, and it's rehearsed as an upgrade on a
+running server.
+
+**The documents named in code comments**, such as `decision-layer-zoom-range.md §5`, are those written decisions. They
+stay private because they also hold customer names, server addresses and how past security problems were found.
+Public versions are being added under [`docs/design/`](docs/design/), starting with the ones the code cites most. Where
+one isn't there yet, the comment itself should still say why the code is the way it is; if it doesn't, that's a bug,
+and you're welcome to report it.
 
 ## License
 
