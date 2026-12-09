@@ -3,6 +3,73 @@
 All notable changes to Talus GIS are documented here. Versions follow semantic
 versioning; entries describe the product surface, not internal development history.
 
+## v1.3.0 (2026-12-08)
+
+Forms and tasks, a date-and-time field, layers kept up to date from a web address, one export of everything, and
+one command to upgrade. **A new api image and seven database migrations.**
+
+### ★ Read before upgrading
+
+- **Upgrade with the new command, or by the standard procedure,** both in `docs/upgrade-runbook.md`, from 1.1.0,
+  1.1.1, 1.1.2, 1.1.3 or 1.2.0. A server on one of these runs the new release's own copy of the command, as "The first time"
+  there says. This release adds seven database migrations; the command takes its safety copy first, and the
+  standard procedure asks for a `pg_dump -Fc` before it applies them.
+- **Talus+ needs the 1.3.0 bundle.** An earlier bundle is refused.
+- **OGC API Features now serves each field as its own property.** A script or project that read
+  `properties.props` reads the fields by name instead.
+
+### Added
+
+- **Forms and tasks.** A field can be filled by the server: from the record's other fields, from another layer (a
+  value looked up by key, the polygon a feature sits in, the nearest feature), as a running number, or as the time
+  a status was reached. **+ New task layer** makes a task list in one step, and **+ Layer from an XLSForm** makes a
+  layer from a survey form. Talus+: the Tasks page and Make tasks from assets; in Talus Field, the Inbox, Start,
+  Pause, Complete and Decline, and related records added on the phone.
+- **A date-and-time field**, stored as one instant and shown in each viewer's own time zone, in the portal, Talus
+  Field, QField projects and the import doors.
+- **A layer kept up to date from a web address.** Give the server a public ArcGIS feature layer or GeoJSON file; it
+  refreshes a read-only layer by hand, nightly, or every so many hours. An address inside your network works only
+  once an administrator approves its host.
+- **Export everything.** Admin → Export everything writes every layer as a GeoPackage, with photos and lists of
+  maps, people and sharing, into one archive that opens without Talus.
+- **One command to upgrade.** `scripts/talus-upgrade.sh` takes a safety copy, upgrades, and goes back by itself if
+  the new release fails its checks. A server on 1.1.0 to 1.2.0 can use it for this upgrade (see "The first time" in the
+  upgrade runbook).
+
+### Security
+
+- **An uploaded GeoPackage can no longer keep the server busy.** A GeoPackage uploaded by a signed-in publisher
+  could keep the server busy for minutes or longer. Uploaded GeoPackages are now read in a separate process with
+  limits on time and memory.
+
+### Fixed
+
+- **If you use database pulls.** In versions 0.9.0-beta.10 through 1.2.0, on an installation that ran database
+  pulls, an edit made in the portal could be recorded in the edit history without the name of the person who made
+  it. The history row itself was written, with the time and the change. In the same period, a request that failed
+  part-way could keep the part it had already saved. This release fixes both. Nothing needs doing when you upgrade.
+  An installation that never set up a database pull is not affected. To see which history rows have no name, see
+  "Edit history rows without a name" in the upgrade note.
+- **A refused request no longer repeats what was sent.**
+- **Talus Field keeps an open form when the sign-in renews.** It was lost about every five minutes online.
+- **Talus Field no longer loses a save around photos:** a save made while photos were waiting to sync, and the
+  rest of a save when the connection dropped while its photos were uploading.
+- **A record made in Talus Field can be edited without a Refresh.**
+- **The Users page and the last-administrator check counted only the first 100 holders of a role.**
+- **An import or a refresh no longer stores a malformed position as a point at 0.**
+- **Importing a GeoPackage written by QGIS, GDAL or Talus's own export no longer refuses rows** of its whole-number
+  and yes/no columns.
+- **The GeoPackage import refuses more kinds of file that are not a plain layer.**
+- **Seeing whether a layer or raster is public now requires being able to view it.**
+- **Talus Field gets a new device credential when its pack has changed,** and an expired credential no longer
+  counts against the limit, so a renewal is not refused.
+- **Talus Field no longer overwrites a photo waiting to sync with a later one.**
+
+### Changed
+
+- **Updated dependencies**, among them react-router, DOMPurify, httpx and uvicorn.
+- **Documentation:** the guides describe each new feature, the release check and the export; new design notes.
+
 ## v1.2.0 (2026-12-01)
 
 Optional release notices, the right version on Admin → Health, and a tighter check on one layer setting. **A new
