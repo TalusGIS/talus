@@ -145,7 +145,11 @@ export default defineConfig({
         // The open-source licenses file (scripts/third-party-licenses.mjs) is opened in a tab — a
         // navigation — so without this the worker would answer it with the portal shell and the
         // "Open-source licenses" link would show the app instead of the licenses.
-        navigateFallbackDenylist: [/^\/field(\/|$)/, /^\/third-party-licenses\.txt$/],
+        // The API is never the app: a browser pointed at an /api/ address (the export's one-use
+        // download link, the open-data DCAT feed opened in a tab) must reach the server. Without
+        // this the worker answered those with the portal shell, so a download landed on the home
+        // page and saved nothing.
+        navigateFallbackDenylist: [/^\/field(\/|$)/, /^\/third-party-licenses\.txt$/, /^\/api\//],
         // Precache cap = TRIPWIRE, not a treadmill. Before code-splitting (2026-07-13) this was one
         // ~2.2 MB blob that crossed workbox's 2 MiB default and we raised the cap to 4 MiB as a
         // stopgap. Now the app is split into chunks (largest ~1.25 MiB, the maplibre engine), so a
