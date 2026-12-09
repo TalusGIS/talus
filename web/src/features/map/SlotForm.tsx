@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent, ReactNode } from 'react'
 
 import { transformPoint } from '@/lib/api'
@@ -10,18 +10,22 @@ import {
   blocksSave,
   codedState,
   fieldError,
+  fillWhereNoOneCan,
+  inputTypeFor,
   loadFormFields,
   loadFormFieldsError,
   seedValues,
+  withCalculations,
   type Val,
 } from '@/features/map/slotFormModel'
 import type { FormConfig } from '@/lib/api'
 import type { AssetFormProps } from '@/features/map/types'
+import { isBlank, isServerOnly } from '@/features/map/calcModel'
 
 /**
  * Feature form for a publisher slot (assets.tal_<8hex>). Notes + the layer's owner-defined custom
  * fields: the active fields are fetched from /layers/{id}/custom-fields and rendered as typed inputs
- * (text / number / date / true-false / **picklist**), seeded from the feature's existing `props`
+ * (text / number / date / date-and-time / true-false / **picklist**), seeded from the feature's existing `props`
  * (edit) or each field's default (create). A `coded` field renders a `<select>` of its bound domain's
  * active values (label shown, code stored, slice 2); one with a CONTINGENCY (V077) re-filters those
  * options live by its parent field's current value — an existing value the mapping now forbids stays
@@ -98,6 +102,14 @@ export default function SlotForm({
   }, [])
   const [fields, setFields] = useState<CustomField[]>([])
   const [values, setValues] = useState<Record<string, Val>>({})
+  // V124: on a new record, the 'on_create' calculated fields the user has typed in (no longer previewed)
+  const touched = useRef<Set<string>>(new Set())
+  // what the calculation preview knows of the location: the click on create, nothing when editing
+  const calcOpts = () => ({
+    creating: !initial,
+    touched: touched.current,
+    ...(coord ? { point: { lon: coord.lon, lat: coord.lat } } : {}),
+  })
   const [domainValues, setDomainValues] = useState<Record<string, DomainValue[]>>({}) // domainId -> active values
   const [formConfig, setFormConfig] = useState<FormConfig | null>(null) // the layer's form document (f2)
   const [fieldsError, setFieldsError] = useState<string | null>(null)
@@ -109,7 +121,10 @@ export default function SlotForm({
       .then((r) => {
         if (cancelled) return
         setFields(r.fields)
-        setValues(seedValues(r.fields, initial?.props))
+        const seeded = seedValues(r.fields, initial?.props, !initial)
+        // An existing record: a required, read-only 'now' or 'today' field nobody can fill is filled as before.
+        const opened = initial ? fillWhereNoOneCan(r.fields, seeded, applyFormRules(r.formConfig, r.fields, seeded)) : seeded
+        setValues(withCalculations(r.fields, opened, calcOpts()))
         setDomainValues(r.domainValues)
         setFormConfig(r.formConfig)
       })
@@ -131,13 +146,14 @@ export default function SlotForm({
   const blockSave = blocksSave(fields, values, layout) || coordInvalid
 
   function setVal(key: string, v: Val): void {
-    setValues((prev) => ({ ...prev, [key]: v }))
+    if (fields.some((f) => f.fieldKey === key && f.calcMode === 'on_create')) touched.current.add(key)
+    setValues((prev) => withCalculations(fields, { ...prev, [key]: v }, calcOpts()))
   }
 
   async function submit(e: FormEvent): Promise<void> {
     e.preventDefault()
     if (blockSave) return
-    const props = assembleProps(fields, values, layout.hidden)
+    const props = assembleProps(fields, values, layout.hidden, initial?.props)
     const base: SlotUpdate = { notes: notes === '' ? null : notes, props: fields.length ? props : undefined }
     // E3: on create, emit backend-ready geometry in the working CRS. Native → {x,y} EXACT (typed values go
     // straight through, never round-tripped). Default-projected → reproject the typed working coords → 4326.
@@ -236,6 +252,7 @@ export default function SlotForm({
             <span>
               {f.label}
               {req ? ' *' : ''}
+              {f.calc && f.calcMode === 'always' ? ' (calculated)' : ''}
             </span>
             {f.dataType === 'boolean' ? (
               <input
@@ -259,7 +276,7 @@ export default function SlotForm({
               </select>
             ) : (
               <input
-                type={f.dataType === 'number' ? 'number' : f.dataType === 'date' ? 'date' : 'text'}
+                type={inputTypeFor(f.dataType)}
                 value={cur}
                 readOnly={ro}
                 onChange={(e) => setVal(f.fieldKey, e.target.value)}
@@ -272,6 +289,9 @@ export default function SlotForm({
               </span>
             )}
             {err !== null && <span className="modal__field-error">{err}</span>}
+            {isServerOnly(f) && f.calcMode === 'always' && isBlank(values[f.fieldKey]) && (
+              <span className="modal__field-hint">Filled in when saved</span>
+            )}
           </label>
         )
       })}

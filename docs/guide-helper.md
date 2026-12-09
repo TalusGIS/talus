@@ -73,7 +73,7 @@ The sections you can send:
 | **Operational state** | What is down and what issues are open, the newest backup, maintenance runs, storage, and the installed version |
 | **Recent warnings and errors** | The last 200 warning and error records from the portal |
 | **The error code in your question** | The records of one request, once you paste its error code |
-| **Failed data pulls and imports** | The last 10 failed database pulls and the last 10 failed file imports, with the reason each recorded |
+| **Failed data pulls and imports** | The last 10 failed database pulls, the last 10 failed refreshes from a web address (by host only) and the last 10 failed file imports, with the reason each recorded |
 | **Other services' errors** | The last 50 error and warning lines from the sign-in service, the database, and the web edge |
 | **Recent admin actions** | The last 50 administrative actions: who changed what |
 | **Environment** | The environment name, sign-in mode, module names, and version |

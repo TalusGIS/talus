@@ -121,7 +121,7 @@ services:
 
   api:
     logging: *default-logging
-    image: ghcr.io/talusgis/talus-api@sha256:099cd750a4825948b5142bf7cbef855ff3e3e7095e238afd051a69735fc19a42
+    image: ghcr.io/talusgis/talus-api:v1.3.0
     container_name: talusgis-api
     depends_on:
       postgres:
@@ -193,6 +193,11 @@ services:
       # see api/app/config.py + .env.example). Empty by default => only the locators kept in the portal
       # are used; a new install starts with one there.
       GEOCODERS: ${GEOCODERS:-}
+      # Scheduled web sources: a layer the server keeps up to date by fetching a public web address.
+      # Two deployment switches that sit above anything an administrator can set in the portal
+      # (see .env.example). Both on by default.
+      WEB_SOURCES_AVAILABLE: ${WEB_SOURCES_AVAILABLE:-true}
+      WEB_SOURCES_ALLOW_INSIDE_HOSTS: ${WEB_SOURCES_ALLOW_INSIDE_HOSTS:-true}
       # Extension-module seam: comma-separated import paths, each exposing a module-level
       # `router`, mounted at startup by app/main.py's generic loader. Empty (the default) =
       # no extra code path exists at all — the open-core promise held structurally. A Talus+

@@ -14,8 +14,8 @@ const TYPE_LABEL: Record<string, string> = {
   real: 'Number',
   boolean: 'Boolean',
   date: 'Date',
-  'timestamp with time zone': 'Date',
-  'timestamp without time zone': 'Date',
+  'timestamp with time zone': 'Date and time',
+  'timestamp without time zone': 'Date and time',
   jsonb: 'JSON',
   json: 'JSON',
 }
@@ -53,6 +53,12 @@ export function colLabel(col: LayerColumn): string {
 /** The filter-control kind a column gets in the Table's filter panel. uuid/json columns get
  * no control (id-by-uuid / blob filtering isn't useful); text columns get a contains box. */
 export type FilterKind = 'coded' | 'date' | 'boolean' | 'number' | 'text' | 'none'
+
+/** Does this column hold instants (a date-and-time field, or the server's own created_at / updated_at)?
+ *  Its filters pick the viewer's days and send the instants those days cover. */
+export function isTimeColumn(col: LayerColumn): boolean {
+  return col.type.startsWith('timestamp')
+}
 
 export function filterKind(col: LayerColumn): FilterKind {
   if (col.domain || col.customDomain) return 'coded'

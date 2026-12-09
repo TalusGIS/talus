@@ -15,6 +15,7 @@ import { SyncProvider } from '@/lib/offline/SyncProvider'
 
 import AdminView from './AdminView'
 import BackupsView from '@/features/admin/BackupsView'
+import ExportView from '@/features/admin/ExportView'
 import BasemapView from '@/features/admin/BasemapView'
 import ConnectionsView from '@/features/admin/ConnectionsView'
 import DatabaseSourcesView from '@/features/admin/DatabaseSourcesView'
@@ -143,6 +144,7 @@ export default function PortalShell({ publicConfig }: { publicConfig: PublicConf
             <Route index element={<Navigate to="health" replace />} />
             <Route path="health" element={<HealthView />} />
             <Route path="backups" element={<BackupsView />} />
+            <Route path="export" element={<ExportView />} />
             <Route path="maintenance" element={<MaintenanceView />} />
             <Route path="usage" element={<UsageView />} />
             <Route path="users" element={<UsersView />} />

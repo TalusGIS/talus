@@ -21,6 +21,7 @@ import struct
 import zipfile
 
 import pytest
+from gpkg_async import all_rows, first_row, run
 import shapefile  # pyshp
 from fastapi import HTTPException
 
@@ -90,7 +91,7 @@ def test_draft_shape_is_the_field_import_contract_shp(tmp_path):
 def test_draft_shape_is_the_field_import_contract_gpkg(tmp_path):
     p = str(tmp_path / "x.gpkg")
     _gpkg(p)
-    drafts, family, srid, table = svc.sniff_gpkg(p)
+    drafts, family, srid, table = run(svc.sniff_gpkg(p))
     assert family == "point" and srid == 4326 and table == "feats"
     _assert_house_drafts(drafts)
     by_key = {d["field_key"]: d["data_type"] for d in drafts}
@@ -221,6 +222,148 @@ def test_geojson_new_key_per_feature_cannot_grow_the_draft_list(tmp_path):
     assert len(drafts) == _MAX_IMPORT_FIELDS + 1
 
 
+# --- GeoJSON geometry: checked before the database, one row at a time ---------------------------
+#
+# The database reads a coordinate that is not a number as 0, and stores NaN, an infinity, a line of
+# one point and an open ring as they come. So `_iter_geojson` runs the structural check the other
+# GeoJSON doors run, and a geometry that fails it is that row's error: the rows around it go in.
+
+_GOOD_POINT = '{"type": "Point", "coordinates": [-82.5, 27.3]}'
+_RING = "[[0, 0], [1, 0], [1, 1], [0, 0]]"
+
+
+def _geometries_file(tmp_path, geometries: list[str]) -> str:
+    """A FeatureCollection written as text, so a number arrives as a file would carry it."""
+    p = str(tmp_path / "shapes.geojson")
+    with open(p, "w", encoding="utf-8") as fh:
+        fh.write('{"type": "FeatureCollection", "features": [%s]}' % ", ".join(
+            '{"type": "Feature", "properties": {"n": %d}, "geometry": %s}' % (i, g) for i, g in enumerate(geometries)))
+    return p
+
+
+@pytest.mark.parametrize("bad", [
+    '{"type": "Point", "coordinates": [null, 27]}',
+    '{"type": "Point", "coordinates": ["abc", 27]}',
+    '{"type": "Point", "coordinates": [true, 27]}',
+    '{"type": "Point", "coordinates": [NaN, 27]}',
+    '{"type": "Point", "coordinates": [-82.5, Infinity]}',
+    '{"type": "Point", "coordinates": [-Infinity, 27]}',
+    '{"type": "Point", "coordinates": [1e999, 27]}',                            # read as an infinity
+    '{"type": "Point", "coordinates": [1%s, 27]}' % ("0" * 400),                # a whole number no float can hold
+    '{"type": "Point", "coordinates": [-82.5, 27.3, NaN]}',                     # a height that is not finite
+    '{"type": "Point", "coordinates": [-82.5]}',
+    '{"type": "Point", "coordinates": {"x": -82.5, "y": 27.3}}',
+    '{"type": "MultiPoint", "coordinates": [[1, 2], [null, 3]]}',
+    '{"type": "LineString", "coordinates": [[1, 2]]}',                          # a line of one point
+    '{"type": "MultiLineString", "coordinates": [[[1, 2], [3, 4]], [[5, 6], [7, "8"]]]}',
+    '{"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1]]]}',           # three points are no ring
+    '{"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 1]]]}',   # a ring left open
+    '{"type": "Polygon", "coordinates": [%s, [[0, 0], [Infinity, 0], [1, 1], [0, 0]]]}' % _RING,
+    '{"type": "MultiPolygon", "coordinates": [[%s], [[[0, 0], [1, 0], [1, 1], [0, 1]]]]}' % _RING,
+])
+def test_a_geojson_geometry_the_database_would_misread_is_that_rows_error(tmp_path, bad):
+    rows = list(svc._iter_geojson(_geometries_file(tmp_path, [_GOOD_POINT, bad, _GOOD_POINT])))
+    assert [r["error"] is None for r in rows] == [True, False, True]            # the file goes on past it
+    assert rows[1]["error"].startswith("invalid geometry: ")
+    assert rows[1]["geom"] is None and rows[1]["family"] is None and rows[1]["props"] == {"n": 1}
+    assert rows[0]["geom"] == {"type": "Point", "coordinates": [-82.5, 27.3]} and rows[0]["family"] == "point"
+
+
+def test_a_geojson_geometry_whose_type_is_not_text_is_a_row_error_not_a_crash(tmp_path):
+    rows = list(svc._iter_geojson(_geometries_file(tmp_path, [
+        _GOOD_POINT, '{"type": ["Point"], "coordinates": [1, 2]}', '{"type": {"a": 1}, "coordinates": [1, 2]}', _GOOD_POINT])))
+    assert [r["error"] for r in rows] == [None, "missing or unsupported geometry", "missing or unsupported geometry", None]
+
+
+def test_well_formed_geojson_geometries_and_ones_with_none_are_treated_as_before(tmp_path):
+    good = [
+        _GOOD_POINT,
+        '{"type": "Point", "coordinates": [-82.5, 27.3, 12.5]}',
+        '{"type": "Point", "coordinates": [-82.5, 27.3, null]}',        # a height that is no number is dropped with the height
+        '{"type": "Point", "coordinates": [500000, 4000000]}',          # not longitude and latitude: not this check's question
+        '{"type": "MultiPoint", "coordinates": [[1, 2], [3, 4]]}',
+        '{"type": "LineString", "coordinates": [[1, 2], [3, 4]]}',
+        '{"type": "MultiLineString", "coordinates": [[[1, 2], [3, 4]], [[5, 6], [7, 8]]]}',
+        '{"type": "Polygon", "coordinates": [%s]}' % _RING,
+        '{"type": "MultiPolygon", "coordinates": [[%s], [%s]]}' % (_RING, _RING),
+    ]
+    none = ["null", '{"type": "Point", "coordinates": []}',
+            '{"type": "GeometryCollection", "geometries": [{"type": "Point", "coordinates": [NaN, 1]}]}']
+    rows = list(svc._iter_geojson(_geometries_file(tmp_path, good + none)))
+    assert [r["error"] for r in rows] == [None] * len(good) + ["missing or unsupported geometry"] * len(none)
+    assert [r["geom"] for r in rows[:len(good)]] == [json.loads(g) for g in good]
+
+
+# --- the structural check itself, as every GeoJSON door calls it --------------------------------
+
+def _depths(value) -> list[dict]:
+    """One geometry of each kind the check knows, with `value` as one coordinate at its deepest
+    level, never in the first position (so a check that looked only at the start would miss it)."""
+    bad = [value, 1]
+    ring_with = [[0, 0], [1, 0], bad, [0, 0]]
+    ring = [[0, 0], [1, 0], [1, 1], [0, 0]]
+    return [
+        {"type": "Point", "coordinates": [1, value]},
+        {"type": "MultiPoint", "coordinates": [[1, 2], bad]},
+        {"type": "LineString", "coordinates": [[1, 2], [3, 4], bad]},
+        {"type": "MultiLineString", "coordinates": [[[1, 2], [3, 4]], [[5, 6], bad]]},
+        {"type": "Polygon", "coordinates": [ring, ring_with]},
+        {"type": "MultiPolygon", "coordinates": [[ring], [ring, ring_with]]},
+    ]
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), True, False, "abc", "1.5", None, [1], {}])
+def test_the_shape_check_refuses_a_coordinate_that_is_not_a_finite_number_at_every_depth(value):
+    from app.routers.layer_features import _validate_geojson_geometry
+
+    for geometry in _depths(value):
+        assert _validate_geojson_geometry(geometry) == "coordinate values must be finite numbers", geometry["type"]
+
+
+def test_the_shape_check_answers_for_a_whole_number_no_float_can_hold():
+    """`math.isfinite` raises on such a number; the check must answer, not raise, or one feature
+    would fail a whole file."""
+    from app.routers.layer_features import _validate_geojson_geometry
+
+    for geometry in _depths(10 ** 400) + _depths(-(10 ** 400)):
+        assert _validate_geojson_geometry(geometry) == "coordinate values must be finite numbers", geometry["type"]
+
+
+@pytest.mark.parametrize("height", [float("nan"), float("inf"), float("-inf"), 10 ** 400])
+def test_the_shape_check_refuses_a_height_that_is_a_number_but_not_a_finite_one(height):
+    """The stored shape is flat, but the height is still there when a position is reprojected, and
+    a NaN or infinite height can turn the whole position into NaN."""
+    from app.routers.layer_features import _validate_geojson_geometry
+
+    high = [1, 2, height]
+    ring = [[0, 0], [1, 0], [1, 1], [0, 0]]
+    for geometry in [
+        {"type": "Point", "coordinates": high},
+        {"type": "MultiPoint", "coordinates": [[1, 2], high]},
+        {"type": "LineString", "coordinates": [[3, 4], high]},
+        {"type": "MultiLineString", "coordinates": [[[1, 2], [3, 4]], [[5, 6], high]]},
+        {"type": "Polygon", "coordinates": [ring, [[0, 0], [1, 0], high, [0, 0]]]},
+        {"type": "MultiPolygon", "coordinates": [[ring], [[[0, 0], [1, 0], high, [0, 0]]]]},
+    ]:
+        assert _validate_geojson_geometry(geometry) == "coordinate values must be finite numbers", geometry["type"]
+
+
+@pytest.mark.parametrize("position", [[1, 2], [1.5, -2.5], [1, 2, 3.5], [1, 2, 0], [1, 2, None], [1, 2, "high"], [500000, 4000000]])
+def test_the_shape_check_takes_a_finite_position_with_or_without_a_height(position):
+    from app.routers.layer_features import _validate_geojson_geometry
+
+    ring = [[0, 0], [1, 0], position, [0, 0]]
+    for geometry in [
+        {"type": "Point", "coordinates": position},
+        {"type": "MultiPoint", "coordinates": [position]},
+        {"type": "LineString", "coordinates": [[3, 4], position]},
+        {"type": "MultiLineString", "coordinates": [[[5, 6], position]]},
+        {"type": "Polygon", "coordinates": [ring]},
+        {"type": "MultiPolygon", "coordinates": [[ring]]},
+    ]:
+        assert _validate_geojson_geometry(geometry) is None, geometry["type"]
+
+
 def test_data_table_import_shares_the_32_bit_rule():
     """The data-table Import types GeoJSON and CSV columns with the same sampler."""
     from app.routers.layer_fields import _geojson_to_drafts, _new_sniff, _sniff_csv_cell, _sniffed_type
@@ -327,7 +470,7 @@ def test_zip_without_shp_member_is_422(tmp_path):
 def test_corrupt_gpkg_is_422(tmp_path):
     p = tmp_path / "x.gpkg"; p.write_bytes(b"definitely not sqlite")
     with pytest.raises(HTTPException) as e:
-        svc.sniff_gpkg(str(p))
+        run(svc.sniff_gpkg(str(p)))
     assert e.value.status_code == 422
 
 
@@ -338,7 +481,7 @@ def test_gpkg_without_feature_layer_is_422(tmp_path):
                 "geometry_type_name TEXT, srs_id INTEGER)")
     con.commit(); con.close()
     with pytest.raises(HTTPException) as e:
-        svc.sniff_gpkg(p)
+        run(svc.sniff_gpkg(p))
     assert e.value.status_code == 422
 
 

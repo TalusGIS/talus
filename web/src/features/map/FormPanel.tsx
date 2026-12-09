@@ -7,19 +7,24 @@
  * sibling field + one operator + values chosen from that field's domain (or true/false, or a plain
  * text). The server re-validates the whole document against the layer (400 names each problem).
  *
+ * Inboxes are lists of records for a crew to work through in Talus Field (decision: forms-and-tasks ft1):
+ * conditions that must all hold, picked the same way, plus "is the signed-in person" on a text or
+ * pick-list field. A list is a convenience, not a permission.
+ *
  * "Preview" renders the DESK form (SlotForm, create mode) in a phone-width frame. SlotForm reads the
  * document from the server, so the preview shows the SAVED form — labelled as such — never the draft.
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, Plus, Trash2, X } from 'lucide-react'
 
 import CloseButton from '@/components/CloseButton'
 import SlotForm from '@/features/map/SlotForm'
-import { loadFormFields, loadFormFieldsError } from '@/features/map/slotFormModel'
+import { inputTypeFor, loadFormFields, loadFormFieldsError } from '@/features/map/slotFormModel'
+import { formTimeToSend, storedToLocalInput } from '@/lib/localTime'
 import { ApiError, clearLayerForm, putLayerForm } from '@/lib/api'
-import type { CustomField, DomainValue, FormCondition, FormConfig, FormTemplate } from '@/lib/api'
+import type { CustomField, DomainValue, FormCondition, FormConfig, FormInbox, FormTemplate, InboxCondition } from '@/lib/api'
 
-type Op = 'eq' | 'in' | 'isEmpty' | 'notEmpty'
+type Op = 'eq' | 'in' | 'isEmpty' | 'notEmpty' | 'me'
 
 interface RuleDraft {
   field: string
@@ -39,6 +44,18 @@ interface GroupDraft {
   collapsed: boolean
 }
 
+interface InboxDraft {
+  id: string
+  name: string
+  where: RuleDraft[]
+  sortField: string
+  sortDir: 'asc' | 'desc'
+  subtitle: string
+}
+
+const MAX_INBOXES = 5
+const MAX_INBOX_CONDITIONS = 5
+
 interface TemplateDraft {
   id: string
   name: string
@@ -57,9 +74,11 @@ export interface FormPanelProps {
 }
 
 const CONDITION_TYPES = new Set(['coded', 'boolean', 'text'])
+const ME_TYPES = new Set(['coded', 'text'])
 
-function toRuleDraft(c: FormCondition | undefined): RuleDraft | null {
+function toRuleDraft(c: InboxCondition | undefined): RuleDraft | null {
   if (!c) return null
+  if ('me' in c) return { field: c.field, op: 'me', values: [] }
   if ('eq' in c) return { field: c.field, op: 'eq', values: [String(c.eq)] }
   if ('in' in c) return { field: c.field, op: 'in', values: [...c.in] }
   if ('isEmpty' in c) return { field: c.field, op: 'isEmpty', values: [] }
@@ -67,8 +86,14 @@ function toRuleDraft(c: FormCondition | undefined): RuleDraft | null {
 }
 
 function fromRuleDraft(r: RuleDraft | null, fields: CustomField[]): FormCondition | undefined {
+  if (!r || !r.field || r.op === 'me') return undefined
+  return fromInboxDraft(r, fields) as FormCondition | undefined
+}
+
+function fromInboxDraft(r: RuleDraft | null, fields: CustomField[]): InboxCondition | undefined {
   if (!r || !r.field) return undefined
   const f = fields.find((x) => x.fieldKey === r.field)
+  if (r.op === 'me') return { field: r.field, me: true }
   if (r.op === 'isEmpty') return { field: r.field, isEmpty: true }
   if (r.op === 'notEmpty') return { field: r.field, notEmpty: true }
   if (r.op === 'in') return { field: r.field, in: r.values.filter((v) => v !== '') }
@@ -98,12 +123,18 @@ export default function FormPanel({
   const [rules, setRules] = useState<Record<string, FieldDraft>>({})
   const [templates, setTemplates] = useState<TemplateDraft[]>([])
   const [photoPrompt, setPhotoPrompt] = useState(false)
+  const [inboxes, setInboxes] = useState<InboxDraft[]>([])
+  const [openInbox, setOpenInbox] = useState<string | null>(null)
   const [openField, setOpenField] = useState<string | null>(null)
   const [openTemplate, setOpenTemplate] = useState<string | null>(null)
   const [preview, setPreview] = useState(false)
   const [saving, setSaving] = useState(false)
   const [errors, setErrors] = useState<string[]>([])
   const [savedFlash, setSavedFlash] = useState(false)
+  // The templates as loaded, so a date-and-time default nobody changed is saved back exactly as stored.
+  const loadedTemplates = useRef<FormTemplate[]>([])
+  const originalDefault = (templateId: string, key: string): unknown =>
+    loadedTemplates.current.find((x) => x.id === templateId)?.defaults[key]
 
   // Seed from the layer's fields + the current document.
   useEffect(() => {
@@ -120,14 +151,32 @@ export default function FormPanel({
           rd[k] = { visibleIf: toRuleDraft(v.visibleIf), requiredIf: toRuleDraft(v.requiredIf), readOnly: !!v.readOnly }
         }
         setRules(rd)
+        loadedTemplates.current = cfg?.templates ?? []
         setTemplates(
           (cfg?.templates ?? []).map((t) => ({
             id: t.id,
             name: t.name,
-            defaults: Object.fromEntries(Object.entries(t.defaults).map(([k, v]) => [k, v === null || v === undefined ? '' : String(v)])),
+            // Form-input strings. A date-and-time default is stored in UTC and edited in the viewer's zone.
+            defaults: Object.fromEntries(
+              Object.entries(t.defaults).map(([k, v]) => {
+                if (v === null || v === undefined) return [k, '']
+                const isTime = r.fields.some((f) => f.fieldKey === k && f.dataType === 'datetime')
+                return [k, (isTime ? storedToLocalInput(v) : null) ?? String(v)]
+              }),
+            ),
           })),
         )
         setPhotoPrompt(!!cfg?.photo?.prompt)
+        setInboxes(
+          (cfg?.inboxes ?? []).map((b) => ({
+            id: b.id,
+            name: b.name,
+            where: b.where.map((c) => toRuleDraft(c)).filter((c): c is RuleDraft => !!c),
+            sortField: b.sort?.field ?? '',
+            sortDir: b.sort?.dir ?? 'asc',
+            subtitle: b.subtitle ?? '',
+          })),
+        )
       })
       .catch((err) => {
         if (!cancelled) setLoadError(loadFormFieldsError(err))
@@ -185,6 +234,24 @@ export default function FormPanel({
     setTemplates((t) => t.map((x) => (x.id === id ? { ...x, ...p } : x)))
   const removeTemplate = (id: string) => setTemplates((t) => t.filter((x) => x.id !== id))
 
+  // --- inboxes -----------------------------------------------------------------------------------
+  const addInbox = () => {
+    const taken = new Set(inboxes.map((b) => b.id))
+    let n = inboxes.length + 1
+    while (taken.has(`inbox-${n}`)) n += 1
+    const id = `inbox-${n}`
+    setInboxes((b) => [...b, { id, name: 'New list', where: [{ field: '', op: 'eq', values: [] }], sortField: '', sortDir: 'asc', subtitle: '' }])
+    setOpenInbox(id)
+  }
+  const patchInbox = (id: string, p: Partial<InboxDraft>) => setInboxes((b) => b.map((x) => (x.id === id ? { ...x, ...p } : x)))
+  const removeInbox = (id: string) => setInboxes((b) => b.filter((x) => x.id !== id))
+  const patchInboxCondition = (id: string, i: number, p: Partial<RuleDraft> | null) =>
+    setInboxes((b) =>
+      b.map((x) =>
+        x.id !== id ? x : { ...x, where: p === null ? x.where.filter((_, j) => j !== i) : x.where.map((c, j) => (j === i ? { ...c, ...p } : c)) },
+      ),
+    )
+
   // --- save ---------------------------------------------------------------------------------------
   function buildConfig(): FormConfig {
     const fs = fields ?? []
@@ -208,12 +275,27 @@ export default function FormPanel({
       for (const [k, raw] of Object.entries(t.defaults)) {
         const f = byKey.get(k)
         if (!f || raw === '') continue
-        defaults[k] = f.dataType === 'number' ? Number(raw) : f.dataType === 'boolean' ? raw === 'true' : raw
+        defaults[k] =
+          f.dataType === 'number'
+            ? Number(raw)
+            : f.dataType === 'boolean'
+              ? raw === 'true'
+              : f.dataType === 'datetime'
+                ? formTimeToSend(raw, originalDefault(t.id, k))
+                : raw
       }
       return { id: t.id, name: t.name.trim() || t.id, defaults }
     })
     if (ts.length) out.templates = ts
     if (photoPrompt) out.photo = { prompt: true }
+    const bs: FormInbox[] = inboxes.map((b) => ({
+      id: b.id,
+      name: b.name.trim() || 'List',
+      where: b.where.map((c) => fromInboxDraft(c, fs)).filter((c): c is InboxCondition => !!c),
+      ...(b.sortField ? { sort: { field: b.sortField, dir: b.sortDir } } : {}),
+      ...(b.subtitle ? { subtitle: b.subtitle } : {}),
+    }))
+    if (bs.length) out.inboxes = bs
     return out
   }
 
@@ -245,6 +327,7 @@ export default function FormPanel({
       setRules({})
       setTemplates([])
       setPhotoPrompt(false)
+      setInboxes([])
       onSaved(null)
     } catch (err) {
       setErrors([err instanceof ApiError ? err.message : 'request failed'])
@@ -255,34 +338,36 @@ export default function FormPanel({
 
   const label = (key: string) => byKey.get(key)?.label ?? key
 
-  function RuleEditor({ kind, fieldKey }: { kind: 'visibleIf' | 'requiredIf'; fieldKey: string }) {
-    const d = ruleOf(fieldKey)
-    const r = d[kind]
+  /** One condition's controls: field, operator, value. Called as a function, not mounted as a component, so
+   *  a text value keeps its focus while it is typed. `allowMe` offers "is the signed-in person". */
+  function conditionControls(
+    r: RuleDraft | null,
+    set: (p: Partial<RuleDraft> | null) => void,
+    opts: { exclude?: string; allowMe: boolean; emptyLabel: string; labelPrefix: string },
+  ) {
     const src = r ? byKey.get(r.field) : undefined
-    const opts = src?.dataType === 'coded' ? (domainValues[src.domainId ?? ''] ?? []) : []
-    const set = (p: Partial<RuleDraft> | null) =>
-      patchRule(fieldKey, { [kind]: p === null ? null : { ...(r ?? { field: '', op: 'eq', values: [] }), ...p } })
+    const codes = src?.dataType === 'coded' ? (domainValues[src.domainId ?? ''] ?? []) : []
     return (
-      <div className="form-panel__rule">
-        <span className="form-panel__rulelabel">{kind === 'visibleIf' ? 'Show when' : 'Required when'}</span>
+      <>
         <select
           value={r?.field ?? ''}
           onChange={(e) => (e.target.value ? set({ field: e.target.value, op: 'eq', values: [] }) : set(null))}
-          aria-label={`${kind === 'visibleIf' ? 'Show' : 'Required'} when field`}
+          aria-label={`${opts.labelPrefix} field`}
         >
-          <option value="">always</option>
+          <option value="">{opts.emptyLabel}</option>
           {conditionSources
-            .filter((f) => f.fieldKey !== fieldKey)
+            .filter((f) => f.fieldKey !== opts.exclude)
             .map((f) => (
               <option key={f.fieldKey} value={f.fieldKey}>
                 {f.label}
               </option>
             ))}
         </select>
-        {r && (
-          <select value={r.op} onChange={(e) => set({ op: e.target.value as Op, values: [] })} aria-label="operator">
+        {r && r.field && (
+          <select value={r.op} onChange={(e) => set({ op: e.target.value as Op, values: [] })} aria-label={`${opts.labelPrefix} operator`}>
             <option value="eq">is</option>
             {src?.dataType === 'coded' && <option value="in">is any of</option>}
+            {opts.allowMe && src && ME_TYPES.has(src.dataType) && <option value="me">is the signed-in person</option>}
             <option value="notEmpty">is filled in</option>
             <option value="isEmpty">is empty</option>
           </select>
@@ -294,10 +379,10 @@ export default function FormPanel({
             onChange={(e) =>
               set({ values: r.op === 'in' ? Array.from(e.target.selectedOptions).map((o) => o.value) : [e.target.value] })
             }
-            aria-label="value"
+            aria-label={`${opts.labelPrefix} value`}
           >
             {r.op === 'eq' && <option value="">choose…</option>}
-            {opts.map((o) => (
+            {codes.map((o) => (
               <option key={o.code} value={o.code}>
                 {o.label}
               </option>
@@ -305,17 +390,36 @@ export default function FormPanel({
           </select>
         )}
         {r && r.op === 'eq' && src?.dataType === 'boolean' && (
-          <select value={r.values[0] ?? 'true'} onChange={(e) => set({ values: [e.target.value] })} aria-label="value">
+          <select value={r.values[0] ?? 'true'} onChange={(e) => set({ values: [e.target.value] })} aria-label={`${opts.labelPrefix} value`}>
             <option value="true">Yes</option>
             <option value="false">No</option>
           </select>
         )}
         {r && r.op === 'eq' && src?.dataType === 'text' && (
-          <input value={r.values[0] ?? ''} onChange={(e) => set({ values: [e.target.value] })} placeholder="exact text" aria-label="value" />
+          <input value={r.values[0] ?? ''} onChange={(e) => set({ values: [e.target.value] })} placeholder="exact text" aria-label={`${opts.labelPrefix} value`} />
         )}
+      </>
+    )
+  }
+
+  function RuleEditor({ kind, fieldKey }: { kind: 'visibleIf' | 'requiredIf'; fieldKey: string }) {
+    const r = ruleOf(fieldKey)[kind]
+    const set = (p: Partial<RuleDraft> | null) =>
+      patchRule(fieldKey, { [kind]: p === null ? null : { ...(r ?? { field: '', op: 'eq', values: [] }), ...p } })
+    return (
+      <div className="form-panel__rule">
+        <span className="form-panel__rulelabel">{kind === 'visibleIf' ? 'Show when' : 'Required when'}</span>
+        {conditionControls(r, set, {
+          exclude: fieldKey,
+          allowMe: false,
+          emptyLabel: 'always',
+          labelPrefix: kind === 'visibleIf' ? 'Show when' : 'Required when',
+        })}
       </div>
     )
   }
+
+  const sortable = (fields ?? []).filter((f) => f.dataType !== 'boolean')
 
   return (
     <div className="styles-panel form-panel">
@@ -479,13 +583,94 @@ export default function FormPanel({
                         </select>
                       ) : (
                         <input
-                          type={f.dataType === 'number' ? 'number' : f.dataType === 'date' ? 'date' : 'text'}
+                          type={inputTypeFor(f.dataType)}
                           value={t.defaults[f.fieldKey] ?? ''}
                           onChange={(e) => patchTemplate(t.id, { defaults: { ...t.defaults, [f.fieldKey]: e.target.value } })}
                         />
                       )}
                     </label>
                   ))}
+                </div>
+              )}
+            </div>
+          ))}
+
+          {/* ---- inboxes ---- */}
+          <div className="form-panel__bar">
+            <p className="styles-panel__muted">
+              Inboxes — lists in Talus Field of the records a crew should work through, such as “Assigned to me”. A
+              list is not a permission: anyone who can see this layer can see every record.
+            </p>
+            <button type="button" className="btn btn--sm" onClick={addInbox} disabled={inboxes.length >= MAX_INBOXES}>
+              <Plus size={13} aria-hidden="true" /> Inbox
+            </button>
+          </div>
+          {inboxes.map((b) => (
+            <div className="form-panel__group" key={b.id}>
+              <div className="form-panel__grouphead">
+                <input value={b.name} maxLength={80} onChange={(e) => patchInbox(b.id, { name: e.target.value })} aria-label="Inbox name" />
+                <button type="button" className="btn btn--sm btn--ghost" onClick={() => setOpenInbox(openInbox === b.id ? null : b.id)}>
+                  {openInbox === b.id ? 'Done' : 'Edit'}
+                </button>
+                <button type="button" className="form-panel__icon" aria-label={`Remove inbox ${b.name}`} onClick={() => removeInbox(b.id)}>
+                  <Trash2 size={13} aria-hidden="true" />
+                </button>
+              </div>
+              {openInbox === b.id && (
+                <div className="form-panel__rules">
+                  <p className="styles-panel__muted">A record is listed when every condition holds.</p>
+                  {b.where.map((c, i) => (
+                    <div className="form-panel__rule" key={i}>
+                      <span className="form-panel__rulelabel">{i === 0 ? 'When' : 'and'}</span>
+                      {conditionControls(c, (p) => patchInboxCondition(b.id, i, p === null ? { field: '', op: 'eq', values: [] } : p), {
+                        allowMe: true,
+                        emptyLabel: 'choose a field…',
+                        labelPrefix: `${b.name} condition ${i + 1}`,
+                      })}
+                      {b.where.length > 1 && (
+                        <button type="button" className="form-panel__icon" aria-label={`Remove condition ${i + 1}`} onClick={() => patchInboxCondition(b.id, i, null)}>
+                          <X size={13} aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  {b.where.length < MAX_INBOX_CONDITIONS && (
+                    <button
+                      type="button"
+                      className="btn btn--sm btn--ghost"
+                      onClick={() => patchInbox(b.id, { where: [...b.where, { field: '', op: 'eq', values: [] }] })}
+                    >
+                      <Plus size={13} aria-hidden="true" /> Condition
+                    </button>
+                  )}
+                  <div className="form-panel__rule">
+                    <span className="form-panel__rulelabel">Order by</span>
+                    <select value={b.sortField} onChange={(e) => patchInbox(b.id, { sortField: e.target.value })} aria-label={`${b.name} order by`}>
+                      <option value="">the order they were added</option>
+                      {sortable.map((f) => (
+                        <option key={f.fieldKey} value={f.fieldKey}>
+                          {f.label}
+                        </option>
+                      ))}
+                    </select>
+                    {b.sortField && (
+                      <select value={b.sortDir} onChange={(e) => patchInbox(b.id, { sortDir: e.target.value as 'asc' | 'desc' })} aria-label={`${b.name} order`}>
+                        <option value="asc">earliest or smallest first</option>
+                        <option value="desc">latest or largest first</option>
+                      </select>
+                    )}
+                  </div>
+                  <div className="form-panel__rule">
+                    <span className="form-panel__rulelabel">Second line</span>
+                    <select value={b.subtitle} onChange={(e) => patchInbox(b.id, { subtitle: e.target.value })} aria-label={`${b.name} second line`}>
+                      <option value="">none</option>
+                      {(fields ?? []).map((f) => (
+                        <option key={f.fieldKey} value={f.fieldKey}>
+                          {f.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
               )}
             </div>
@@ -534,7 +719,7 @@ export default function FormPanel({
       )}
 
       <div className="sign-form__actions">
-        {(initial || groups.length || templates.length) && (
+        {(initial || groups.length || templates.length || inboxes.length) && (
           <button type="button" className="btn btn--sm popups-panel__reset" disabled={saving} onClick={() => void reset()}>
             Reset to default
           </button>

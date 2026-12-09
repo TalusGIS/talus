@@ -214,3 +214,146 @@ def test_the_template_holds_no_literal_default_view():
     shell = (generator._TEMPLATES / "shell.qgs.tmpl").read_text()
     line = next(ln for ln in shell.splitlines() if "<DefaultViewExtent" in ln)
     assert line.strip() == '<DefaultViewExtent ymin="{{YMIN}}" ymax="{{YMAX}}" xmin="{{XMIN}}" xmax="{{XMAX}}">'
+
+
+# --- date-and-time fields (the fix time comes in two kinds: text on older layers, a date and time
+# on layers made since the type existed; both must keep working) ---
+
+def _fieldconf(doc: str) -> str:
+    return doc.split("<fieldConfiguration>")[1].split("</fieldConfiguration>")[0]
+
+
+def _widget_for(doc: str, name: str) -> str | None:
+    m = re.search(rf'<field configurationFlags="NoFlag" name="{name}">\s*<editWidget type="(\w+)">',
+                  _fieldconf(doc))
+    return m.group(1) if m else None
+
+
+def _default_for(doc: str, name: str) -> str | None:
+    frag = doc.split("<defaults>")[1].split("</defaults>")[0]
+    m = re.search(rf'<default field="{name}" applyOnUpdate="0" expression="(.*?)"/>', frag)
+    return m.group(1) if m else None
+
+
+def test_text_fix_time_is_unchanged():
+    data, warns = _compile(_point(attachments=True, editable=True))
+    doc = _doc(data)
+    assert warns == []
+    assert _default_for(doc, "gnss_fix_time") == "format_date(@position_timestamp, 'yyyy-MM-ddTHH:mm:ss') || 'Z'"
+    assert _widget_for(doc, "gnss_fix_time") == "TextEdit"
+    assert "regexp_replace(coalesce(" in doc and "gnss_fix_time" in doc
+    assert 'name="Fix time (UTC)"' in doc
+    # only the template's own two (created_at, updated_at) are date-and-time pickers
+    assert _fieldconf(doc).count('type="DateTime"') == 2
+
+
+def test_datetime_fix_time_default_widget_and_photo_name():
+    data, warns = _compile(_point(attachments=True, editable=True,
+                                  datetime_fields=frozenset({"gnss_fix_time"})))
+    doc = _doc(data)
+    assert warns == []
+    assert "{{" not in doc
+    assert _default_for(doc, "gnss_fix_time") == "@position_timestamp"
+    # one widget for the field, the date-and-time picker to the second; the text box is gone
+    assert _fieldconf(doc).count('name="gnss_fix_time"') == 1
+    assert _widget_for(doc, "gnss_fix_time") == "DateTime"
+    block = _fieldconf(doc).split('name="gnss_fix_time"')[1].split("</field>")[0]
+    assert 'value="yyyy-MM-dd HH:mm:ss" name="display_format"' in block
+    # the label no longer says UTC: QField shows this kind in the phone's zone
+    assert 'name="Fix time (UTC)"' not in doc and '<alias field="gnss_fix_time" index="9" name="Fix time"/>' in doc
+    # the photo name: the UTC stamp built from the instant, not the text kind's colon strip
+    naming = re.search(r'name="QFieldSync/attachment_naming" value="(.*?)"|value="(.*?)" name="QFieldSync/attachment_naming"', doc)
+    text = next(g for g in naming.groups() if g)
+    assert "regexp_replace" not in text
+    assert "make_interval(seconds:=floor(epoch(" in text and "yyyy-MM-ddTHHmmss" in text
+    assert "NOFIX" in text and "{extension}" in text
+    # still our own intake lip's idea of a good project
+    fd, path = tempfile.mkstemp(suffix=".qgz")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        info = fp.inspect_qgz(path, "talus.example.org")
+    finally:
+        os.unlink(path)
+    assert info.warnings == []
+
+
+def test_owner_datetime_field_widget_and_now_default():
+    fields = ["OBJECTID", "GlobalID", "notes", "inspected_at", "due_at", "lastupdate"]
+    data, _ = _compile(_point(fields=fields, datetime_fields=frozenset({"inspected_at", "due_at"}),
+                              now_fields=frozenset({"inspected_at"})))
+    doc = _doc(data)
+    for name in ("inspected_at", "due_at"):
+        assert _widget_for(doc, name) == "DateTime"
+        block = _fieldconf(doc).split(f'name="{name}"')[1].split("</field>")[0]
+        assert 'value="yyyy-MM-dd HH:mm" name="display_format"' in block
+        assert 'name="allow_null"' in block
+    # the time-of-saving default is filled when QField's form opens; a plain one gets nothing
+    assert _default_for(doc, "inspected_at") == "now()"
+    assert _default_for(doc, "due_at") is None
+    # a date field (not named as a date-and-time) is left to QGIS's own choice, as before
+    assert _widget_for(doc, "lastupdate") is None
+
+
+def test_now_on_a_field_that_is_not_a_time_writes_no_default():
+    # A text field may also default to the time of saving; QField's now() would write its own text
+    # spelling there, so only a date-and-time field gets it.
+    data, _ = _compile(_point(fields=["OBJECTID", "stamp"], now_fields=frozenset({"stamp"})))
+    assert _default_for(_doc(data), "stamp") is None
+
+
+def test_walk_web_map_names_datetime_and_now_fields(monkeypatch):
+    import asyncio
+
+    from app.field_eligibility import CollectableLayer
+    from app.routers import field_projects as fpr
+    from app.routers import geoservices
+
+    layer = CollectableLayer(layer_id="tal_0a1b2c3d", title="Signs", geom_type="point", editable=True,
+                             attachments_enabled=False, display_color=None, renderer=None,
+                             has_filters=False)
+
+    async def fake_collectable(conn, user_id, definition):
+        return [layer], []
+
+    async def fake_fields(conn, layer_id, *, is_anon, chute=False):
+        fields = [{"name": n} for n in ("OBJECTID", "GlobalID", "gnss_fix_time", "inspected_at",
+                                        "lastupdate", "created_at")]
+        lookup = {
+            "OBJECTID": {"source": "objectid", "kind": "real"},
+            "GlobalID": {"source": "id", "kind": "fid"},
+            "gnss_fix_time": {"source": "gnss_fix_time", "kind": "props", "dtype": "datetime"},
+            "inspected_at": {"source": "inspected_at", "kind": "props", "dtype": "datetime"},
+            "lastupdate": {"source": "lastupdate", "kind": "props", "dtype": "date"},
+            "created_at": {"source": "created_at", "kind": "real", "pg_type": "timestamp with time zone"},
+        }
+        return fields, lookup
+
+    async def fake_now(conn, layer_id):
+        return {"inspected_at"}
+
+    monkeypatch.setattr(fpr, "collectable_layers", fake_collectable)
+    monkeypatch.setattr(geoservices, "_esri_fields", fake_fields)
+    monkeypatch.setattr(fpr, "_now_default_keys", fake_now)
+
+    class U:
+        id = "u1"
+
+    specs, _ = asyncio.run(fpr._walk_web_map(None, U(), {}))
+    (spec,) = specs
+    assert spec.datetime_fields == frozenset({"gnss_fix_time", "inspected_at"})
+    assert spec.now_fields == frozenset({"inspected_at"})
+
+
+def test_calculated_fields_are_read_only_in_the_form():
+    """V124: a field the server calculates on every save is marked read-only in QField's form; others keep
+    the template's setting, and a calculated field the layer does not serve is not mentioned."""
+    data, _ = _compile(_point(fields=["OBJECTID", "GlobalID", "notes", "total", "gnss_hdop"],
+                              readonly_fields=frozenset({"total", "not_served"})))
+    doc = _doc(data)
+    block = doc.split("<editable>")[1].split("</editable>")[0]
+    assert '<field editable="0" name="total"/>' in block
+    assert block.count('name="total"') == 1
+    assert 'not_served' not in block
+    assert '<field editable="1" name="notes"/>' in block
+    assert '<field editable="1" name="gnss_hdop"/>' in block

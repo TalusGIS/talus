@@ -166,6 +166,12 @@ that backup is rehearsed too.
   (`docs/api-guide.md`) — script from your own environment, on your own compute.
 - **Public input / crowdsourcing?** Not offered, and anonymous public writes are deliberately
   not accepted.
+- **Work orders, or assigning tasks to crews?** Task assignment, yes; a work-order or asset-management system, no. A
+  task layer holds who a task is assigned to, its status, due date and priority; crews work through their own list in Talus
+  Field's Inbox (Talus+) or update tasks in the map, and supervisors follow it on a filtered map, a dashboard or a scheduled report (Talus+). Set it up with
+  `docs/guide-layers.md`, **Track tasks for a crew**. Talus does not track costs, labour or materials, schedule
+  maintenance, take requests from the public, measure service levels or route crews. If you run a work-order system,
+  keep it, and bring its tables into Talus as a copy that refreshes on a schedule (`docs/guide-databases.md`).
 - **3D, routing, Utility Network, Parcel Fabric, heavy imagery analytics?** Non-goals. Talus
   deliberately sheds the exotic 20% — that is what keeps it one host and one install.
 - **"Can I connect QGIS straight to the PostgreSQL database?"** No — deliberately, for everyone.
@@ -214,7 +220,9 @@ that backup is rehearsed too.
   key only you hold, to a destination you choose, and the restore is rehearsed. ArcGIS Pro and QGIS
   read every layer through the standard doors (`docs/connect-desktop.md`), so you can save a copy in
   any format they write, and datasets you publish download as CSV, GeoJSON, Shapefile, or
-  GeoPackage.
+  GeoPackage. An administrator can also take everything in one act: **Admin → Export everything**
+  writes every layer as a GeoPackage, with photos and lists of maps, people and sharing, into one
+  archive.
 - **"I'm importing a CSV — what happens to my ZIP codes, FIPS codes, and parcel IDs?"**
   Leading zeros are preserved. A CSV carries no type information, so Talus reads the header and
   the first 200 rows and picks a type per column: all whole numbers ⇒ integer, all decimals ⇒

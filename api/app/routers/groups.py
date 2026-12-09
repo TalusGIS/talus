@@ -26,7 +26,7 @@ from typing import Any, Literal
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, status
 from psycopg import AsyncConnection
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
 from .. import admin_audit
@@ -44,6 +44,7 @@ from ..authz import (
     transfer_object_owner,
 )
 from ..db import get_db
+from ..item_ids import UuidText, canonical_id, kind_path_id, path_id, standard_uuid
 from ..models.user import User
 
 log = structlog.get_logger(__name__)
@@ -552,11 +553,11 @@ async def delete_group(
 
 
 class MembersAdd(_CamelModel):
-    user_ids: list[str]
+    user_ids: list[UuidText]  # accounts' ids, each kept in its standard spelling
 
 
 class TransferOwner(_CamelModel):
-    user_id: str
+    user_id: UuidText
 
 
 @router.post("/groups/{group_id}/members", summary="Add member(s) to a group (owner or admin)")
@@ -574,12 +575,16 @@ async def add_members(
 
     # Validate: every target must be an ENABLED human principal. Service accounts get group
     # membership via the SA-admin flow, not this human-facing surface.
-    async with conn.cursor() as cur:
-        await cur.execute(
-            "SELECT id, principal_type, disabled_at FROM platform.users WHERE id = ANY(%s)",
-            (ids,),
-        )
-        rows = {str(r[0]): (r[1], r[2]) for r in await cur.fetchall()}
+    # Only what is an id is looked up; anything else names nobody and is reported with the unknown.
+    lookup = [i for i in ids if standard_uuid(i)]
+    rows: dict[str, tuple[Any, Any]] = {}
+    if lookup:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                "SELECT id, principal_type, disabled_at FROM platform.users WHERE id = ANY(%s)",
+                (lookup,),
+            )
+            rows = {str(r[0]): (r[1], r[2]) for r in await cur.fetchall()}
     invalid = [
         i for i in ids
         if i not in rows or rows[i][0] != "human" or rows[i][1] is not None
@@ -600,13 +605,18 @@ async def add_members(
     return {"groupId": group_id, "added": to_add, "alreadyMembers": [i for i in ids if i in current]}
 
 
+# An account's id in its standard spelling. Text that is not an id is handed on as typed: it is
+# nobody, and the route says "not a member" only after it has checked who is asking.
+_member_id = path_id("user_id", None)
+
+
 @router.delete("/groups/{group_id}/members/{user_id}", summary="Remove a member (owner or admin)")
 async def remove_member(
     group_id: str,
-    user_id: str,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    user_id: str = Depends(_member_id),
 ) -> dict[str, str]:
     _system, _protected, owner_id = await _load_manageable(conn, claims, user, group_id)
     if user_id == owner_id:
@@ -663,6 +673,13 @@ ShareableType = Literal["layer", "web_map", "raster"]
 class ItemRef(_CamelModel):
     item_type: ShareableType
     id: str
+
+    @model_validator(mode="after")
+    def _one_spelling(self) -> "ItemRef":
+        # A web map's or a raster's id is kept in its standard spelling; a layer's id is text and is
+        # left exactly as typed.
+        self.id = canonical_id(self.item_type, self.id)
+        return self
 
 
 class ItemsAdd(_CamelModel):
@@ -734,15 +751,21 @@ async def add_items(
     return {"groupId": group_id, "added": added, "alreadyShared": already}
 
 
+# The item's id in its standard spelling when its kind is identified by a UUID. Text that is not an
+# id is handed on as typed: it names no item, and the route says "not shared" only after it has
+# checked who is asking.
+_shared_item_id = kind_path_id(not_found=None, kind_annotation=ShareableType)
+
+
 @router.delete("/groups/{group_id}/items/{item_type}/{item_id}",
                summary="Unshare an item from a group (item owner / group owner / admin)")
 async def remove_item(
     group_id: str,
     item_type: ShareableType,
-    item_id: str,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    item_id: str = Depends(_shared_item_id),
 ) -> dict[str, str]:
     _members, owner_id = await _group_membership_or_404(conn, group_id)
     me = str(user.id)

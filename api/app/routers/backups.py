@@ -240,12 +240,20 @@ class BackupDestinationUpdate(BaseModel):
                 "endpoint must include an explicit http:// or https:// scheme "
                 "(e.g. https://s3.example.com) — a scheme-less endpoint would silently disable TLS"
             )
-        parsed = urlparse(v)
-        if parsed.username or parsed.password:
+        # The address parser's own complaint quotes the address it was given, and an address can
+        # carry a login (user:password@host). The reason sent back is a fixed sentence, never the
+        # parser's.
+        try:
+            parsed = urlparse(v)
+            has_login = bool(parsed.username or parsed.password)
+            host = parsed.hostname
+        except ValueError:
+            raise ValueError("endpoint is not a valid address (expected scheme://host[:port])") from None
+        if has_login:
             raise ValueError(
                 "endpoint must not embed credentials (user@host) — access and secret keys are their own fields"
             )
-        if not parsed.hostname:
+        if not host:
             raise ValueError("endpoint has no host")
         if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
             raise ValueError(

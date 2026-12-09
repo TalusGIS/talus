@@ -3,11 +3,11 @@
 THE FENCE: this module EMITS a project from templates — it never parses, opens, or
 round-trips one. The templates under templates/ are derived mechanically from the
 field-proven scripts/qfield-project-template.qgs (B5c acceptance: 14/14 photos, the GNSS
-integration matrix); the per-layer recipe is the same one scripts/make-qfield-project.py
-ships for the CLI: FeatureServer datasource with the PAT in the URL userinfo (QGIS auth
-Configurations don't travel to QField), GNSS default-value expressions (creation-only) for
-whichever gnss_* fields the layer has, every constraint zeroed, the photo kit gated on
-attachments, `QFieldSync/action = offline`, OSM XYZ basemap.
+integration matrix). The per-layer recipe: FeatureServer datasource with the PAT in the URL
+userinfo (QGIS auth Configurations don't travel to QField), GNSS default-value expressions
+(creation-only) for whichever gnss_* fields the layer has, chosen by the fix time's type, every
+constraint zeroed, the photo kit gated on attachments, `QFieldSync/action = offline`, OSM XYZ
+basemap. This is the one place Talus writes a QField project.
 
 Inputs are plain dataclasses — the caller (routers/field_projects.py) resolves the web map
 + layer registry into LayerSpecs; nothing here touches the DB or the network, so the whole
@@ -42,6 +42,44 @@ GNSS_EXPRESSIONS = {
     "gnss_vdop": "@position_vdop",
     "gnss_receiver": "@position_source_name",
 }
+
+# A fix time held in a date-and-time field takes the receiver's own time as it is: the server stores
+# it in UTC to the second. (The text expression above stays for layers whose fix time is text.)
+GNSS_FIX_TIME_AS_TIME = "@position_timestamp"
+
+# The photo-name stamp for a date-and-time fix time, `YYYY-MM-DDTHHMMSSZ` in UTC: the same stamp the
+# text kind gives once its colons are stripped, so the photo-ingest join reads both alike. QGIS writes
+# a time in whatever zone the value carries (UTC from the receiver on a new feature, the phone's own
+# zone once read back from the server) and has no function to change zone, so the stamp is built from
+# the instant: the start of 1970 in UTC plus the field's whole seconds, then formatted. Whole seconds
+# are taken by flooring, as the server cuts a fraction.
+FIX_TIME_STAMP_AS_TIME = (
+    "coalesce(format_date(to_datetime('1970-01-01T00:00:00Z') + "
+    "make_interval(seconds:=floor(epoch(\"gnss_fix_time\") / 1000)), 'yyyy-MM-ddTHHmmss') || 'Z', 'NOFIX')"
+)
+
+# A date-and-time field's widget: the phone's date-and-time picker. Owner fields are shown to the
+# minute, as the portal's form works; the fix time to the second, as the receiver reports it.
+DATETIME_DISPLAY = "yyyy-MM-dd HH:mm"
+FIX_TIME_DISPLAY = "yyyy-MM-dd HH:mm:ss"
+
+
+def _datetime_widget(name: str, display: str) -> str:
+    return f"""
+        <field configurationFlags="NoFlag" name={quoteattr(name)}>
+          <editWidget type="DateTime">
+            <config>
+              <Option type="Map">
+                <Option type="bool" value="true" name="allow_null"/>
+                <Option type="bool" value="true" name="calendar_popup"/>
+                <Option type="QString" value={quoteattr(display)} name="display_format"/>
+                <Option type="QString" value="yyyy-MM-dd HH:mm:ss" name="field_format"/>
+                <Option type="bool" value="false" name="field_format_overwrite"/>
+                <Option type="bool" value="false" name="field_iso_format"/>
+              </Option>
+            </config>
+          </editWidget>
+        </field>"""
 
 # The bench-verified ExternalResource widget (session-summary-2026-08-15 §3.2 lineage):
 # ★ the property key is `storageUrl`, NOT `propertyStorageUrl` (a wrong key is silently
@@ -113,6 +151,14 @@ class LayerSpec:
     outline_color: str | None = None
     outline_width: float | None = None
     point_size: float | None = None   # marker diameter in POINT units (converted from px upstream)
+    # The fields (by the names in `fields`) that hold a date and time, and those of them whose
+    # default is the time of saving. The ArcGIS door serves a date and a date-and-time alike, so the
+    # caller says which is which.
+    datetime_fields: frozenset[str] = frozenset()
+    now_fields: frozenset[str] = frozenset()
+    # Owner fields the server calculates on every save (V124): read-only in QField's form, as the
+    # ArcGIS door advertises them. Whatever a client sends for them is replaced by the server.
+    readonly_fields: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -286,10 +332,21 @@ def _compile_layer(spec: LayerSpec, cred_origin: str, warnings: list[str]) -> tu
         raise GenerationError(f"unsupported geometry {spec.geom!r} for {spec.layer_id}")
     geometry, wkb, _ = _GEOM[spec.geom]
 
-    gnss_present = [k for k in GNSS_EXPRESSIONS if k in spec.fields]
+    fix_time_is_time = "gnss_fix_time" in spec.datetime_fields
+    default_exprs: dict[str, str] = {}
+    # A field whose default is the time of saving is filled when QField's form opens, as the portal's
+    # and Talus Field's forms do. QField sends an empty field as an explicit null, which the server
+    # keeps, so without this the field would stay empty.
+    for k in spec.fields:
+        if k in spec.now_fields and k in spec.datetime_fields:
+            default_exprs[k] = "now()"
+    for k in GNSS_EXPRESSIONS:
+        if k in spec.fields:
+            default_exprs[k] = (GNSS_FIX_TIME_AS_TIME if k == "gnss_fix_time" and fix_time_is_time
+                                else GNSS_EXPRESSIONS[k])
     defaults = "\n".join(
-        f'      <default field={quoteattr(k)} applyOnUpdate="0" expression={quoteattr(GNSS_EXPRESSIONS[k])}/>'
-        for k in gnss_present
+        f'      <default field={quoteattr(k)} applyOnUpdate="0" expression={quoteattr(e)}/>'
+        for k, e in default_exprs.items()
     )
     constraints = "\n".join(
         f'      <constraint unique_strength="0" notnull_strength="0" constraints="0" exp_strength="0" field={quoteattr(n)}/>'
@@ -302,7 +359,9 @@ def _compile_layer(spec: LayerSpec, cred_origin: str, warnings: list[str]) -> tu
     attach_on = spec.attachments and "_talus_attach" in spec.fields
     if attach_on:
         slug = re.sub(r"[^a-z0-9]+", "_", spec.name.lower()).strip("_") or spec.layer_id
-        if "gnss_fix_time" in spec.fields:
+        if "gnss_fix_time" in spec.fields and fix_time_is_time:
+            naming_expr = f"'DCIM/{slug}_' || {FIX_TIME_STAMP_AS_TIME} || '.{{extension}}'"
+        elif "gnss_fix_time" in spec.fields:
             naming_expr = (f"'DCIM/{slug}_' || regexp_replace(coalesce(\"gnss_fix_time\","
                            "'NOFIX'), '[:]', '') || '.{extension}'")
         else:
@@ -320,6 +379,25 @@ def _compile_layer(spec: LayerSpec, cred_origin: str, warnings: list[str]) -> tu
 
     frag = (_TEMPLATES / "vector-layer.qgs.tmpl").read_text()
     frag = _replace_block(frag, "defaults", "\n" + defaults + "\n    ")
+    # The template's field list carries a fixed widget for each bundle field; a date-and-time field
+    # takes the date-and-time picker instead, so its fixed entry (a text box for the fix time) goes.
+    dt_names = [n for n in spec.fields if n in spec.datetime_fields]
+    for n in dt_names:
+        frag = re.sub(
+            rf'\n\s*<field configurationFlags="NoFlag" name="{re.escape(n)}">.*?</field>', "", frag,
+            count=1, flags=re.DOTALL)
+    dt_widgets = "".join(
+        _datetime_widget(n, FIX_TIME_DISPLAY if n == "gnss_fix_time" else DATETIME_DISPLAY)
+        for n in dt_names)
+    if fix_time_is_time:
+        # The template's label says UTC, which is true of the text kind; QField shows a date-and-time
+        # value in the phone's own zone.
+        frag = frag.replace('<alias field="gnss_fix_time" index="9" name="Fix time (UTC)"/>',
+                            '<alias field="gnss_fix_time" index="9" name="Fix time"/>')
+    # Calculated fields: an entry marking each read-only, replacing any the template carries for it.
+    for n in sorted(f for f in spec.readonly_fields if f in spec.fields):
+        frag = re.sub(rf'\n\s*<field editable="[01]" name="{re.escape(n)}"/>', "", frag, count=1)
+        frag = frag.replace("      <editable>\n", f'      <editable>\n        <field editable="0" name={quoteattr(n)}/>\n', 1)
     frag = _replace_block(frag, "constraints", "\n" + constraints + "\n    ")
     frag = _replace_block(frag, "constraintExpressions", "\n" + constraint_exprs + "\n    ")
 
@@ -327,6 +405,7 @@ def _compile_layer(spec: LayerSpec, cred_origin: str, warnings: list[str]) -> tu
     # Widget/naming first: the widget carries {{CRED_ORIGIN}}/{{LAYER_ID}} tokens of its
     # own that the second pass resolves (the script's ordering).
     frag = (frag
+            .replace("{{DATETIME_WIDGETS}}", dt_widgets)
             .replace("{{ATTACH_WIDGET}}", widget_block)
             .replace("{{QFS_NAMING}}", naming_attr)
             .replace("{{RENDERER_V2}}", _renderer_v2(spec))

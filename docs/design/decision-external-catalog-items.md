@@ -27,7 +27,8 @@ way of sharing. The limits below were set before the design, and they still hold
   nothing. Each viewer's browser fetches the data straight from the service, which sees that viewer's internet
   address, as any website would. The check made when a reference is created or its address is changed also runs in
   the browser. The server checks only the shape of what it is given: a known kind, an `http` or `https` address, and
-  length limits.
+  length limits. One later feature is the exception: a layer kept up to date from a web address is fetched by the
+  server, under the rules in [`decision-scheduled-url-pull.md`](decision-scheduled-url-pull.md).
 - **Read-only.** A reference can be drawn on a map, and a vector one can be filtered, labeled and given pop-ups.
   It can't be edited through Talus.
 - **Four kinds,** the same four a map can add by address: an ArcGIS feature service layer, an ArcGIS image or map

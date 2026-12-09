@@ -9,37 +9,21 @@
  */
 import { ApiError, fetchLayerForm, getCustomDomain, listCustomFields } from '@/lib/api'
 import type { CustomField, DomainValue, FormCondition, FormConfig } from '@/lib/api'
+import { localInputToStored, storedToLocalInput } from '@/lib/localTime'
+import { applyCalculations, isAlwaysCalculated } from '@/features/map/calcModel'
+import { assembleProps, seed, type Val } from './slotFormValues.ts'
 
-export type Val = string | boolean
+// What an input starts with and what a save sends (seed / coerce / seedValues / assembleProps) are in
+// slotFormValues.ts, which the unit tests can load on its own; importers still take them from here.
+export { assembleProps, coerce, fillWhereNoOneCan, seed, seedValues, todayISO, type Val } from './slotFormValues.ts'
 
-/** Local YYYY-MM-DD (the 'today' dynamic default; mirrors the trigger's CURRENT_DATE). */
-export function todayISO(): string {
-  const d = new Date()
-  const p = (n: number): string => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
-}
-
-/** Seed a field's input from the feature's existing value, else the field's default. A 'today'-kind date
- * field with no existing value pre-fills today — the form sends every field explicitly, so this is what
- * actually realises the dynamic default (the trigger only fills genuinely-absent keys). */
-export function seed(field: CustomField, existing: unknown): Val {
-  if (field.dataType === 'boolean') {
-    const raw = existing !== undefined ? existing : field.defaultValue
-    return raw === true || raw === 'true'
-  }
-  if (existing !== undefined && existing !== null) return String(existing)
-  if (field.dataType === 'date' && field.defaultKind === 'today') return todayISO()
-  const raw = field.defaultValue
-  return raw === null || raw === undefined ? '' : String(raw)
-}
-
-/** Coerce a field's input back into the JSON value the API expects ('' → null; checkbox → boolean). */
-export function coerce(field: CustomField, v: Val): unknown {
-  if (field.dataType === 'boolean') return Boolean(v)
-  const s = v as string
-  if (s === '') return null
-  if (field.dataType === 'number') return Number(s)
-  return s // text + date ride as strings
+/** The HTML input a typed (non-coded, non-boolean) field is edited with. A date-and-time field uses the
+ *  browser's own date-and-time picker, which works in the viewer's zone and to the minute. */
+export function inputTypeFor(dataType: CustomField['dataType']): 'number' | 'date' | 'datetime-local' | 'text' {
+  if (dataType === 'number') return 'number'
+  if (dataType === 'date') return 'date'
+  if (dataType === 'datetime') return 'datetime-local'
+  return 'text'
 }
 
 /** Client-side constraint feedback (range/length/pattern). Mirrors layer_props.py + the V048 trigger;
@@ -59,6 +43,13 @@ export function fieldError(field: CustomField, v: Val): string | null {
     // ISO YYYY-MM-DD compares correctly as strings (zero-padded).
     if (c.min !== undefined && s < String(c.min)) return `Must be on or after ${c.min}`
     if (c.max !== undefined && s > String(c.max)) return `Must be on or before ${c.max}`
+  } else if (field.dataType === 'datetime') {
+    // Compared as instants: the stored spelling (UTC, fixed width) orders as time does. The message names
+    // the bound in the viewer's own wall time, as the input shows it.
+    const at = localInputToStored(s)
+    if (at === null) return null // not a time: the server's refusal names it
+    if (c.min !== undefined && at < String(c.min)) return `Must be at or after ${shownBound(c.min)}`
+    if (c.max !== undefined && at > String(c.max)) return `Must be at or before ${shownBound(c.max)}`
   } else if (field.dataType === 'text') {
     if (c.minLength !== undefined && s.length < c.minLength) return `Must be at least ${c.minLength} characters`
     if (c.maxLength !== undefined && s.length > c.maxLength) return `Must be at most ${c.maxLength} characters`
@@ -71,6 +62,12 @@ export function fieldError(field: CustomField, v: Val): string | null {
     }
   }
   return null
+}
+
+/** A stored bound as the viewer reads it, `YYYY-MM-DD HH:MM` in their zone. */
+function shownBound(v: unknown): string {
+  const local = storedToLocalInput(v)
+  return local ? local.replace('T', ' ') : String(v)
 }
 
 /** The layer's ACTIVE fields + each coded field's active domain values (deduped by domain), in one
@@ -101,13 +98,6 @@ export async function loadFormFields(
 /** A friendly message for a failed loadFormFields. */
 export function loadFormFieldsError(e: unknown): string {
   return e instanceof ApiError ? `Couldn’t load custom fields (HTTP ${e.status})` : 'Couldn’t load custom fields'
-}
-
-/** Seed every active field from the feature's props (edit) or the defaults (create). */
-export function seedValues(fields: CustomField[], props: Record<string, unknown> | undefined): Record<string, Val> {
-  const seeded: Record<string, Val> = {}
-  for (const f of fields) seeded[f.fieldKey] = seed(f, props?.[f.fieldKey])
-  return seeded
 }
 
 /** What a coded field may offer right now, and how its current value stands against the rules. */
@@ -187,6 +177,8 @@ export function applyFormRules(
     if (rules.requiredIf && evalCondition(rules.requiredIf, values)) conditionallyRequired.add(key)
     if (rules.readOnly) readOnly.add(key)
   }
+  // V124: a field the server calculates on every save is read-only in every form, whatever the document says
+  for (const f of fields) if (isAlwaysCalculated(f)) readOnly.add(f.fieldKey)
   const placed = new Set<string>()
   const groups: FormLayout['groups'] = []
   for (const g of config?.groups ?? []) {
@@ -223,15 +215,22 @@ export function blocksSave(
   return missingRequired || hasConstraintError
 }
 
-/** The `props` object a save sends: every VISIBLE active field, coerced. A hidden field is omitted —
- *  on edit the row keeps its stored value (PATCH props is a partial merge), on create the trigger's
- *  defaults apply. */
-export function assembleProps(
+/** The form's values with the calculated fields previewed, as the server will store them on this save (the
+ *  server's value is the one kept). An 'always' field shows its result; on a new record an 'on_create' field is
+ *  filled until the crew types in it (`touched`). `point`: the record's location in degrees when the form knows
+ *  it, null for none, undefined when it does not know (a location calculation is then left as it is). */
+export function withCalculations(
   fields: CustomField[],
   values: Record<string, Val>,
-  hidden: Set<string> = new Set(),
-): Record<string, unknown> {
-  const props: Record<string, unknown> = {}
-  for (const f of fields) if (!hidden.has(f.fieldKey)) props[f.fieldKey] = coerce(f, values[f.fieldKey] ?? '')
-  return props
+  opts: { creating: boolean; point?: { lon: number; lat: number } | null; touched?: ReadonlySet<string> },
+): Record<string, Val> {
+  if (!fields.some((f) => f.calc)) return values
+  const computed = applyCalculations(fields, assembleProps(fields, values), opts)
+  const out = { ...values }
+  for (const f of fields) {
+    if (!f.calc) continue
+    if (f.calcMode === 'on_create' && (!opts.creating || opts.touched?.has(f.fieldKey))) continue
+    out[f.fieldKey] = seed(f, f.fieldKey in computed ? computed[f.fieldKey] : null, opts.creating)
+  }
+  return out
 }

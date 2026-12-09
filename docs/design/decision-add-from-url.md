@@ -66,7 +66,9 @@ rows.
 The browser of the person viewing the map, directly from the other server. The Talus server never connects to an
 address typed here, so this feature adds no outbound connection from the server. Having the server fetch on the
 viewer's behalf was turned down. It would have made more services reachable, but the server would then be connecting
-to addresses that users choose, and that needs guarding of its own. Three things follow from the choice:
+to addresses that users choose, and that needs guarding of its own. One later feature is the exception: a layer kept
+up to date from a web address is fetched by the server, under the rules in
+[`decision-scheduled-url-pull.md`](decision-scheduled-url-pull.md). Three things follow from the choice:
 
 - **The other server has to allow it.** Browsers only let a page read from another site if that site permits it (the
   rule is called CORS). When it doesn't, **Check** says so and names the host.

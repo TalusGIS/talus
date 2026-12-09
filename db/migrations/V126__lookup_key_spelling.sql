@@ -1,0 +1,281 @@
+-- V126 — a lookup's key matches whatever way a number was written.
+-- Tier-2, backup-gated. V125 compared a lookup's two keys as text, and a JSON number keeps the spelling it was
+-- written with: a zones table imported with a decimal column holds 62.0, a hydrant typed in a form holds 62, and
+-- the lookup found nothing and left the field empty without a word. Now:
+--
+--   1. assets.calc_key: a value as a lookup key. A number in one spelling, its trailing zeros after the point
+--      dropped (62, 62.0 and 6.2e1 are all "62"); text and true/false as written; anything else no key.
+--   2. platform.ensure_props_key_index: the index a lookup reads its source by is on that key. Restated whole.
+--   3. Every lookup already set up gets the new index on its source, and the index V125 made for it is dropped.
+--   4. assets.fn_apply_calculations restated WHOLE from V125 (the house rule for trigger bodies), changed in the
+--      lookup branch only: both keys go through assets.calc_key.
+--
+-- No row is changed. A lookup field already filled keeps its value until its record is next saved or
+-- recalculated.
+
+CREATE OR REPLACE FUNCTION assets.calc_key(v jsonb) RETURNS text AS $$
+    SELECT CASE
+        WHEN v IS NULL OR jsonb_typeof(v) = 'null' THEN NULL
+        WHEN jsonb_typeof(v) = 'number' THEN trim_scale((v #>> '{}')::numeric)::text
+        WHEN jsonb_typeof(v) IN ('string', 'boolean') THEN v #>> '{}'
+        ELSE NULL
+    END
+$$ LANGUAGE sql IMMUTABLE;
+
+CREATE OR REPLACE FUNCTION platform.ensure_props_key_index(p_layer text, p_key text) RETURNS void AS $$
+BEGIN
+    IF p_layer !~ '^tal_[0-9a-f]{8}$' OR p_key !~ '^[a-z][a-z0-9_]{0,62}$' THEN
+        RAISE EXCEPTION 'ensure_props_key_index: not a layer and field key' USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    EXECUTE format('CREATE INDEX IF NOT EXISTS %I ON assets.%I ((assets.calc_key(props -> %L)))',
+                   p_layer || '_q_' || substr(md5(p_key), 1, 8), p_layer, p_key);
+    -- the index V125 made for the same key, on the text as written, which no lookup reads any more
+    EXECUTE format('DROP INDEX IF EXISTS assets.%I', p_layer || '_k_' || substr(md5(p_key), 1, 8));
+END;
+$$ LANGUAGE plpgsql;
+REVOKE EXECUTE ON FUNCTION platform.ensure_props_key_index(text, text) FROM PUBLIC, talus_app;
+
+DO $$
+DECLARE
+    r record;
+BEGIN
+    FOR r IN
+        SELECT DISTINCT calc ->> 'layer' AS layer, calc ->> 'layerKey' AS layer_key
+        FROM platform.layer_fields
+        WHERE calc ->> 'op' = 'lookup'
+    LOOP
+        IF assets.calc_source(r.layer) IS NOT NULL AND r.layer_key ~ '^[a-z][a-z0-9_]{0,62}$' THEN
+            PERFORM platform.ensure_props_key_index(r.layer, r.layer_key);
+        END IF;
+    END LOOP;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION assets.fn_apply_calculations(p_layer text, p_props jsonb, p_op text, p_geom geometry,
+                                                        p_old jsonb)
+RETURNS jsonb AS $$
+DECLARE
+    f       record;
+    v_props jsonb := p_props;
+    v_cur   jsonb;
+    v_res   jsonb;
+    v_t     text;
+    v_n     numeric;
+    v_m     numeric;
+    v_any   boolean;
+    v_parts text[];
+    v_key   text;
+    v_r     jsonb;
+    v_g     geometry;
+    v_srid  integer;
+    v_d     date;
+    v_e     date;
+    v_big   bigint;
+    v_w     integer;
+    v_src   text;
+BEGIN
+    FOR f IN
+        SELECT field_key, data_type, calc, calc_mode
+        FROM platform.layer_fields
+        WHERE layer_id = p_layer AND active AND calc IS NOT NULL
+        ORDER BY calc_rank, field_key
+    LOOP
+        -- V125: a running number is kept once the record has one (whatever a client sends) and filled whenever the
+        -- field is empty, on any save, so Recalculate numbers the records that have none. One counter per field,
+        -- in platform.layer_field_counters, moved on in the same transaction (a failed save takes its number back
+        -- with it); a number is never reused after a delete.
+        IF (f.calc ->> 'op') = 'number' THEN
+            v_cur := p_old -> f.field_key;
+            v_t := assets.calc_text(v_cur);
+            IF v_t IS NOT NULL AND v_t <> '' THEN
+                v_props := v_props || jsonb_build_object(f.field_key, v_cur);
+            ELSE
+                INSERT INTO platform.layer_field_counters AS c (layer_id, field_key, next_value)
+                VALUES (p_layer, f.field_key, GREATEST(COALESCE((f.calc ->> 'start')::bigint, 1), 0) + 1)
+                ON CONFLICT (layer_id, field_key) DO UPDATE
+                    SET next_value = GREATEST(c.next_value, COALESCE((f.calc ->> 'start')::bigint, 1)) + 1
+                RETURNING c.next_value - 1 INTO v_big;
+                v_t := v_big::text;
+                v_w := COALESCE((f.calc ->> 'width')::int, 0);
+                IF char_length(v_t) < v_w THEN v_t := lpad(v_t, v_w, '0'); END IF;
+                v_props := v_props || jsonb_build_object(f.field_key, COALESCE(f.calc ->> 'prefix', '') || v_t);
+            END IF;
+            CONTINUE;
+        END IF;
+
+        -- V125: a completion stamp, the time field X became value V: set on a new record that has it, or on an
+        -- edit that changes X to V; otherwise the stamp the record had is kept, whatever a client sends.
+        IF (f.calc ->> 'op') = 'stamp' THEN
+            v_t := assets.calc_text(v_props -> (f.calc ->> 'field'));
+            IF v_t IS NOT NULL AND v_t = (f.calc ->> 'value')
+               AND (p_op = 'INSERT' OR assets.calc_text(p_old -> (f.calc ->> 'field')) IS DISTINCT FROM v_t) THEN
+                v_props := v_props || jsonb_build_object(f.field_key,
+                    to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'));
+            ELSIF p_op <> 'INSERT' AND p_old IS NOT NULL AND (p_old ? f.field_key) THEN
+                v_props := v_props || jsonb_build_object(f.field_key, p_old -> f.field_key);
+            ELSE
+                v_props := v_props - f.field_key;
+            END IF;
+            CONTINUE;
+        END IF;
+
+        IF f.calc_mode = 'on_create' THEN
+            -- filled once, when the record is created and the field is still empty; an ordinary field after
+            IF p_op <> 'INSERT' THEN CONTINUE; END IF;
+            v_cur := v_props -> f.field_key;
+            IF v_cur IS NOT NULL AND jsonb_typeof(v_cur) <> 'null'
+               AND NOT (jsonb_typeof(v_cur) = 'string' AND (v_cur #>> '{}') = '') THEN
+                CONTINUE;
+            END IF;
+        END IF;
+
+        v_res := NULL;
+        CASE f.calc ->> 'op'
+        WHEN 'copy' THEN
+            v_cur := v_props -> (f.calc ->> 'field');
+            IF f.data_type = 'text' THEN
+                v_t := assets.calc_text(v_cur);
+                v_res := CASE WHEN v_t IS NULL THEN NULL ELSE to_jsonb(v_t) END;
+            ELSIF v_cur IS NOT NULL AND jsonb_typeof(v_cur) <> 'null' THEN
+                v_res := v_cur;
+            END IF;
+        WHEN 'join' THEN
+            v_parts := ARRAY[]::text[];
+            FOR v_key IN SELECT jsonb_array_elements_text(f.calc -> 'fields') LOOP
+                v_t := assets.calc_text(v_props -> v_key);
+                IF v_t IS NOT NULL AND v_t <> '' THEN v_parts := v_parts || v_t; END IF;
+            END LOOP;
+            IF cardinality(v_parts) > 0 THEN
+                v_res := to_jsonb(array_to_string(v_parts, COALESCE(f.calc ->> 'sep', '')));
+            END IF;
+        WHEN 'value_map' THEN
+            v_t := assets.calc_text(v_props -> (f.calc ->> 'field'));
+            IF v_t IS NOT NULL AND v_t <> '' THEN
+                IF jsonb_typeof(f.calc -> 'map') = 'object' AND (f.calc -> 'map') ? v_t THEN
+                    v_res := f.calc -> 'map' -> v_t;
+                ELSE
+                    v_res := f.calc -> 'otherwise';
+                END IF;
+            END IF;
+        WHEN 'range' THEN
+            v_n := assets.calc_num(v_props -> (f.calc ->> 'field'));
+            IF v_n IS NOT NULL THEN
+                FOR v_r IN SELECT jsonb_array_elements(f.calc -> 'ranges') LOOP
+                    IF v_n <= (v_r ->> 'upTo')::numeric THEN
+                        v_res := v_r -> 'value';
+                        EXIT;
+                    END IF;
+                END LOOP;
+                IF v_res IS NULL THEN v_res := f.calc -> 'otherwise'; END IF;
+            END IF;
+        WHEN 'sum' THEN
+            v_any := false;
+            v_n := 0;
+            FOR v_key IN SELECT jsonb_array_elements_text(f.calc -> 'fields') LOOP
+                v_m := assets.calc_num(v_props -> v_key);
+                IF v_m IS NOT NULL THEN v_n := v_n + v_m; v_any := true; END IF;
+            END LOOP;
+            IF v_any THEN v_res := assets.calc_number_out(v_n); END IF;
+        WHEN 'difference' THEN
+            v_n := assets.calc_num(v_props -> (f.calc -> 'fields' ->> 0));
+            v_m := assets.calc_num(v_props -> (f.calc -> 'fields' ->> 1));
+            v_res := assets.calc_number_out(v_n - v_m);
+        WHEN 'product' THEN
+            v_n := assets.calc_num(v_props -> (f.calc -> 'fields' ->> 0));
+            v_m := assets.calc_num(v_props -> (f.calc -> 'fields' ->> 1));
+            v_res := assets.calc_number_out(v_n * v_m);
+        WHEN 'times' THEN
+            v_n := assets.calc_num(v_props -> (f.calc ->> 'field'));
+            v_res := assets.calc_number_out(v_n * (f.calc ->> 'by')::numeric);
+        WHEN 'round' THEN
+            v_n := assets.calc_num(v_props -> (f.calc ->> 'field'));
+            v_res := assets.calc_number_out(round(v_n, COALESCE((f.calc ->> 'places')::int, 0)));
+        WHEN 'point_x', 'point_y' THEN
+            -- the record's own location, as stored (its SRID kept); NULL for a record without one
+            BEGIN
+                v_g := p_geom;
+                IF v_g IS NOT NULL AND GeometryType(v_g) = 'POINT' THEN
+                    IF (f.calc ->> 'crs') = 'layer' THEN
+                        SELECT working_srid INTO v_srid FROM platform.layers WHERE layer_id = p_layer;
+                        v_g := ST_Transform(v_g, COALESCE(v_srid, 4326));
+                    ELSE
+                        v_g := ST_Transform(v_g, 4326);
+                    END IF;
+                    v_res := assets.calc_number_out(
+                        CASE WHEN (f.calc ->> 'op') = 'point_x' THEN ST_X(v_g) ELSE ST_Y(v_g) END::numeric);
+                END IF;
+            EXCEPTION WHEN others THEN
+                v_res := NULL;
+            END;
+        WHEN 'days_between' THEN
+            v_d := assets.calc_day(v_props -> (f.calc -> 'fields' ->> 0));
+            v_e := assets.calc_day(v_props -> (f.calc -> 'fields' ->> 1));
+            IF v_d IS NOT NULL AND v_e IS NOT NULL THEN v_res := to_jsonb(v_e - v_d); END IF;
+        WHEN 'add_days' THEN
+            v_d := assets.calc_day(v_props -> (f.calc ->> 'field'));
+            IF v_d IS NOT NULL THEN
+                v_res := to_jsonb(to_char(v_d + (f.calc ->> 'days')::int, 'YYYY-MM-DD'));
+            END IF;
+        -- V126: a lookup compares the two keys by assets.calc_key, which spells a number one way (62 and 62.0 match).
+        -- V125: values read from another layer or table, as of this save. The other layer is named by its id,
+        -- which assets.calc_source checks before it is quoted as an identifier; field keys are literals. Anything
+        -- unexpected (the other layer gone, a bad shape) gives an empty value rather than blocking the save.
+        WHEN 'lookup' THEN
+            v_t := assets.calc_key(v_props -> (f.calc ->> 'key'));
+            v_src := assets.calc_source(f.calc ->> 'layer');
+            IF v_t IS NOT NULL AND v_t <> '' AND v_src IS NOT NULL THEN
+                BEGIN
+                    EXECUTE format('SELECT props -> %L FROM assets.%I WHERE assets.calc_key(props -> %L) = $1 '
+                                   'ORDER BY objectid LIMIT 1',
+                                   f.calc ->> 'take', v_src, f.calc ->> 'layerKey')
+                        INTO v_cur USING v_t;
+                EXCEPTION WHEN others THEN
+                    v_cur := NULL;
+                END;
+                v_res := assets.calc_as_target(v_cur, f.data_type);
+            END IF;
+        WHEN 'in_polygon' THEN
+            v_src := assets.calc_source(f.calc ->> 'layer');
+            IF p_geom IS NOT NULL AND v_src IS NOT NULL THEN
+                BEGIN
+                    v_srid := Find_SRID('assets', v_src, 'geom');
+                    v_g := CASE WHEN GeometryType(p_geom) = 'POINT' THEN p_geom ELSE ST_PointOnSurface(p_geom) END;
+                    EXECUTE format('SELECT props -> %L FROM assets.%I WHERE ST_Intersects(geom, $1) ORDER BY objectid LIMIT 1',
+                                   f.calc ->> 'take', v_src)
+                        INTO v_cur USING ST_Transform(v_g, v_srid);
+                EXCEPTION WHEN others THEN
+                    v_cur := NULL;
+                END;
+                v_res := assets.calc_as_target(v_cur, f.data_type);
+            END IF;
+        WHEN 'nearest' THEN
+            -- the eight nearest by the index, then the nearest of those measured on the ground, within the reach
+            v_src := assets.calc_source(f.calc ->> 'layer');
+            IF p_geom IS NOT NULL AND v_src IS NOT NULL THEN
+                BEGIN
+                    v_srid := Find_SRID('assets', v_src, 'geom');
+                    EXECUTE format(
+                        'SELECT v FROM (SELECT props -> %L AS v, objectid, '
+                        || 'ST_Distance(ST_Transform(geom, 4326)::geography, ST_Transform($1, 4326)::geography) AS d '
+                        || 'FROM assets.%I ORDER BY geom <-> $1 LIMIT 8) c WHERE d <= $2 ORDER BY d, objectid LIMIT 1',
+                        f.calc ->> 'take', v_src)
+                        INTO v_cur USING ST_Transform(p_geom, v_srid), (f.calc ->> 'within')::float8;
+                EXCEPTION WHEN others THEN
+                    v_cur := NULL;
+                END;
+                v_res := assets.calc_as_target(v_cur, f.data_type);
+            END IF;
+        ELSE
+            v_res := NULL;
+        END CASE;
+
+        IF v_res IS NULL OR jsonb_typeof(v_res) = 'null' THEN
+            v_props := v_props - f.field_key;
+        ELSE
+            v_props := v_props || jsonb_build_object(f.field_key, v_res);
+        END IF;
+    END LOOP;
+    RETURN v_props;
+END;
+$$ LANGUAGE plpgsql;
+

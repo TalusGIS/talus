@@ -44,6 +44,12 @@ Field-ready is a property of the map: it tells Talus Field this map is meant for
 title, its layers, their forms (**Manage ▸ Fields** and the form layout) and their symbols are what the
 crew sees on the phone.
 
+The map's filters apply on the phone too, on the map, in Search and in the Inbox. A pack carries the filters it was
+built with, so a changed filter reaches the phone when the pack is rebuilt.
+
+A table related to a layer on the map (an inspection log, say) is shared the same way, with editing on if the crew
+adds to it; `guide-maps.md`, **Show related records in Talus Field**.
+
 ## 4. Build a pack
 
 A **pack** is the basemap tiles and the map's collectable features for one work area, built once and
@@ -121,6 +127,16 @@ map's bookmarks; **Legend**; **Measure** — tap points for a distance, close th
 **Share map** — the map's link, for a crew member who signs in once). Under the bar, the GPS strip
 reads the fix's accuracy at all times.
 
+When a layer on the map has an inbox (`guide-maps.md`, **Set up an inbox for Talus Field**), the bar also has
+**Inbox**: one chip per list, each row with the record's name, its second line and, when the list is ordered by a date,
+that date, marked *(past)* once it has gone by. Tapping a row goes to the record and opens its sheet; a record leaves
+the list when an edit means it no longer matches. A list of *the signed-in person*'s records needs the phone to know who
+that is: open the map once while signed in. On a map without a pack, a list shows its first 500 records.
+
+On a task layer (`guide-layers.md`, **Track tasks for a crew**), a task's sheet also has **Start**, **Pause**,
+**Complete** and **Decline**, each saved like any edit, with or without signal, and **Start inspection** when the task
+is linked to an asset. **Inbox** marks a task **New** when it has arrived since the list was last opened on this phone.
+
 **+** adds a feature at the blue dot (or where the crew taps); the accuracy circle around the fix shows
 how far the point could be off, in red when it is worse than the phone's requirement. Tapping a feature
 opens its sheet — its coordinates and how far away it is, then **Edit**, **Copy attributes** (a new
@@ -128,6 +144,13 @@ feature on the same layer with these values filled in — twenty identical signs
 (**Move**, **Add a photo**, **Collect here** — a new feature at this one's location, **Directions** —
 the phone's maps app, and **Delete** where the layer's owner allows deleting). Every edit is saved on the
 phone the moment it is made and shown with a pending ring until it lands on the server.
+
+Below a feature's values, its sheet has a section for each related table: how many records there are, the latest one's
+date and name, the latest five, and **Show all**. Tapping a record opens it, with **Edit** and **Delete** where the
+table allows them; **Add** opens the table's form with the feature's key already filled in. With no signal the
+records come from the pack, and one added offline is sent with the other edits. When the relate's key is the
+feature's id, a record added to a feature that has not synced yet waits for that feature and goes with it if the
+feature is discarded. Where the key is a value the server fills in, the phone says *Sync this feature first* instead.
 
 Landing is automatic: whenever the app is open with a connection, queued edits are sent in the order
 they were made, through the same doors the portal's editor uses, under the crew member's name. The
@@ -152,6 +175,8 @@ Before disabling someone whose phone may hold unsynced work, ask them to open th
 connection once: the pill shows what is waiting, and it lands in seconds.
 
 ## 8. A lost or stolen phone — the person stays
+
+A phone's device token can read what its owner can see; if a phone is lost, revoke its token.
 
 **Admin → Users → the person → Devices.** Each pack a phone downloaded is a row, so a phone with two packs
 is two rows, and the rows do not name the phone. **Revoke every row for the packs that phone held**, or, if you

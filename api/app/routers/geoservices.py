@@ -48,6 +48,7 @@ from psycopg.types.json import Jsonb
 
 from .. import attachments as att
 from .. import keycloak_admin
+from .. import datetime_value
 from ..audit_context import set_audit_context
 from ..auth import BASIC_CHALLENGE, BASIC_CHALLENGE_NO_VIEW, _optional_claims, get_optional_user
 from ..authz import EDIT_OP_DENIED, edit_allowed, is_shared, public_object_allowed
@@ -69,9 +70,11 @@ from .layer_query import (
     _authorize_read,
     _columns,
     _props_fields,
+    FilterValueError,
     _require_registered,
     _where,
     feature_page,
+    filter_value_errors,
 )
 from .ogc import _extent_bbox
 
@@ -122,6 +125,7 @@ _PROPS_TO_ESRI = {
     ("number", "double"): "esriFieldTypeDouble",
     ("number", None): "esriFieldTypeDouble",
     ("date", None): "esriFieldTypeDate",
+    ("datetime", None): "esriFieldTypeDate",  # V123: out as milliseconds by _epoch_ms, which reads its …Z text
     ("boolean", None): "esriFieldTypeString",
 }
 # The QGIS write-chute's synthetic field (decision §2.3 + §9 rig note; A-0-resolved name). It
@@ -430,22 +434,27 @@ def _op_deny(meta: dict[str, Any], op: str) -> str | None:
 async def _custom_field_rows(conn: AsyncConnection, layer_id: str) -> list[dict[str, Any]]:
     async with conn.cursor() as cur:
         await cur.execute(
-            "SELECT field_key, label, data_type, required, constraints, numeric_subtype, domain_id::text "
+            "SELECT field_key, label, data_type, required, constraints, numeric_subtype, domain_id::text, calc_mode "
             "FROM platform.layer_fields WHERE layer_id = %s AND active ORDER BY sort_order, field_key",
             (layer_id,),
         )
         rows = await cur.fetchall()
     return [
         {"key": r[0], "label": r[1], "dtype": r[2], "required": r[3],
-         "constraints": r[4] or {}, "subtype": r[5], "domain_id": r[6]}
+         "constraints": r[4] or {}, "subtype": r[5], "domain_id": r[6], "calc_mode": r[7]}
         for r in rows
     ]
 
 
-async def _custom_domain_doc(conn: AsyncConnection, domain_id: str) -> dict[str, Any] | None:
+async def _custom_domain_doc(conn: AsyncConnection, domain_id: str, *, is_anon: bool = False) -> dict[str, Any] | None:
     """A platform.domains (V046) domain as an esri codedValue domain — inlined per layer (esri
     domains are embedded copies; org-wide reuse flattens cleanly). Retired values INCLUDED: the
-    validation trigger accepts them on legacy rows, so the desktop must be able to render them."""
+    validation trigger accepts them on legacy rows, so the desktop must be able to render them.
+
+    For an anonymous caller, a value whose code is someone's sign-in name is left out. A task
+    layer's "assigned to" list holds every person in the organization, and a layer shared with the
+    public must not hand that roster to the internet; the same holds for a list of people made by
+    hand, whatever it is called. Signed-in callers see the list whole."""
     async with conn.cursor() as cur:
         await cur.execute("SELECT name FROM platform.domains WHERE id = %s::uuid", (domain_id,))
         row = await cur.fetchone()
@@ -453,9 +462,11 @@ async def _custom_domain_doc(conn: AsyncConnection, domain_id: str) -> dict[str,
             return None
         name = row[0]
         await cur.execute(
-            "SELECT code, label FROM platform.domain_values WHERE domain_id = %s::uuid "
+            "SELECT code, label FROM platform.domain_values dv WHERE domain_id = %s::uuid "
+            "AND NOT (%s AND EXISTS (SELECT 1 FROM platform.users u WHERE u.username IS NOT NULL "
+            "AND lower(u.username) = lower(dv.code))) "
             "ORDER BY sort_order, code",
-            (domain_id,),
+            (domain_id, is_anon),
         )
         values = await cur.fetchall()
     return {"type": "codedValue", "name": name,
@@ -602,10 +613,13 @@ async def _esri_fields(
             esri_type = "esriFieldTypeString"
         else:
             esri_type = _PROPS_TO_ESRI.get((dtype, subtype)) or _PROPS_TO_ESRI.get((dtype, None), "esriFieldTypeString")
-        domain = await _custom_domain_doc(conn, row["domain_id"]) if row["domain_id"] else None
+        domain = await _custom_domain_doc(conn, row["domain_id"], is_anon=is_anon) if row["domain_id"] else None
+        # A field calculated on every save (V124) is the server's to fill: advertised read-only, and
+        # nullable so a client never insists on a value it is not allowed to type.
+        always = row["calc_mode"] == "always"
         f = {
             "name": row["key"], "type": esri_type, "alias": row["label"] or row["key"],
-            "sqlType": "sqlTypeOther", "nullable": not row["required"], "editable": True,
+            "sqlType": "sqlTypeOther", "nullable": always or not row["required"], "editable": not always,
             "domain": domain, "defaultValue": None,
         }
         if esri_type == "esriFieldTypeString":
@@ -1743,11 +1757,22 @@ def _geom_sql(geom_type: str, native: bool, srid: int, esri_geom: Any) -> tuple[
 
 
 def _coerce_props_value(value: Any, dtype: str) -> Any:
-    """Esri wire values → props storage values: Date epoch-ms → 'YYYY-MM-DD' (V047 strict),
-    boolean strings → real booleans (fork 8b round-trip), numeric strings → numbers. Anything
-    still wrong is the validation trigger's honest job."""
+    """Esri wire values → props storage values: Date epoch-ms → 'YYYY-MM-DD' (V047 strict) for a
+    date field, and the full time for a date-and-time field (V123); boolean strings → real booleans
+    (fork 8b round-trip), numeric strings → numbers. Anything still wrong is the validation
+    trigger's honest job."""
     if value is None:
         return None
+    if dtype == "datetime":
+        # Milliseconds keep their time of day here (a date field's are cut to the day below). Text is
+        # left for the field check, which reads every other spelling with the same function. A number
+        # that is no time is also left: the field check then refuses it with its sentence.
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            try:
+                return datetime_value.from_epoch_ms(value)
+            except ValueError:
+                return value
+        return value
     if dtype == "date":
         if isinstance(value, bool):
             return value
@@ -2413,10 +2438,15 @@ def _build_geoservices_router(mount: str, *, challenge: bool) -> APIRouter:
         params = await _request_params(request)
         meta, is_anon = await _gate(request, conn, principal, layer_id)
         try:
-            doc = await _run_query(conn, layer_id, meta, params, is_anon,
-                                   request=request, mount=mount)
+            # A where-clause value the database cannot read as its field's type (DATE 'soon') is the
+            # client's to fix: reported the Esri way, as every other bad where clause is.
+            with filter_value_errors():
+                doc = await _run_query(conn, layer_id, meta, params, is_anon,
+                                       request=request, mount=mount)
         except _EsriBadRequest as e:
             return reply(_esri_error_doc(400, e.message), params, status_code=400)
+        except FilterValueError as e:
+            return reply(_esri_error_doc(400, e.detail), params, status_code=400)
         return reply(doc, params)
 
     # -- editing endpoints: Pro's applyEdits + the trio QGIS actually calls (recon §1.1). The ONLY

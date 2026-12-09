@@ -175,6 +175,14 @@ def _pat_hash_from_basic(header: str) -> str | None:
     return hashlib.sha256(secret.encode()).hexdigest()
 
 
+def loggable_path(path: str) -> str:
+    """`path` as it may be written to a log. The last part of a one-use download link is the link
+    itself: a request turned away here never used it, so it would still open its archive for the
+    rest of its minute. That part is left out."""
+    head, mark, _ticket = path.partition("/export-download/")
+    return f"{head}{mark}<link>" if mark else path
+
+
 class _Bucket:
     __slots__ = ("tokens", "updated")
 
@@ -250,7 +258,7 @@ class AnonRateLimitMiddleware(BaseHTTPMiddleware):
                 return await call_next(request)
             ip = self._client_ip(request)
             if not self._allow(ip, "bearer", settings.bearer_bootstrap_rate_per_min, now):
-                log.info("anon_rate_limited", ip=ip, kind="bearer", path=path)
+                log.info("anon_rate_limited", ip=ip, kind="bearer", path=loggable_path(path))
                 return JSONResponse(
                     {"detail": "rate limit exceeded — slow down"},
                     status_code=429,
@@ -294,7 +302,7 @@ class AnonRateLimitMiddleware(BaseHTTPMiddleware):
                 kind, per_min = "pat", settings.pat_bootstrap_rate_per_min
                 ip = self._client_ip(request)
                 if not self._allow(ip, kind, per_min, now):
-                    log.info("anon_rate_limited", ip=ip, kind=kind, path=path)
+                    log.info("anon_rate_limited", ip=ip, kind=kind, path=loggable_path(path))
                     return JSONResponse(
                         {"detail": "rate limit exceeded — slow down"},
                         status_code=429,
@@ -309,13 +317,15 @@ class AnonRateLimitMiddleware(BaseHTTPMiddleware):
         # profile that earned tiles the larger bucket (decision-basemap-provisioning.md).
         if "/tiles/" in path or "/tiles-dyn/" in path or path.endswith("/basemap/archive"):
             kind, per_min = "tile", settings.anon_tile_rate_per_min
-        elif path.endswith("/export"):
+        elif path.endswith("/export") or "/export-download/" in path:
+            # The second is the one-use link to an export archive: a wrong, used or expired ticket
+            # gets nothing, and guessing at tickets is held to the tight bucket too.
             kind, per_min = "download", settings.anon_download_rate_per_min
         else:
             kind, per_min = "read", settings.anon_read_rate_per_min
         ip = self._client_ip(request)
         if not self._allow(ip, kind, per_min, now):
-            log.info("anon_rate_limited", ip=ip, kind=kind, path=path)
+            log.info("anon_rate_limited", ip=ip, kind=kind, path=loggable_path(path))
             return JSONResponse(
                 {"detail": "rate limit exceeded — slow down"},
                 status_code=429,

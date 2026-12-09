@@ -317,17 +317,34 @@ async def enabled_map(client_ids: list[str]) -> dict[str, bool]:
         return {}
 
 
+# The most holders of one role that are asked for at once. The sign-in service answers with its
+# first hundred unless told otherwise, so the number is always sent.
+_ROLE_HOLDERS_CAP = 10000
+
+
 async def subs_with_realm_role(role_name: str, *, strict: bool = False) -> set[str]:
     """The set of user ids that hold `role_name`. One Admin-API call (GET /roles/{name}/users).
 
     `strict=False` (the list-view default): resilient — {} on failure, so the worst case is a
     degraded display, never a failed list. `strict=True` (the last-admin lockout guard): re-raises
-    on failure so the guard can DENY rather than risk an unverifiable count (fail-safe, F7)."""
+    on failure so the guard can DENY rather than risk an unverifiable count (fail-safe, F7).
+
+    An answer as long as the cap may have been cut short. Under `strict` that is a failure, since
+    a holder left out would be read as holding no role; otherwise it is logged and what came back
+    is returned."""
     try:
         async with httpx.AsyncClient(timeout=_KC_ADMIN_TIMEOUT) as client:
             token = await _admin_token(client)
-            resp = await _kc(client, token, "GET", f"/roles/{role_name}/users")
-        return {u["id"] for u in resp.json() if u.get("id")}
+            resp = await _kc(
+                client, token, "GET", f"/roles/{role_name}/users",
+                params={"max": _ROLE_HOLDERS_CAP, "briefRepresentation": True},
+            )
+        subs = {u["id"] for u in resp.json() if u.get("id")}
+        if len(subs) >= _ROLE_HOLDERS_CAP:
+            log.warning("kc_role_users_truncated", role=role_name, cap=_ROLE_HOLDERS_CAP)
+            if strict:
+                raise _upstream("identity provider role list exceeded the page limit")
+        return subs
     except HTTPException:
         log.warning("kc_role_users_unavailable", role=role_name)
         if strict:

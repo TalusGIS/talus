@@ -1,10 +1,14 @@
 fastapi>=0.165.0,<0.166.0
-uvicorn[standard]>=0.54.0,<0.55.0
+uvicorn[standard]>=0.55.0,<0.56.0
 # Pinned exactly, on purpose: psycopg-binary is LGPL and publishes no source of its own, so its source line in
 # third_party_notices/inventory.toml is traced by hand for ONE version. Move this pin only together with that
 # row (and the two bundled-library rows that name the wheel); a floating range stops a release build the day
 # upstream publishes.
 psycopg[binary,pool]==3.3.9
+# The pool is pinned exactly as well. The app relies on what this version does with a returned
+# connection: it runs the app's restore function on it, and closes one that function refuses.
+# Move this pin together with a run of tests/test_pool_connection_state.py against a database.
+psycopg-pool==3.3.3
 pydantic>=2.14.4,<3.0.0
 pydantic-settings>=2.16.3,<3.0.0
 pyjwt[crypto]>=2.15.1,<3.0.0
@@ -13,7 +17,7 @@ pyjwt[crypto]>=2.15.1,<3.0.0
 # explicitly now that app code imports it directly.
 cryptography>=50.0.2,<51.0.0
 structlog>=26.1.0,<27.0.0
-httpx>=0.28.1,<0.29.0
+httpx>=0.29.0,<0.30.0
 # Multipart form parsing for FEATURE ATTACHMENT uploads (decision-attachments.md A-1) + the GeoServices
 # addAttachment endpoint (A-2). starlette needs this for any UploadFile/File(...) route; I-3 deliberately
 # avoided it for urlencoded façade bodies (hand-parsed), but a real binary file upload needs true multipart.
@@ -34,7 +38,7 @@ rio-cogeo>=7.0.4,<8.0.0
 # Unpinned, a rebuild of the same release took the version published that day, which no test had run. Move either
 # pin only after the test suites have run on the new version.
 numpy==2.5.5
-pycryptodome==4.5.0
+pycryptodome==4.6.0
 # Attachment thumbnails (decision-attachments-a4.md §3.3): on-the-fly ≤256px JPEG for the popup strip.
 # Plain Pillow only — HEIC decoding (pillow-heif) deliberately NOT pulled in; undecodable → file chip.
 pillow>=13.0.0,<14.0.0

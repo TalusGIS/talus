@@ -26,6 +26,8 @@ import structlog
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
+from .item_ids import canonical_id
+
 log = structlog.get_logger(__name__)
 
 
@@ -53,7 +55,8 @@ async def record(
                     actor_type,
                     action,
                     target_type,
-                    target_id,
+                    # the one standard spelling of an item's or an account's id (item_ids.py)
+                    None if target_id is None else canonical_id(target_type, target_id),
                     Jsonb(detail or {}),
                 ),
             )

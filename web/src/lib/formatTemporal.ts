@@ -13,8 +13,10 @@
  *
  *  1. Date only       `2024-09-26`                  → `Sep 26, 2024`
  *     Built AND formatted in UTC: a date has no time zone, so it must never shift a day.
- *  2. With a zone     `2024-09-26T00:52:27Z`        → the viewer's local time, `Sep 25, 2024, 8:52 PM`
- *     An instant; shown where the viewer sits. The day can differ from the stored (UTC) day.
+ *  2. With a zone     `2024-09-26T00:52:27Z`        → the viewer's local time, `Sep 25, 2024, 8:52 PM EDT`
+ *     An instant; shown where the viewer sits, with the zone's short name, because two viewers in
+ *     different zones see different clock times for the same record. The day can differ from the
+ *     stored (UTC) day.
  *  3. Without a zone  `2024-09-26T00:52:27`         → as written, `Sep 26, 2024, 12:52 AM`
  *     Nothing to convert from, so nothing is converted.
  *
@@ -38,7 +40,16 @@ const TIMESTAMP =
 // `undefined` locale = the browser's own (browser locale, medium + short).
 const dateUtc = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' })
 const stampUtc = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' })
-const stampLocal = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+// dateStyle/timeStyle cannot carry a zone name, so the same medium date + short time is spelled out by
+// its parts, plus the zone's short name ("EST", or "GMT-5" where a locale has no abbreviation).
+const stampLocal = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric',
+  month: 'short',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit',
+  timeZoneName: 'short',
+})
 
 /** A real calendar day? `Date.UTC` rolls 2024-02-31 over to March instead of refusing it. A year
  *  before 1000 is refused too: `0612-03-14` is a parcel or part number, not the year 612. */

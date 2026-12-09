@@ -16,16 +16,20 @@ import {
   fetchMyExternalRefs,
   fetchMyFieldProjects,
   fetchMyLayers,
+  fetchWebSources,
   fetchMyRasters,
   fetchMyWebMaps,
   fetchRasterUsage,
   removeFavorite,
   USAGE_DISCLAIMER,
 } from '@/lib/api'
-import type { ExternalRefSummary, FieldProjectSummary, GeometryType, MyFieldProjects, MyLayer, MyRasters, MyWebMaps, RasterSummary, ShareLevel, UsageRef, WebMapSummary } from '@/lib/api'
+import type { ExternalRefSummary, FieldProjectSummary, GeometryType, MyFieldProjects, MyLayer, MyRasters, MyWebMaps, RasterSummary, ShareLevel, UsageRef, WebMapSummary, WebSource } from '@/lib/api'
+import { cardBadge } from '@/features/admin/webSourceText'
 import { useIsAdmin, useIsPublisher } from '@/lib/auth/roles'
 import { EXT_KIND_LABEL } from '@/features/map/addFromUrl'
 import CreateLayerWizard, { type WizardGeometry } from '@/features/map/CreateLayerWizard'
+import NewTaskLayerDialog from '@/features/catalog/NewTaskLayerDialog'
+import XlsformImportDialog from '@/features/catalog/XlsformImportDialog'
 import CreateExternalRefDialog from '@/features/catalog/CreateExternalRefDialog'
 import BatchGeocodeDialog from '@/features/catalog/BatchGeocodeDialog'
 import ManageMapDialog from '@/features/catalog/ManageMapDialog'
@@ -569,9 +573,25 @@ export default function CatalogView() {
   }, [searchParams, setSearchParams, isPublisher])
   // null = closed; a geometry string opens the wizard pre-set to it ('none' from the Tables tab → a table).
   const [createGeometry, setCreateGeometry] = useState<WizardGeometry | null>(null)
+  const [taskLayerOpen, setTaskLayerOpen] = useState(false)
+  const [xlsformOpen, setXlsformOpen] = useState(false)
   const [batchOpen, setBatchOpen] = useState(false)
   // The import dialog's address-only KML handoff (decision-kml-address-geocode.md F5).
   const [geocodeFile, setGeocodeFile] = useState<File | null>(null)
+
+  // The caller's own web sources, by the layer each keeps up to date. A publisher's only; they
+  // mark that person's own rows ("Refreshed today, 2:00 AM") and tell the Manage dialog why the
+  // layer cannot be edited. If this cannot be read the rows are simply unmarked. Read with the
+  // layers (every load, and after an import or a transfer) and again when a source is changed on
+  // the Data sources tab.
+  const [webSources, setWebSources] = useState<Map<string, WebSource>>(new Map())
+  const reloadWebSources = useCallback(() => {
+    const token = auth.user?.access_token
+    if (!token || !isPublisher) return
+    fetchWebSources(token)
+      .then((r) => setWebSources(new Map(r.sources.map((s) => [s.targetLayerId, s]))))
+      .catch(() => setWebSources(new Map()))
+  }, [auth.user?.access_token, isPublisher])
 
   const reloadLayers = useCallback(() => {
     const token = auth.user?.access_token
@@ -579,7 +599,8 @@ export default function CatalogView() {
     fetchMyLayers(token)
       .then((r) => setLayers(r.layers))
       .catch((e) => setError(e instanceof ApiError ? e.message : String(e)))
-  }, [auth.user?.access_token])
+    reloadWebSources()
+  }, [auth.user?.access_token, reloadWebSources])
 
   // Explicit maps refresh (after an ownership transfer, where a row may leave the Owned bucket — a
   // local patch can't express the bucket change, so we refetch). The lazy first-load effect below
@@ -1100,7 +1121,7 @@ export default function CatalogView() {
             ...paidFacets.map((f) => ({ key: f.key, label: f.label })),
             { key: 'rasters', label: 'Rasters' },
             { key: 'refs', label: 'References' },
-            ...(isPublisher ? [{ key: 'databases', label: 'Databases' }] : []),
+            ...(isPublisher ? [{ key: 'databases', label: 'Data sources' }] : []),
             { key: 'projects', label: 'Field projects' },
           ] as { key: string; label: string }[]
         ).map((m) => (
@@ -1135,7 +1156,7 @@ export default function CatalogView() {
         /* A deep link to a Talus+ facet while its entitlement probe is still in flight (or unlicensed). */
         <div className="catalog__paid-facet" />
       ) : mode === 'databases' ? (
-        <DatabaseSourcesView scope="mine" embedded />
+        <DatabaseSourcesView scope="mine" embedded onWebSourcesChanged={reloadWebSources} />
       ) : mode === 'layers' || mode === 'tables' ? (
         <>
           <div className="catalog__filters">
@@ -1170,6 +1191,18 @@ export default function CatalogView() {
                 onClick={() => setCreateGeometry(tablesMode ? 'none' : 'point')}
               >
                 {tablesMode ? '+ New table' : '+ New layer'}
+              </button>
+            )}
+            {/* forms-and-tasks ft5: a layer set up for tasks in one step */}
+            {isPublisher && !tablesMode && (
+              <button type="button" className="btn btn--sm" onClick={() => setTaskLayerOpen(true)}>
+                + New task layer
+              </button>
+            )}
+            {/* forms-and-tasks ft6: a layer made from an XLSForm, after a report of every row */}
+            {isPublisher && !tablesMode && (
+              <button type="button" className="btn btn--sm" onClick={() => setXlsformOpen(true)}>
+                + Layer from an XLSForm
               </button>
             )}
             {isPublisher && !tablesMode && (
@@ -1208,12 +1241,24 @@ export default function CatalogView() {
                 const isView = l.renderMode === 'features'
                 // Lineage: "View of <source>" when the source is known (the caller can also view it).
                 const lineage = isView && l.sourceName ? `View of ${l.sourceName} · ` : isView ? 'View · ' : ''
+                const kept = webSources.get(l.id)
+                const keptBadge = kept ? cardBadge(kept) : null
                 return (
                   <CatalogRow
                     key={l.id}
                     icon={<LayerTypeIcon featureCount={l.featureCount} geomType={l.geomType} />}
                     name={l.displayName ?? l.id}
-                    tag={isView ? <span className="catalog__viewtag">View</span> : undefined}
+                    tag={
+                      isView ? <span className="catalog__viewtag">View</span>
+                        : kept && keptBadge ? (
+                          <span
+                            className={`catalog__viewtag${keptBadge.tone === 'warn' ? ' catalog__viewtag--warn' : ''}`}
+                            title={`Kept up to date from ${kept.host}${kept.lastError ? `: ${kept.lastError}` : ''}`}
+                          >
+                            {keptBadge.text}
+                          </span>
+                        ) : undefined
+                    }
                     shareLevel={l.shareLevel}
                     owner={l.ownerName}
                     meta={`${lineage}Updated ${new Date(l.updated_at).toLocaleDateString()}`}
@@ -1505,7 +1550,9 @@ export default function CatalogView() {
             rasterScope === 'owned'
               ? myRasters.owned
               : rasterScope === 'shared'
-                ? myRasters.shared
+                ? // rasters shared with the caller only; an administrator's shared bucket also holds
+                  // the rasters they see as an administrator, which belong in "All"
+                  myRasters.shared.filter((r) => r.sharedWithMe ?? true)
                 : [...myRasters.owned, ...myRasters.shared]
           const pool = filterAndSort(basePool, favoritesOnly, shareFilter, sortDesc, q, (r) => r.title)
           return (
@@ -1600,6 +1647,30 @@ export default function CatalogView() {
         accessToken={auth.user?.access_token ?? ''}
       />
 
+      {taskLayerOpen && (
+        <NewTaskLayerDialog
+          accessToken={auth.user?.access_token ?? ''}
+          onClose={() => setTaskLayerOpen(false)}
+          onCreated={(id) => {
+            setTaskLayerOpen(false)
+            reloadLayers()
+            navigate(`/catalog/${id}`)
+          }}
+        />
+      )}
+
+      {xlsformOpen && (
+        <XlsformImportDialog
+          accessToken={auth.user?.access_token ?? ''}
+          onClose={() => { setXlsformOpen(false); reloadLayers() }}
+          onCreated={(id) => {
+            setXlsformOpen(false)
+            reloadLayers()
+            navigate(`/catalog/${id}`)
+          }}
+        />
+      )}
+
       {batchOpen && (
         <BatchGeocodeDialog
           token={auth.user?.access_token}
@@ -1692,6 +1763,8 @@ export default function CatalogView() {
           onSharesChange={(level) => onLayerSharesChange(managingLayer.id, level)}
           onTransferred={() => reloadLayers()}
           onViewCreated={() => reloadLayers()}
+          webSource={webSources.get(managingLayer.id) ?? null}
+          onOpenDataSources={() => { setManagingLayer(null); setMode('databases') }}
           onClose={() => setManagingLayer(null)}
         />
       )}

@@ -271,6 +271,7 @@ _FITS_UNDER_DEFAULT = {
     "api/app/routers/attachments.py::upload_attachment": "one attachment, settings.attachment_max_bytes (25 MB)",
     "api/app/routers/geoservices.py::*": "query doors 4 MiB (_QUERY_FORM_MAX_BYTES); edit doors the default; "
                                          "attachments settings.attachment_max_bytes (25 MB)",
+    "api/app/routers/form_import.py::import_xlsform": "an XLSForm, xlsform.reader.MAX_FILE_BYTES (5 MB) as base64",
 }
 
 
@@ -315,6 +316,8 @@ def test_the_caps_recorded_as_fitting_do_fit():
     assert settings.attachment_max_bytes + MIB <= default_limit()
     from app.routers.geoservices import _QUERY_FORM_MAX_BYTES
     assert _QUERY_FORM_MAX_BYTES <= default_limit()
+    from app.xlsform.reader import MAX_FILE_BYTES as XLSFORM_MAX
+    assert (XLSFORM_MAX * 4) // 3 + MIB <= default_limit()
 
 
 def test_the_table_agrees_with_the_doors_own_caps():

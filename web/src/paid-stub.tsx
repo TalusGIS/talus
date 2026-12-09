@@ -103,6 +103,12 @@ export function FieldPacksAction(_props: {
   return null
 }
 
+/** Make tasks for the selected records (forms-and-tasks ft5). Inert here: no field module, no tasks door. */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+export function MakeTasksAction(_props: { assetLayerId: string; assetIds: string[] }): ReactNode {
+  return null
+}
+
 /** Admin → Users → "Devices" (Talus Field f5c). Inert here: no field module, no devices. */
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 export function FieldDevicesAction(_props: { userId: string; userLabel: string }): ReactNode {

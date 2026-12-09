@@ -25,6 +25,7 @@ from psycopg import AsyncConnection
 from ..auth import BASIC_CHALLENGE, get_optional_user
 from ..authz import _openfga_check, _openfga_list_objects, public_object_allowed
 from ..db import get_db
+from ..item_ids import require_uuid
 from ..media import MediaStoreUnavailable
 from ..models.user import User
 from ..raster_serve import render_tile, tilejson_meta
@@ -261,6 +262,9 @@ def _build_wmts_router(mount: str, *, challenge: bool) -> APIRouter:
         principal: User | None = Depends(get_optional_user),
     ) -> Response:
         guard(principal)
+        # The id in its standard spelling, after the sign-in challenge above: a desktop client that
+        # sent no credential is asked for one before it is told anything about an id.
+        raster_id = require_uuid(raster_id, "not found")
         # can_view gate — anon only when the raster is public (none today); a signed-in caller via
         # OpenFGA. A denied/absent raster is a flat 404 (no existence oracle) except the sign-in door
         # already 401'd a no-credentials request in guard().

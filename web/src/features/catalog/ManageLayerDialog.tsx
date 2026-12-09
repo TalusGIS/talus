@@ -7,7 +7,7 @@ import {
   fetchShareableGroups,
   setLayerShares,
 } from '@/lib/api'
-import type { MyLayer, ShareGroup, ShareLevel } from '@/lib/api'
+import type { MyLayer, ShareGroup, ShareLevel, WebSource } from '@/lib/api'
 import { copyToClipboard } from '@/lib/clipboard'
 import { useIsAdmin } from '@/lib/auth/roles'
 
@@ -49,10 +49,17 @@ export default function ManageLayerDialog({
   onSharesChange,
   onTransferred,
   onViewCreated,
+  webSource,
+  onOpenDataSources,
   onClose,
 }: {
   layer: MyLayer
   accessToken: string
+  /** The caller's own web source that keeps this layer up to date, when there is one: the Editing
+   * section then says why editing cannot be turned on, and where the source is managed. */
+  webSource?: WebSource | null
+  /** Closes this dialog and shows the catalog's Data sources tab. */
+  onOpenDataSources?: () => void
   /** Which tab to open on (default 'sharing'). The create flow opens on 'fields' so a new layer lands
    * straight on schema setup. */
   defaultTab?: ManageTab
@@ -318,7 +325,19 @@ export default function ManageLayerDialog({
 
             {/* Editing — the owner-controlled read-only switch (decision-editing-toggle.md); own PUT. When
                 off, editors lose affordances + writes 403, while admins still edit via the existing notice. */}
-            <EditingToggle layerId={layer.id} accessToken={accessToken} />
+            <EditingToggle
+              layerId={layer.id}
+              accessToken={accessToken}
+              note={webSource ? (
+                <>
+                  This layer is kept up to date from {webSource.host}, so it cannot be edited in Talus.{' '}
+                  {onOpenDataSources ? (
+                    <button type="button" className="import-dlg__link" onClick={onOpenDataSources}>Open Data sources</button>
+                  ) : 'Open Catalog → Data sources'}{' '}
+                  to change its schedule or detach it.
+                </>
+              ) : undefined}
+            />
 
             {/* Attachments — the owner-controlled "allow attachments" switch (decision-attachments.md A-1);
                 own PUT. Default off (opt-in); a HARD gate — attachment uploads 403 while off, no admin override. */}

@@ -33,10 +33,12 @@ from ..authz import (
     _openfga_check,
     manage_allowed,
     public_object_allowed,
+    raster_view_allowed,
     view_allowed,
 )
 from ..config import settings
 from ..db import get_db
+from ..item_ids import kind_path_id
 from ..metadata_serializers import to_iso19139, to_qmd
 from ..models.user import User
 
@@ -112,6 +114,9 @@ class MetadataResponse(BaseModel):
 
 # --- guards / authorization -----------------------------------------------------
 
+# The metadata table is keyed by the id as text, so each route takes the id in its standard spelling.
+_item_id = kind_path_id(kinds=_ITEM_TYPES)
+
 
 def _check_item_type(item_type: str) -> None:
     if item_type not in _ITEM_TYPES:
@@ -140,16 +145,15 @@ async def _require_item_exists(conn: AsyncConnection, item_type: str, item_id: s
 
 async def _authorize_view(claims: dict[str, Any] | None, user: User, item_type: str, item_id: str) -> bool:
     """Read gate: the caller must be able to VIEW the item (anyone who can see it may read its
-    metadata). Layer -> view_allowed; web_map/raster -> can_view on the right object type. Stub
-    mode authorizes (dev)."""
+    metadata). Layer -> view_allowed; raster -> raster_view_allowed (both admit an administrator);
+    web_map -> can_view. Stub mode authorizes (dev)."""
     if settings.auth_mode == "stub":
         return True
     if item_type == "layer":
         return await view_allowed(user, item_id)
-    return await _openfga_check(
-        user.id, "can_view", item_id,
-        object_type="raster" if item_type == "raster" else "web_map",
-    )
+    if item_type == "raster":
+        return await raster_view_allowed(user, item_id)
+    return await _openfga_check(user.id, "can_view", item_id, object_type="web_map")
 
 
 async def _authorize_manage(claims: dict[str, Any] | None, user: User, item_type: str, item_id: str) -> bool:
@@ -282,10 +286,10 @@ async def metadata_complete(
 )
 async def get_metadata(
     item_type: str,
-    item_id: str,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    item_id: str = Depends(_item_id),
 ) -> MetadataResponse:
     _check_item_type(item_type)
     await _require_item_exists(conn, item_type, item_id)
@@ -315,11 +319,11 @@ async def get_metadata(
 )
 async def put_metadata(
     item_type: str,
-    item_id: str,
     payload: MetadataDoc,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    item_id: str = Depends(_item_id),
 ) -> MetadataResponse:
     _check_item_type(item_type)
     await _require_item_exists(conn, item_type, item_id)
@@ -398,11 +402,11 @@ _EXPORT_EXT = {"qmd": "qmd", "iso19139": "iso19139.xml"}
 )
 async def download_metadata(
     item_type: str,
-    item_id: str,
     format: str = Query(..., pattern="^(qmd|iso19139)$", description="qmd | iso19139"),
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_optional_claims),
     principal: User | None = Depends(get_optional_user),
+    item_id: str = Depends(_item_id),
 ) -> Response:
     """Serialize the stored ISO-19115-cored record to an open standard (pure `doc -> XML`). Optional-
     auth: a PUBLIC dataset's metadata is anon-downloadable (the open-data promise); staff export any

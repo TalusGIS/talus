@@ -237,6 +237,23 @@ async def media_usage(conn: AsyncConnection) -> MaintenanceResult:
     )
 
 
+async def expire_export_archives(conn: AsyncConnection) -> MaintenanceResult:
+    """Remove every export archive past its time, and forget download links that stopped working
+    long ago. An archive is a copy made from the live data, so removing it is inside this
+    harness's fence: nothing authoritative is touched. Each removal is written to the
+    administrator audit log against whoever started that export."""
+    from . import admin_audit
+    from .exportall import service as export_service
+
+    removed = await export_service.expire_due(conn)
+    for job_id, starter in removed:
+        await admin_audit.record(conn, actor_id=starter, action="export.expired", target_type="export",
+                                 target_id=job_id, detail={"by": "housekeeping"})
+    await export_service.purge_tickets(conn)
+    return MaintenanceResult(items_affected=len(removed),
+                             detail=f"removed {len(removed)} export archive(s) past their time")
+
+
 def _housekeeping_jobs() -> list[MaintenanceJob]:
     """The static cruft-cleanup jobs (env-interval; NOT runtime-editable — they have no admin UI). Always
     present; the consumer-agnostic core of the harness."""
@@ -246,6 +263,7 @@ def _housekeeping_jobs() -> list[MaintenanceJob]:
         MaintenanceJob("cleanup_orphaned_media", interval, cleanup_orphaned_media),
         # Daily, independent of the cruft cadence: the number changes slowly and the walk is the cost.
         MaintenanceJob("media_usage", 86_400, media_usage),
+        MaintenanceJob("expire_export_archives", interval, expire_export_archives),
     ]
 
 

@@ -257,6 +257,19 @@ class Settings(BaseSettings):
     import_max_unpacked_mb: int = 4096   # archive decompressed budget (zip-bomb fence) -> 413
     import_max_features: int = 2_000_000  # worker-enforced per-job row ceiling
     import_error_sample_max: int = 50    # bounded error sample on the job row (county-scale honesty)
+    # An uploaded GeoPackage is read in a short-lived process of its own (app/gpkg_child.py), never in
+    # the api's. Its limits: the time the api waits for a look at upload, a schema preview or a
+    # single-file import, and for each next batch of a bulk import; the CPU time the process may use;
+    # its memory (enforced on Linux); how many short reads run at once, and how long a request waits
+    # for one of those places before it is told the server is busy; the size of one row.
+    gpkg_read_timeout_s: int = 30
+    gpkg_import_batch_timeout_s: int = 60
+    gpkg_read_cpu_s: int = 30
+    gpkg_import_cpu_s: int = 600
+    gpkg_child_memory_mb: int = 1024
+    gpkg_children_max: int = 2
+    gpkg_wait_for_place_s: int = 10
+    gpkg_row_max_mb: int = 32
     # Raster export / clip-download (decision-raster-export.md): the megapixel ceiling on a single
     # /export. A drawn bbox read at native resolution over this many output pixels is REFUSED (413,
     # reporting the native dims) unless the caller opts into downsampling via &maxDim. A clip reads
@@ -331,6 +344,41 @@ class Settings(BaseSettings):
     # SQL-source pull worker (decision-sql-source-pull.md §3) — the fourth job class, same switches.
     sql_pull_worker_enabled: bool = True
     sql_pull_worker_tick_seconds: int = 3
+    # The export of everything: one archive of every layer, table and attachment, written in the
+    # background for an administrator. Its files sit in their own subtree of the storage root, apart
+    # from the media and raster subtrees, so a backup does not copy an archive and the sweep of
+    # orphaned media never looks at one.
+    #   - retention_days: how long a finished archive is kept before housekeeping removes it.
+    #   - reserve: an export is refused unless the volume would still have this much free once the
+    #     archive is written: the larger of a share of the volume and a fixed floor.
+    export_bucket: str = "talus-exports"
+    export_worker_enabled: bool = True
+    export_worker_tick_seconds: int = 5
+    export_retention_days: int = 7
+    export_reserve_fraction: float = 0.10
+    export_reserve_min_bytes: int = 2 * 1024 * 1024 * 1024
+    # Scheduled web sources: a layer kept up to date from a public web address the server fetches.
+    # Two deployment switches, above anything an administrator can set in the portal:
+    #   web_sources_available          False removes the feature: no door accepts a source, no run fires;
+    #   web_sources_allow_inside_hosts False means no address inside the network is ever fetched, whatever
+    #                                  has been approved (for a deployment whose "inside" is not the
+    #                                  organization's own network).
+    web_sources_available: bool = True
+    web_sources_allow_inside_hosts: bool = True
+    # Ceilings for one web source. Past any of them a run fails and the layer keeps its last good copy.
+    web_source_max_features: int = 500_000          # features in one source
+    web_source_max_document_mb: int = 100           # one GeoJSON document, after decompression
+    web_source_max_page_mb: int = 50                # one page of an ArcGIS feature layer, after decompression
+    web_source_connect_timeout_seconds: float = 10.0
+    web_source_request_timeout_seconds: float = 60.0   # one request, redirects included
+    web_source_run_timeout_seconds: float = 1800.0     # one whole run
+    web_source_max_redirects: int = 3
+    web_source_max_sources: int = 100               # scheduled web sources in the organization
+    web_source_run_cooldown_seconds: int = 300      # between two runs a person asks for by hand
+    web_source_checks_per_minute: int = 20          # "check this address", per person
+    # The run worker: one fetch at a time for the whole server, under its own database lock.
+    web_source_worker_enabled: bool = True
+    web_source_worker_tick_seconds: int = 3
     # The recent-warnings persister (V114, app/recent_warnings_store.py): copies the in-process WARNING+
     # ring to platform.recent_warnings so a restart does not empty the evidence. Best effort; its own
     # failures log below WARNING (a WARNING would land in the ring it drains). OFF keeps memory only.

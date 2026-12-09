@@ -4,6 +4,8 @@ import { useAuth } from 'react-oidc-context'
 
 import { useIsPublisher } from '@/lib/auth/roles'
 
+import WebSourcesSection from './WebSourcesSection'
+
 import ConfirmDialog from '@/components/ConfirmDialog'
 import {
   ApiError,
@@ -37,6 +39,9 @@ import {
 } from '@/lib/api'
 
 /**
+ * Data sources: this page holds two kinds of source that Talus copies from and keeps up to date.
+ * Databases (below, the larger half) and web addresses (`WebSourcesSection`, at the end).
+ *
  * Database sources (decision-sql-source-pull.md, s1; F11 amended 2026-10-01: PER-USER, publisher-gated).
  * `scope="mine"` is the Databases facet of the Catalog (`embedded`) — a publisher's own connections and pulls;
  * `scope="admin"` is the read-only overview under Admin — every connection and pull in the org with
@@ -142,7 +147,12 @@ function runSummary(run: SqlPullRun | null): string {
   }
 }
 
-export default function DatabaseSourcesView({ scope = 'mine', embedded = false }: { scope?: 'mine' | 'admin'; embedded?: boolean }) {
+export default function DatabaseSourcesView({ scope = 'mine', embedded = false, onWebSourcesChanged }: {
+  scope?: 'mine' | 'admin'
+  embedded?: boolean
+  /** Called when a web source was changed on this page (the catalog marks layers by them). */
+  onWebSourcesChanged?: () => void
+}) {
   const auth = useAuth()
   const token = auth.user?.access_token ?? ''
   const isPublisher = useIsPublisher()
@@ -419,8 +429,8 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false }
   if (!isPublisher) {
     return (
       <div className={embedded ? 'catalog__databases' : 'admin'}>
-        {!embedded && <h1 className="admin__title">Database sources</h1>}
-        <p className="admin__note">Pulling data from a database creates tables, so this is for publishers. Ask an admin for the publisher role.</p>
+        {!embedded && <h1 className="admin__title">Data sources</h1>}
+        <p className="admin__note">Copying data from a database or a web address creates tables and layers, so this is for publishers. Ask an admin for the publisher role.</p>
       </div>
     )
   }
@@ -432,7 +442,8 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false }
 
   return (
     <div className={embedded ? 'catalog__databases' : 'admin'}>
-      {!embedded && <h1 className="admin__title">Database sources</h1>}
+      {!embedded && <h1 className="admin__title">Data sources</h1>}
+      <h2 className="org-settings__heading">Databases</h2>
       <p className="admin__note">
         Pull a table or view from a database another system owns — utility billing, permitting, work orders,
         the assessor, an SDE table — into a Talus table, and refresh it from the source. Talus only ever reads
@@ -447,11 +458,11 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false }
       {adminView && (
         <p className="admin__note">
           <strong>Admin overview.</strong> Every connection and pull in the organization, with its owner. Passwords are never
-          shown here or anywhere; each publisher manages their own under Catalog → Database sources. You can remove a connection
+          shown here or anywhere; each publisher manages their own under Catalog → Data sources. You can remove a connection
           or detach a pull for oversight.
         </p>
       )}
-      <h2 className="org-settings__heading">Connections</h2>
+      <h3 className="org-settings__heading">Connections</h3>
       {!form && !adminView && (
         <div className="sign-form__actions">
           <button type="button" className="btn btn--sm" onClick={openAdd} disabled={busy}>+ Add connection</button>
@@ -712,7 +723,7 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false }
         </div>
       )}
 
-      <h2 className="org-settings__heading">Pulls</h2>
+      <h3 className="org-settings__heading">Pulls</h3>
       {pulls.length === 0 ? (
         <p className="admin__note">{adminView ? 'No pulls in the organization yet.' : 'No pulls yet. Add a connection, test it, then choose “New pull”.'}</p>
       ) : (
@@ -771,6 +782,8 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false }
           </tbody>
         </table>
       )}
+
+      <WebSourcesSection scope={adminView ? 'admin' : 'mine'} onChanged={onWebSourcesChanged} />
 
       {confirmDelete && (
         <ConfirmDialog

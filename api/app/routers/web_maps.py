@@ -49,6 +49,7 @@ from ..authz import (
 )
 from ..db import get_db
 from ..display_field import effective_display_fields
+from ..item_ids import UuidText, standard_uuid, web_map_path_id
 from ..models.user import User
 from .layer_query import (
     _ANON_SCRUB_COLUMNS,  # the columns a signed-out visitor is never sent
@@ -153,7 +154,7 @@ class OperationalLayer(BaseModel):
     # raster + external-raster kinds (vectors style via the renderer).
     kind: Literal["layer", "raster", "external"] = "layer"
     layerId: str | None = None
-    rasterId: str | None = None
+    rasterId: UuidText | None = None  # a raster's id, kept in its standard spelling
     visible: bool = True
     opacity: float = Field(default=1.0, ge=0.0, le=1.0)
     # --- external-only (decision-add-from-url.md): a REFERENCE to a remote public service — nothing
@@ -499,10 +500,17 @@ async def _assert_layers_exist(conn: AsyncConnection, definition: WebMapDefiniti
                 status_code=status.HTTP_400_BAD_REQUEST, detail=f"unknown layer(s): {', '.join(unknown)}"
             )
     if raster_ids:
-        async with conn.cursor() as cur:
-            await cur.execute("SELECT id::text FROM platform.rasters WHERE id = ANY(%s::uuid[])", (raster_ids,))
-            known = {r[0] for r in await cur.fetchall()}
-        unknown = sorted(set(raster_ids) - known)
+        # Only what is a UUID is put to the database; anything else names no raster and is reported
+        # with the unknown ones below.
+        candidates = [r for r in raster_ids if standard_uuid(r)]
+        known_rasters: set[str] = set()
+        if candidates:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    "SELECT id::text FROM platform.rasters WHERE id = ANY(%s::uuid[])", (candidates,)
+                )
+                known_rasters = {r[0] for r in await cur.fetchall()}
+        unknown = sorted(set(raster_ids) - known_rasters)
         if unknown:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST, detail=f"unknown raster(s): {', '.join(unknown)}"
@@ -704,10 +712,10 @@ async def create_web_map(
 
 @router.get("/web-maps/{map_id}", summary="Open a web map (can_view, or anonymous if public)")
 async def get_web_map(
-    map_id: str,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_optional_claims),
     principal: User | None = Depends(get_optional_user),
+    map_id: str = Depends(web_map_path_id),
 ) -> WebMapDetail:
     # Optional-auth (Talus 23): an AUTHENTICATED caller is gated by can_view (403 on fail); an
     # ANONYMOUS caller passes ONLY if the map is public_shared (404 on fail — existence-hiding).
@@ -801,11 +809,11 @@ async def _anon_layers_meta(conn: AsyncConnection, definition: dict) -> list[dic
 
 @router.patch("/web-maps/{map_id}", summary="Update a web map in place (owner or admin)")
 async def update_web_map(
-    map_id: str,
     payload: WebMapUpdate,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    map_id: str = Depends(web_map_path_id),
 ) -> WebMapDetail:
     await _load_for_manage(conn, claims, user, map_id)
     await _assert_layers_exist(conn, payload.definition)
@@ -828,10 +836,10 @@ async def update_web_map(
 
 @router.delete("/web-maps/{map_id}", summary="Delete a web map (owner or admin)")
 async def delete_web_map(
-    map_id: str,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    map_id: str = Depends(web_map_path_id),
 ) -> dict[str, str]:
     await _load_for_manage(conn, claims, user, map_id)
     # Delete protection (Talus 24): a protected map can't be deleted by ANYONE — owner OR admin —
@@ -888,10 +896,10 @@ async def _shares_response(conn: AsyncConnection, map_id: str) -> WebMapShares:
 
 @router.get("/web-maps/{map_id}/shares", summary="Current share state (owner or admin)")
 async def get_web_map_shares(
-    map_id: str,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    map_id: str = Depends(web_map_path_id),
 ) -> WebMapShares:
     # Only someone who can MANAGE the map (owner or admin) may see/set how it's shared —
     # recipients don't need its share config. 404 if absent, 403 if not owner/admin.
@@ -901,11 +909,11 @@ async def get_web_map_shares(
 
 @router.put("/web-maps/{map_id}/shares", summary="Set/replace share state (owner or admin)")
 async def set_web_map_shares(
-    map_id: str,
     payload: WebMapShareUpdate,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    map_id: str = Depends(web_map_path_id),
 ) -> WebMapShares:
     await _load_for_manage(conn, claims, user, map_id)  # owner-or-admin; 404/403
 
@@ -989,10 +997,10 @@ async def set_web_map_shares(
     summary="Per-layer public status for the make-public cascade (owner or admin)",
 )
 async def web_map_public_layer_review(
-    map_id: str,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    map_id: str = Depends(web_map_path_id),
 ) -> dict[str, list[Any]]:
     """The AGO "Review sharing" data (Talus 23 c3b): for each layer the map references, its current
     public state + whether the caller may make it public. The dialog uses this to prompt publishing
@@ -1070,10 +1078,10 @@ class DeleteProtection(BaseModel):
 
 @router.get("/web-maps/{map_id}/delete-protection", summary="A map's delete-protection flag (owner or admin)")
 async def get_web_map_delete_protection(
-    map_id: str,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    map_id: str = Depends(web_map_path_id),
 ) -> DeleteProtection:
     await _load_for_manage(conn, claims, user, map_id)  # owner-or-admin; 404/403
     async with conn.cursor() as cur:
@@ -1084,11 +1092,11 @@ async def get_web_map_delete_protection(
 
 @router.put("/web-maps/{map_id}/delete-protection", summary="Set a map's delete-protection flag (owner or admin)")
 async def set_web_map_delete_protection(
-    map_id: str,
     payload: DeleteProtection,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    map_id: str = Depends(web_map_path_id),
 ) -> DeleteProtection:
     await _load_for_manage(conn, claims, user, map_id)  # owner-or-admin; 404/403
     # Metadata flip only — deliberately does NOT bump updated_at (toggling protection isn't editing

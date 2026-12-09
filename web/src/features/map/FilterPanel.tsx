@@ -7,7 +7,8 @@
  *
  * v1 fence (§0/§4a): simple predicates only — field·op·value rows, AND-only, no expression engine. Ops map
  * onto the injection-safe `/features?filter=` grammar (is=eq, is not=ne, contains=ilike, ≥=gte, ≤=lte,
- * any-of=in); "is between" is a UI convenience that emits a gte+lte pair (no new backend op). Value input:
+ * any-of=in); "is between" is a UI convenience that emits a gte+lte pair (no new backend op). A column of
+ * instants is filtered by the viewer's days, saved as gte/lt instants (timeFilter.ts). Value input:
  * a coded/domain dropdown for coded fields, a capped unique-values datalist for other fields (reusing the
  * shipped /field-values endpoint), free-typing always allowed.
  */
@@ -17,22 +18,28 @@ import { HIDDEN_FIELDS, fieldLabel } from '@/features/map/fields'
 import { ApiError, fetchFieldValues, fetchLayerColumns, getCustomDomain } from '@/lib/api'
 import type { FilterCondition, LayerColumn } from '@/lib/api'
 import CloseButton from '@/components/CloseButton'
+import { normaliseTimeRow, rowsFromSaved, TIME_OPS, timeConditions } from '@/features/map/timeFilter'
 
 // Backend op count cap — mirrors OperationalLayer.filters (web_maps.py _MAX_FILTERS). "is between" expands
 // to two conditions, so a between row counts as two toward this ceiling.
 const MAX_CONDITIONS = 10
 
-type FieldKind = 'coded' | 'boolean' | 'number' | 'date' | 'text'
-// The UI op set — a superset of the backend ops with 'between' (which expands to gte+lte on apply).
-type UiOp = 'eq' | 'ne' | 'ilike' | 'between' | 'gte' | 'lte' | 'in'
+// 'time' = a Talus column holding instants (a date-and-time field, created_at, updated_at): picked as the
+// viewer's days, saved as instants (timeFilter.ts). A layer from another server keeps 'date': its filter
+// becomes that server's own where clause.
+type FieldKind = 'coded' | 'boolean' | 'number' | 'date' | 'time' | 'text'
+// The UI op set — a superset of the backend ops with 'between' (which expands to gte+lte on apply) and
+// 'on' (a time column's one day, which expands to gte+lt).
+type UiOp = 'eq' | 'ne' | 'ilike' | 'between' | 'gte' | 'lte' | 'in' | 'on'
 
 /** Classify a column for its operator menu + value control, from the information_schema data_type
  * (and coded when it carries a domain). */
-function kindOf(col: LayerColumn): FieldKind {
+function kindOf(col: LayerColumn, external: boolean): FieldKind {
   if (col.domain || col.customDomain) return 'coded' // built-in FK domain OR an owner custom domain
   const t = col.type.toLowerCase()
   if (t === 'boolean') return 'boolean'
   if (/(int|numeric|double|real|decimal|money|serial)/.test(t)) return 'number'
+  if (!external && t.startsWith('timestamp')) return 'time'
   if (/(date|time)/.test(t)) return 'date' // 'date' | 'time…' | 'timestamp with time zone'
   return 'text'
 }
@@ -48,6 +55,7 @@ const OPS_BY_KIND: Record<FieldKind, { op: UiOp; label: string }[]> = {
     { op: 'eq', label: 'is' }, { op: 'ne', label: 'is not' }, { op: 'between', label: 'is between' },
     { op: 'gte', label: 'is on or after' }, { op: 'lte', label: 'is on or before' },
   ],
+  time: TIME_OPS as { op: UiOp; label: string }[],
   text: [
     { op: 'eq', label: 'is' }, { op: 'ne', label: 'is not' },
     { op: 'ilike', label: 'contains' }, { op: 'in', label: 'is any of' },
@@ -66,31 +74,27 @@ interface Row {
 
 /** Collapse the persisted conditions into editing rows. Each backend condition becomes its own row (a
  * saved gte+lte pair shows as two rows, not recombined into a "between" — functionally identical, simpler
- * and unambiguous). */
+ * and unambiguous). A time column's bounds read back as the viewer's days, and one whole day as "is on". */
 function rowsFromConditions(conds: FilterCondition[]): Row[] {
-  return conds.map((c, i) => ({
-    key: i,
-    field: c.field,
-    op: c.op as UiOp,
-    value: c.value,
-    value2: '',
-  }))
+  return rowsFromSaved(conds).map((r, i) => ({ ...r, key: i, op: r.op as UiOp }))
 }
 
 /** Expand editing rows to backend conditions: 'between' → gte + lte (whichever bounds are filled, so an
  * open-ended range is allowed); 'in' → a comma-joined value (blanks trimmed); others → one condition. Rows
  * missing their value are dropped as incomplete. */
-function conditionsFromRows(rows: Row[]): FilterCondition[] {
+function conditionsFromRows(rows: Row[], isTime: (field: string) => boolean): FilterCondition[] {
   const out: FilterCondition[] = []
   for (const r of rows) {
     if (!r.field) continue
-    if (r.op === 'between') {
+    if (isTime(r.field)) {
+      out.push(...(timeConditions(r) as FilterCondition[]))
+    } else if (r.op === 'between') {
       if (r.value.trim() !== '') out.push({ field: r.field, op: 'gte', value: r.value.trim() })
       if (r.value2.trim() !== '') out.push({ field: r.field, op: 'lte', value: r.value2.trim() })
     } else if (r.op === 'in') {
       const vals = r.value.split(',').map((s) => s.trim()).filter(Boolean)
       if (vals.length) out.push({ field: r.field, op: 'in', value: vals.join(',') })
-    } else if (r.value.trim() !== '') {
+    } else if (r.op !== 'on' && r.value.trim() !== '') {
       out.push({ field: r.field, op: r.op, value: r.value.trim() })
     }
   }
@@ -151,6 +155,22 @@ export default function FilterPanel({
     for (const c of columns ?? []) m.set(c.name, c)
     return m
   }, [columns])
+  const external = !!columnsOverride
+  const isTime = (field: string): boolean => {
+    const col = colByName.get(field)
+    return !!col && kindOf(col, external) === 'time'
+  }
+
+  // Once the columns are known, a time column's row saved before as a bare-day "is" reads as "is on".
+  useEffect(() => {
+    if (!columns || external) return
+    setRows((prev) =>
+      prev.map((r) => {
+        const col = colByName.get(r.field)
+        return col && kindOf(col, false) === 'time' ? (normaliseTimeRow(r) as Row) : r
+      }),
+    )
+  }, [columns, colByName, external])
 
   // Fetch capped distinct values for a non-coded field the first time it's used, to power its datalist.
   // Ask for the server's ?limit ceiling (2000) — a datalist filters as you type, so a long list is fine,
@@ -213,16 +233,16 @@ export default function FilterPanel({
   // warm the unique-values datalist for a non-coded field.
   function onPickField(key: number, field: string): void {
     const col = colByName.get(field)
-    const kind = col ? kindOf(col) : 'text'
+    const kind = col ? kindOf(col, external) : 'text'
     patchRow(key, { field, op: OPS_BY_KIND[kind][0].op, value: '', value2: '' })
     if (col?.customDomain) ensureCustomDomain(col.customDomain)
     else if (col && !col.customDomain && field) ensureUniqueValues(field)
   }
 
   function apply(): void {
-    const conds = conditionsFromRows(rows)
+    const conds = conditionsFromRows(rows, isTime)
     if (conds.length > MAX_CONDITIONS) {
-      setError(`Too many conditions — up to ${MAX_CONDITIONS} (a "between" counts as two).`)
+      setError(`Too many conditions — up to ${MAX_CONDITIONS} (a "between" or an "is on" counts as two).`)
       return
     }
     setError(null)
@@ -241,7 +261,7 @@ export default function FilterPanel({
   function valueControl(r: Row): React.ReactNode {
     const col = colByName.get(r.field)
     if (!col) return null
-    const kind = kindOf(col)
+    const kind = kindOf(col, external)
     const items = domainItems(col)
 
     if (kind === 'coded' && r.op === 'in') {
@@ -304,7 +324,8 @@ export default function FilterPanel({
       )
     }
 
-    const inputType = kind === 'number' ? 'number' : kind === 'date' ? 'date' : 'text'
+    // A time column is picked by day, like a date.
+    const inputType = kind === 'number' ? 'number' : kind === 'date' || kind === 'time' ? 'date' : 'text'
     if (r.op === 'between') {
       return (
         <span className="filter-panel__between">
@@ -369,7 +390,11 @@ export default function FilterPanel({
           <ul className="filter-panel__rows">
             {rows.map((r) => {
               const col = colByName.get(r.field)
-              const kind = col ? kindOf(col) : 'text'
+              const kind = col ? kindOf(col, external) : 'text'
+              // A saved operator this kind no longer offers stays shown as it was, never silently changed.
+              const ops = OPS_BY_KIND[kind].some((o) => o.op === r.op)
+                ? OPS_BY_KIND[kind]
+                : [...OPS_BY_KIND[kind], { op: r.op, label: r.op }]
               return (
                 <li className="filter-panel__row" key={r.key}>
                   <div className="filter-panel__row-main">
@@ -393,7 +418,7 @@ export default function FilterPanel({
                       disabled={!r.field}
                       onChange={(e) => patchRow(r.key, { op: e.target.value as UiOp, value: '', value2: '' })}
                     >
-                      {OPS_BY_KIND[kind].map((o) => (
+                      {ops.map((o) => (
                         <option key={o.op} value={o.op}>
                           {o.label}
                         </option>

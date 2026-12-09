@@ -55,6 +55,7 @@ import type {
   LayerEditing,
 } from '@/lib/api/types'
 import { slotFeatureFromList, type PublicSlotFeature } from '@/lib/api/publicFeature'
+import { plainList, refusalSentence } from '@/lib/api/refusal'
 
 /**
  * Talus API client — a pure module. No React, no knowledge of how the access
@@ -451,6 +452,9 @@ export interface FeatureImportResult {
   error_count: number
   errors: { index: number; reason: string }[]
   unmatched_columns: string[]
+  /** Date-and-time fields that met a time with no time zone, while no zone was given: ask which zone
+   *  the file's times are in, then run the dry run again with `time_zone`. */
+  zoneless_fields?: string[]
   committed: number
 }
 
@@ -459,11 +463,11 @@ export interface FeatureImportResult {
  *  csv_x_column/csv_y_column (both or neither) override the coordinate-column auto-detect — the
  *  add-from-file wizard's manual pick (decision-add-from-file.md §2.3). */
 export type FeatureImportPayload =
-  | { format: 'geojson'; geojson_text: string }
+  | { format: 'geojson'; geojson_text: string; time_zone?: string }
   | { format: 'geopackage'; gpkg_base64: string; source_srid?: number }
   | { format: 'shapefile'; shp_base64: string; source_srid?: number }
-  | { format: 'csv'; csv_text: string; source_srid?: number; csv_x_column?: string; csv_y_column?: string }
-  | { format: 'geoparquet'; parquet_base64: string; source_srid?: number }
+  | { format: 'csv'; csv_text: string; source_srid?: number; csv_x_column?: string; csv_y_column?: string; time_zone?: string }
+  | { format: 'geoparquet'; parquet_base64: string; source_srid?: number; time_zone?: string }
 
 /** POST /layers/{id}/features/import — bulk-ingest points; commit=false dry-runs, true inserts (E4). */
 export async function importFeatures(
@@ -571,6 +575,66 @@ export async function createLayer(
   })
   if (!res.ok) throw new ApiError(res.status, await errorDetail(res))
   return (await res.json()) as CreateLayerResponse
+}
+
+/** POST /layers/templates/tasks — a task layer in one step (forms-and-tasks ft5; publisher or admin): the point layer,
+ *  its pick lists (status, priority, the organization's people), fields, form document with two inboxes, and stamps. */
+export async function createTaskLayer(displayName: string, accessToken: string): Promise<CreateLayerResponse & { people: number }> {
+  const res = await fetch(`${API_BASE_URL}/layers/templates/tasks`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}`, ..._JSON_HEADERS },
+    body: JSON.stringify({ display_name: displayName }),
+  })
+  if (!res.ok) throw new ApiError(res.status, await errorDetail(res))
+  return (await res.json()) as CreateLayerResponse & { people: number }
+}
+
+/** One row of an XLSForm import's report (forms-and-tasks ft6). `reason`, `instead` and `guide` (a heading anchor in
+ *  the layers guide) are set when the row changed on the way or did not convert. */
+export interface XlsformEntry {
+  sheet: string
+  row: number
+  name: string
+  outcome: 'converted' | 'changed' | 'not_converted'
+  became: string
+  reason?: string
+  instead?: string
+  guide?: string
+}
+
+export interface XlsformReport {
+  committed: boolean
+  layerId?: string
+  tableIds?: string[]
+  summary: {
+    title: string
+    geomType: 'point' | 'line' | 'polygon' | 'none'
+    fields: number
+    lists: number
+    calculations: number
+    rules: number
+    tables: { name: string; fields: number }[]
+    photo: boolean
+    notCarried: string[]
+    counts: { converted: number; changed: number; not_converted: number }
+  }
+  entries: XlsformEntry[]
+  more: number
+}
+
+/** POST /layers/from-xlsform — read an XLSForm (base64) and report what it makes (`commit` false makes nothing), or
+ *  make it (`commit` true): the layer, its fields, pick lists, form, calculations, and a related table per repeat.
+ *  Publisher or administrator. */
+export async function importXlsform(
+  fileBase64: string, name: string | null, commit: boolean, accessToken: string,
+): Promise<XlsformReport> {
+  const res = await fetch(`${API_BASE_URL}/layers/from-xlsform`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}`, ..._JSON_HEADERS },
+    body: JSON.stringify({ file_base64: fileBase64, name, commit }),
+  })
+  if (!res.ok) throw new ApiError(res.status, await errorDetail(res))
+  return (await res.json()) as XlsformReport
 }
 
 /**
@@ -687,6 +751,33 @@ export async function updateCustomField(
   )
   if (!res.ok) throw new ApiError(res.status, await errorDetail(res))
   return (await res.json()) as CustomField
+}
+
+/** PUT /layers/{id}/custom-fields/{fieldId}/calc — set a field's calculation, or clear it with `calc: null`
+ *  (V124; admin or layer owner). The reply says how many existing records it has not been applied to yet. */
+export async function putFieldCalc(
+  layerId: string,
+  fieldId: string,
+  body: { calc: import('@/features/map/calcModel').Calc | null; mode?: import('@/features/map/calcModel').CalcMode },
+  accessToken: string,
+): Promise<CustomField & { rowsToRecalculate: number }> {
+  const res = await fetch(
+    `${API_BASE_URL}/layers/${encodeURIComponent(layerId)}/custom-fields/${encodeURIComponent(fieldId)}/calc`,
+    { method: 'PUT', headers: { Authorization: `Bearer ${accessToken}`, ..._JSON_HEADERS }, body: JSON.stringify(body) },
+  )
+  if (!res.ok) throw new ApiError(res.status, await errorDetail(res))
+  return (await res.json()) as CustomField & { rowsToRecalculate: number }
+}
+
+/** POST /layers/{id}/recalculate — recompute every field calculated on every save, on every record (V124; admin
+ *  or layer owner). Each record's version moves on. */
+export async function recalculateLayer(layerId: string, accessToken: string): Promise<{ rows: number }> {
+  const res = await fetch(`${API_BASE_URL}/layers/${encodeURIComponent(layerId)}/recalculate`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}` },
+  })
+  if (!res.ok) throw new ApiError(res.status, await errorDetail(res))
+  return (await res.json()) as { rows: number }
 }
 
 /** POST /layers/{id}/custom-fields/{fieldId}/violations — author-time impact preview (fork 7): how many
@@ -1980,6 +2071,9 @@ export interface RasterSummary {
   /** V050: governance flags. false downloadable = view-only (no /export). */
   downloadable?: boolean
   deleteProtected?: boolean
+  /** In the shared bucket: false for a raster an administrator sees only because administrators see
+   *  every raster (listed under "All", not under "Shared with me"). */
+  sharedWithMe?: boolean
 }
 
 export interface MyRasters {
@@ -1987,7 +2081,8 @@ export interface MyRasters {
   shared: RasterSummary[]
 }
 
-/** GET /me/rasters — the caller's rasters (owned + shared-with-them). */
+/** GET /me/rasters — the caller's rasters (owned + shared-with-them; for an administrator the shared
+ *  bucket also holds every other raster, marked sharedWithMe:false). */
 export async function fetchMyRasters(accessToken: string): Promise<MyRasters> {
   const res = await fetch(`${API_BASE_URL}/me/rasters`, {
     headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
@@ -2032,19 +2127,23 @@ export interface ImportJob {
   failed_rows: number
   error_sample: { row: number; reason: string }[]
   error: string | null
+  /** Columns of the file no field was made for, each with the reason. Only in the answer to the
+   * upload (POST /import-jobs); the status read does not carry it. */
+  columns_left_out?: { name: string; reason: string }[]
 }
 
 /** POST /import-jobs — stream the file as the raw body (never base64, never browser-parsed).
  * Exactly one of `name` (new layer) or `layerId` (append) per the door's contract. */
 export async function createImportJob(
   file: File,
-  opts: { format: 'shp-zip' | 'gpkg' | 'geojson' | 'csv' | 'kml'; name?: string; layerId?: string; sourceSrid?: number },
+  opts: { format: 'shp-zip' | 'gpkg' | 'geojson' | 'csv' | 'kml'; name?: string; layerId?: string; sourceSrid?: number; timeZone?: string },
   accessToken: string,
 ): Promise<ImportJob> {
   const qs = new URLSearchParams({ format: opts.format, filename: file.name })
   if (opts.name !== undefined) qs.set('name', opts.name)
   if (opts.layerId !== undefined) qs.set('layer_id', opts.layerId)
   if (opts.sourceSrid !== undefined) qs.set('source_srid', String(opts.sourceSrid))
+  if (opts.timeZone !== undefined) qs.set('time_zone', opts.timeZone)
   const res = await fetch(`${API_BASE_URL}/import-jobs?${qs.toString()}`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/octet-stream' },
@@ -3693,6 +3792,118 @@ export async function fetchMaintenanceRuns(accessToken: string): Promise<Mainten
   return (await res.json()) as MaintenanceRuns
 }
 
+// --- the export of everything ---------------------------------------------------
+//
+// One archive of every layer, table and attachment, in files that open without Talus. An
+// administrator starts it; the server writes it in the background; the page polls.
+
+export type ExportJobStatus = 'pending' | 'running' | 'completed' | 'failed' | 'canceled' | 'removed'
+
+export interface ExportJob {
+  id: string
+  status: ExportJobStatus
+  includeRasters: boolean
+  cancelRequested: boolean
+  estimateBytes: number | null
+  layersTotal: number | null
+  layersDone: number
+  rowsWritten: number
+  filesWritten: number
+  archiveName: string | null
+  archiveBytes: number | null
+  archiveSha256: string | null
+  warnings: string[]
+  error: string | null
+  createdAt: string
+  startedAt: string | null
+  finishedAt: string | null
+  expiresAt: string | null
+  removedAt: string | null
+  removedBecause: 'expired' | 'deleted' | 'replaced' | null
+  downloadCount: number
+  lastDownloadedAt: string | null
+}
+
+export interface ExportOverview {
+  job: ExportJob | null
+  /** A newer export that was canceled or failed while `job`'s archive is still on the server. */
+  lastAttempt: ExportJob | null
+  estimate: {
+    layersBytes: number
+    layerCount: number
+    attachmentsBytes: number
+    attachmentCount: number
+    rastersBytes: number
+    rasterCount: number
+  }
+  volume: { totalBytes: number; freeBytes: number; reserveBytes: number }
+  retentionDays: number
+}
+
+/** GET /admin/export-jobs — the current export, what one would need, and the room there is. */
+export async function fetchExportOverview(accessToken: string): Promise<ExportOverview> {
+  const res = await fetch(`${API_BASE_URL}/admin/export-jobs`, {
+    headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+  })
+  if (!res.ok) throw new ApiError(res.status, await errorDetail(res))
+  return (await res.json()) as ExportOverview
+}
+
+/** POST /admin/export-jobs — start one. 409 while one is waiting or running; 507 when there is no room. */
+export async function startExport(accessToken: string, includeRasters: boolean): Promise<ExportJob> {
+  const res = await fetch(`${API_BASE_URL}/admin/export-jobs`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ includeRasters }),
+  })
+  if (!res.ok) throw new ApiError(res.status, await errorDetail(res))
+  return ((await res.json()) as { job: ExportJob }).job
+}
+
+/** POST /admin/export-jobs/{id}/cancel — stop a waiting or running export. */
+export async function cancelExport(accessToken: string, id: string): Promise<ExportJob> {
+  const res = await fetch(`${API_BASE_URL}/admin/export-jobs/${encodeURIComponent(id)}/cancel`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+  })
+  if (!res.ok) throw new ApiError(res.status, await errorDetail(res))
+  return ((await res.json()) as { job: ExportJob }).job
+}
+
+/** DELETE /admin/export-jobs/{id} — remove a finished export's archive now. */
+export async function deleteExport(accessToken: string, id: string): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/admin/export-jobs/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+  })
+  if (!res.ok) throw new ApiError(res.status, await errorDetail(res))
+}
+
+/**
+ * Save an export's archive. An archive can be many gigabytes, far more than a page can hold in
+ * memory, so it is not fetched by this page at all. The server is asked (signed in) for a link that
+ * works once, for a minute, and the browser is pointed at it and saves the file its own way, with
+ * its own progress and resume. The link is used at once and never shown or stored.
+ */
+export async function downloadExport(accessToken: string, id: string): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/admin/export-jobs/${encodeURIComponent(id)}/download-link`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+  })
+  if (!res.ok) throw new ApiError(res.status, await errorDetail(res))
+  const { path } = (await res.json()) as { path: string }
+  const a = document.createElement('a')
+  a.href = `${API_BASE_URL}${path}`
+  a.rel = 'noopener'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+}
+
 // --- disaster recovery / backups (Talus 40) -------------------------------------
 //
 // The DR catalog: one row per backup artifact (pg_dump + incremental media archive), plus the effective
@@ -4797,6 +5008,12 @@ async function errorDetailText(res: Response): Promise<string> {
         const m = (detail as { message: unknown }).message
         if (typeof m === 'string') return m
       }
+      // A request refused for its shape (a list of problems): the member and the reason, in words.
+      const refused = refusalSentence(detail)
+      if (refused !== null) return refused
+      // A door's own list of problems, each already a sentence (the form and calculation doors).
+      const listed = plainList(detail)
+      if (listed !== null) return listed
     }
   } catch {
     // non-JSON body — fall through to the generic message
@@ -5066,4 +5283,250 @@ export async function cancelSqlPullRun(id: string, accessToken: string): Promise
   const res = await fetch(`${API_BASE_URL}/sql-pull-runs/${id}/cancel`, { method: 'POST', headers: _auth(accessToken) })
   if (!res.ok) throw new ApiError(res.status, await errorDetail(res))
   return (await res.json()) as SqlPullRun
+}
+
+// --- Web sources: a layer the server keeps up to date from a web address ----------------------
+// A publisher's own sources (Catalog → Data sources, and the Import data dialog), and an
+// administrator's overview, approved inside hosts and switch (Admin → Data sources).
+
+export interface WebSourceSchedule {
+  kind: 'manual' | 'nightly' | 'interval'
+  hour: number | null
+  minutes: number | null
+  /** An IANA name (America/Chicago). Sent when it changes; always present in what the server returns. */
+  timezone?: string | null
+}
+
+export interface WebSourceRun {
+  id: string
+  sourceId: string
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'canceled'
+  trigger: 'manual' | 'schedule'
+  totalRows: number | null
+  processedRows: number
+  insertedRows: number
+  updatedRows: number
+  deletedRows: number
+  unchangedRows: number
+  failedRows: number
+  errorSample: { row?: number; key?: string; reason: string }[]
+  error: string | null
+  bytesFetched: number
+  pagesFetched: number
+  createdAt: string | null
+  startedAt: string | null
+  finishedAt: string | null
+}
+
+export interface WebSource {
+  id: string
+  targetLayerId: string
+  targetLayerName: string | null
+  kind: 'arcgis-feature' | 'geojson'
+  url: string
+  host: string
+  port: number
+  fieldCount: number
+  keyKind: 'globalid' | 'objectid' | 'field' | 'content'
+  keyField: string | null
+  canBeEmpty: boolean
+  schedule: WebSourceSchedule
+  nextRunAt: string | null
+  /** Set by a failed refresh or a pause (the layer keeps its last good copy); cleared by the next success. */
+  staleSince: string | null
+  lastSuccessAt: string | null
+  lastError: string | null
+  /** True when the source was paused by something that happened to its owner or its layer, not by a failure. */
+  paused: boolean
+  ownerId: string
+  ownerName: string | null
+  createdAt: string | null
+  lastRun: WebSourceRun | null
+  /** Only in the answer to creating one: source fields that could not be made into layer fields. */
+  fieldsLeftOut?: string[]
+}
+
+/** What the server found at an address, as the server itself sees it (not the browser). */
+export interface WebSourceCheck {
+  kind: 'arcgis-feature' | 'geojson'
+  url: string
+  host: string
+  title: string
+  geometryType: string
+  featureCount: number | null
+  overLimit: boolean
+  maxFeatures: number
+  fields: { name: string; dataType: string; numericSubtype: string | null }[]
+  skippedFields: string[]
+  keyKind: 'globalid' | 'objectid' | 'field' | 'content'
+  keyField: string | null
+}
+
+export interface WebSourceCreate {
+  name: string
+  url: string
+  fields?: string[]
+  keyField?: string | null
+  canBeEmpty?: boolean
+  schedule?: WebSourceSchedule
+}
+
+export interface WebSourceSettings {
+  /** False when the deployment itself does not offer the feature; the switch then does nothing. */
+  available: boolean
+  enabled: boolean
+  insideHostsAllowed: boolean
+  sources: number
+  approvedHosts: number
+}
+
+export interface WebSourceHost {
+  id: string
+  host: string
+  port: number
+  allowHttp: boolean
+  hasCertificate: boolean
+  note: string | null
+  approvedBy: string
+  approvedByName: string | null
+  approvedAt: string | null
+  /** How many sources read this host and port now. */
+  sources: number
+}
+
+export interface WebSourceHostApproval {
+  host: string
+  port: number
+  allowHttp: boolean
+  caPem?: string | null
+  note?: string | null
+}
+
+/** A refusal from a web-source door: the sentence to show, and the stable reason behind it. */
+export class WebSourceRefusal extends ApiError {
+  readonly reason: string | null
+
+  constructor(status: number, message: string, reason: string | null) {
+    super(status, message)
+    this.name = 'WebSourceRefusal'
+    this.reason = reason
+  }
+}
+
+async function _webSourceRefusal(res: Response): Promise<WebSourceRefusal> {
+  let reason: string | null = null
+  let message: string | null = null
+  try {
+    const body: unknown = await res.clone().json()
+    const detail = body !== null && typeof body === 'object' && 'detail' in body ? (body as { detail: unknown }).detail : null
+    if (detail !== null && typeof detail === 'object' && !Array.isArray(detail)) {
+      const d = detail as { reason?: unknown; message?: unknown }
+      if (typeof d.reason === 'string') reason = d.reason
+      if (typeof d.message === 'string') message = d.message
+    } else if (Array.isArray(detail) && detail.every((p) => p !== null && typeof p === 'object' && 'message' in p)) {
+      // The approval door names the field and the reason itself, and never repeats what was pasted.
+      message = (detail as { field?: unknown; message?: unknown }[])
+        .map((p) => (typeof p.field === 'string' && p.field !== '' ? `${p.field}: ${String(p.message)}` : String(p.message)))
+        .join('; ')
+    }
+  } catch {
+    // not JSON: the generic sentence below
+  }
+  if (message === null) return new WebSourceRefusal(res.status, await errorDetail(res), reason)
+  // As everywhere else: a server error carries the first part of the request's id, so a person
+  // can quote it and an administrator can find the request in the log.
+  const rid = res.status >= 500 ? res.headers.get('x-request-id') : null
+  return new WebSourceRefusal(res.status, rid ? `${message} (error code ${rid.slice(0, 8)})` : message, reason)
+}
+
+export async function checkWebSource(url: string, accessToken: string): Promise<WebSourceCheck> {
+  const res = await fetch(`${API_BASE_URL}/web-sources/check`, {
+    method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, ..._JSON_HEADERS }, body: JSON.stringify({ url }),
+  })
+  if (!res.ok) throw await _webSourceRefusal(res)
+  return (await res.json()) as WebSourceCheck
+}
+
+export async function fetchWebSources(accessToken: string): Promise<{ enabled: boolean; sources: WebSource[] }> {
+  const res = await fetch(`${API_BASE_URL}/web-sources`, { headers: _auth(accessToken) })
+  if (!res.ok) throw await _webSourceRefusal(res)
+  return (await res.json()) as { enabled: boolean; sources: WebSource[] }
+}
+
+export async function fetchAllWebSources(accessToken: string): Promise<WebSource[]> {
+  const res = await fetch(`${API_BASE_URL}/admin/web-sources`, { headers: _auth(accessToken) })
+  if (!res.ok) throw await _webSourceRefusal(res)
+  return (await res.json()) as WebSource[]
+}
+
+export async function createWebSource(body: WebSourceCreate, accessToken: string): Promise<WebSource> {
+  const res = await fetch(`${API_BASE_URL}/web-sources`, {
+    method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, ..._JSON_HEADERS }, body: JSON.stringify(body),
+  })
+  if (!res.ok) throw await _webSourceRefusal(res)
+  return (await res.json()) as WebSource
+}
+
+export async function deleteWebSource(id: string, accessToken: string): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/web-sources/${id}`, { method: 'DELETE', headers: _auth(accessToken) })
+  if (!res.ok) throw await _webSourceRefusal(res)
+}
+
+export async function setWebSourceSchedule(id: string, schedule: WebSourceSchedule, accessToken: string): Promise<WebSource> {
+  const res = await fetch(`${API_BASE_URL}/web-sources/${id}/schedule`, {
+    method: 'PUT', headers: { Authorization: `Bearer ${accessToken}`, ..._JSON_HEADERS }, body: JSON.stringify(schedule),
+  })
+  if (!res.ok) throw await _webSourceRefusal(res)
+  return (await res.json()) as WebSource
+}
+
+export async function runWebSource(id: string, accessToken: string): Promise<WebSourceRun> {
+  const res = await fetch(`${API_BASE_URL}/web-sources/${id}/run`, { method: 'POST', headers: _auth(accessToken) })
+  if (!res.ok) throw await _webSourceRefusal(res)
+  return (await res.json()) as WebSourceRun
+}
+
+export async function fetchWebSourceRun(id: string, accessToken: string): Promise<WebSourceRun> {
+  const res = await fetch(`${API_BASE_URL}/web-source-runs/${id}`, { headers: _auth(accessToken) })
+  if (!res.ok) throw await _webSourceRefusal(res)
+  return (await res.json()) as WebSourceRun
+}
+
+export async function cancelWebSourceRun(id: string, accessToken: string): Promise<WebSourceRun> {
+  const res = await fetch(`${API_BASE_URL}/web-source-runs/${id}/cancel`, { method: 'POST', headers: _auth(accessToken) })
+  if (!res.ok) throw await _webSourceRefusal(res)
+  return (await res.json()) as WebSourceRun
+}
+
+export async function fetchWebSourceSettings(accessToken: string): Promise<WebSourceSettings> {
+  const res = await fetch(`${API_BASE_URL}/admin/web-sources/settings`, { headers: _auth(accessToken) })
+  if (!res.ok) throw await _webSourceRefusal(res)
+  return (await res.json()) as WebSourceSettings
+}
+
+export async function setWebSourcesEnabled(enabled: boolean, accessToken: string): Promise<WebSourceSettings> {
+  const res = await fetch(`${API_BASE_URL}/admin/web-sources/settings`, {
+    method: 'PUT', headers: { Authorization: `Bearer ${accessToken}`, ..._JSON_HEADERS }, body: JSON.stringify({ enabled }),
+  })
+  if (!res.ok) throw await _webSourceRefusal(res)
+  return (await res.json()) as WebSourceSettings
+}
+
+export async function fetchWebSourceHosts(accessToken: string): Promise<WebSourceHost[]> {
+  const res = await fetch(`${API_BASE_URL}/admin/web-source-hosts`, { headers: _auth(accessToken) })
+  if (!res.ok) throw await _webSourceRefusal(res)
+  return (await res.json()) as WebSourceHost[]
+}
+
+export async function approveWebSourceHost(body: WebSourceHostApproval, accessToken: string): Promise<WebSourceHost> {
+  const res = await fetch(`${API_BASE_URL}/admin/web-source-hosts`, {
+    method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, ..._JSON_HEADERS }, body: JSON.stringify(body),
+  })
+  if (!res.ok) throw await _webSourceRefusal(res)
+  return (await res.json()) as WebSourceHost
+}
+
+export async function removeWebSourceHost(id: string, accessToken: string): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/admin/web-source-hosts/${id}`, { method: 'DELETE', headers: _auth(accessToken) })
+  if (!res.ok) throw await _webSourceRefusal(res)
 }

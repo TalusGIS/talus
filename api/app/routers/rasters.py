@@ -22,7 +22,7 @@ import os
 import re
 import tempfile
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -49,11 +49,13 @@ from ..authz import (
     assert_may_share_public,
     get_object_shares,
     public_object_allowed,
+    raster_view_allowed,
     set_object_public,
     set_object_shares,
 )
 from ..config import settings
 from ..db import get_db
+from ..item_ids import raster_path_id
 from ..media import MediaObjectMissing, MediaStoreUnavailable
 from ..models.user import User
 from ..raster_cog import NotACog, inspect_raster, is_cog, make_thumbnail_png, to_cog
@@ -89,15 +91,6 @@ def _clean_title(v: str) -> str:
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="title must not contain control characters"
         )
     return v
-
-
-def _as_uuid(raster_id: str) -> str:
-    """Reject a non-UUID id with 404 (existence-hiding) before it reaches a uuid column or OpenFGA."""
-    try:
-        UUID(raster_id)
-    except (ValueError, AttributeError):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="raster not found")
-    return raster_id
 
 
 async def _require_publisher(
@@ -250,14 +243,13 @@ async def create_raster(
 
 @router.get("/rasters/{raster_id}", summary="Raster item detail (can_view)")
 async def get_raster(
-    raster_id: str,
     conn: AsyncConnection = Depends(get_db),
     user: User = Depends(get_current_user),
+    raster_id: str = Depends(raster_path_id),
 ) -> dict[str, Any]:
-    """Item metadata for the catalog/map. v1 authenticated-only: gated by can_view (403 if not).
-    The public/anon seam (public_shared exists on the type) is a later step."""
-    raster_id = _as_uuid(raster_id)
-    if not await _openfga_check(user.id, "can_view", raster_id, object_type="raster"):
+    """Item metadata for the catalog/map. Signed-in callers only: 403 unless the caller may view the
+    raster (an administrator may view every raster)."""
+    if not await raster_view_allowed(user, raster_id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not authorized to view this raster")
     async with conn.cursor() as cur:
         await cur.execute(
@@ -283,8 +275,8 @@ async def get_raster(
 # --- serve path (c6): dynamic COG tiles via rio-tiler, gated per object ----------
 #
 # A raster is immutable once uploaded (edit = re-upload/delete), so its tiles/thumbnail are safely
-# cacheable — unlike vector tiles (which change on feature edits, so tiles.py uses no-cache). v1 is
-# authenticated-only: every tile is can_view-gated (the public/anon seam is a later step).
+# cacheable — unlike vector tiles (which change on feature edits, so tiles.py uses no-cache). Every
+# tile is gated on view for a signed-in caller, and on the raster being public for anyone else.
 _TILE_CACHE = "private, max-age=3600"
 
 
@@ -308,9 +300,8 @@ async def _load_serve_row(conn: AsyncConnection, raster_id: str) -> dict[str, An
 
 
 async def _load_viewable(conn: AsyncConnection, user: User, raster_id: str) -> dict[str, Any]:
-    """Gate can_view (403) + load the serve-relevant row — the authenticated-only loader."""
-    raster_id = _as_uuid(raster_id)
-    if not await _openfga_check(user.id, "can_view", raster_id, object_type="raster"):
+    """Gate on view (403) + load the serve-relevant row — the authenticated-only loader."""
+    if not await raster_view_allowed(user, raster_id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not authorized to view this raster")
     return await _load_serve_row(conn, raster_id)
 
@@ -318,13 +309,12 @@ async def _load_viewable(conn: AsyncConnection, user: User, raster_id: str) -> d
 async def _load_viewable_public(
     conn: AsyncConnection, principal: User | None, raster_id: str
 ) -> dict[str, Any]:
-    """Optional-auth twin of _load_viewable (raster-public slice, decision-raster-public-sharing.md):
-    an AUTHENTICATED caller keeps the exact can_view gate (403 on fail — unchanged semantics); an
-    ANONYMOUS caller passes ONLY via the direct public_shared probe (never can_view), flat 404 on
-    fail — existence-hiding, the T23 pattern. public_object_allowed fails CLOSED (503 propagates)."""
-    raster_id = _as_uuid(raster_id)
+    """The loader every serving route uses. A signed-in caller must be allowed to view the raster
+    (403 if not; an administrator may view every raster). A caller who is not signed in passes only
+    if the raster is public, and is otherwise told 404, so the answer does not say whether the
+    raster exists. Both checks fail closed (503) when they cannot be made."""
     if principal is not None:
-        if not await _openfga_check(principal.id, "can_view", raster_id, object_type="raster"):
+        if not await raster_view_allowed(principal, raster_id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not authorized to view this raster")
     else:
         if not await public_object_allowed(conn, raster_id, object_type="raster"):
@@ -400,13 +390,13 @@ def _render_query(bidx: str | None, rescale: str | None, colormap: str | None) -
 @router.get("/rasters/{raster_id}/tilejson.json",
             summary="TileJSON for a raster (can_view; anonymous if public)")
 async def raster_tilejson(
-    raster_id: str,
     request: Request,
     bidx: str | None = None,
     rescale: str | None = None,
     colormap: str | None = None,
     conn: AsyncConnection = Depends(get_db),
     principal: User | None = Depends(get_optional_user),
+    raster_id: str = Depends(raster_path_id),
 ) -> dict[str, Any]:
     rec = await _load_viewable_public(conn, principal, raster_id)
     idx = _parse_bidx(bidx, rec["band_count"], rec["default_render"].get("bidx") or [1])
@@ -429,7 +419,6 @@ async def raster_tilejson(
 @router.get("/rasters/{raster_id}/tiles/{z}/{x}/{y}.png",
             summary="One raster tile (can_view; anonymous if public)")
 async def raster_tile(
-    raster_id: str,
     z: int,
     x: int,
     y: int,
@@ -438,6 +427,7 @@ async def raster_tile(
     colormap: str | None = None,
     conn: AsyncConnection = Depends(get_db),
     principal: User | None = Depends(get_optional_user),
+    raster_id: str = Depends(raster_path_id),
 ) -> Response:
     rec = await _load_viewable_public(conn, principal, raster_id)
     idx = _parse_bidx(bidx, rec["band_count"], rec["default_render"].get("bidx") or [1])
@@ -456,9 +446,9 @@ async def raster_tile(
 @router.get("/rasters/{raster_id}/info",
             summary="Raster bounds + zoom range for the map (can_view; anonymous if public)")
 async def raster_serve_info(
-    raster_id: str,
     conn: AsyncConnection = Depends(get_db),
     principal: User | None = Depends(get_optional_user),
+    raster_id: str = Depends(raster_path_id),
 ) -> dict[str, Any]:
     rec = await _load_viewable_public(conn, principal, raster_id)
     meta = await run_in_threadpool(read_thumbnail_or_tile_dims, rec["object_key"])
@@ -476,11 +466,11 @@ class RasterPoint(BaseModel):
 @router.get("/rasters/{raster_id}/point",
             summary="Sample band value(s) at a lon/lat (can_view; anonymous if public)")
 async def raster_point(
-    raster_id: str,
     lon: float,
     lat: float,
     conn: AsyncConnection = Depends(get_db),
     principal: User | None = Depends(get_optional_user),
+    raster_id: str = Depends(raster_path_id),
 ) -> RasterPoint:
     """Read-only pixel inspection: the value(s) under a clicked point (rio-tiler windowed single-pixel
     read off the COG). can_view-gated + ready-gated like the tile/info routes; a display operation, NOT
@@ -558,12 +548,12 @@ async def raster_export_formats(
     summary="Clip-and-download a raster (can_view + downloadable; anonymous if public); bbox optional = whole raster",
 )
 async def export_raster(
-    raster_id: str,
     format: str = "cog",
     bbox: str | None = None,
     maxDim: int | None = None,
     conn: AsyncConnection = Depends(get_db),
     principal: User | None = Depends(get_optional_user),
+    raster_id: str = Depends(raster_path_id),
 ) -> FileResponse:
     # Anonymous on a PUBLIC raster is allowed with the SAME caps/formats as signed-in (raster-public
     # fork 4 — no anon-special knobs); the path ends in /export so the anon `download` rate class
@@ -621,9 +611,9 @@ async def export_raster(
 @router.get("/rasters/{raster_id}/thumbnail.png",
             summary="Raster catalog thumbnail (can_view; anonymous if public)")
 async def raster_thumbnail(
-    raster_id: str,
     conn: AsyncConnection = Depends(get_db),
     principal: User | None = Depends(get_optional_user),
+    raster_id: str = Depends(raster_path_id),
 ) -> Response:
     rec = await _load_viewable_public(conn, principal, raster_id)
     if not rec["thumb_key"]:
@@ -667,6 +657,10 @@ class RasterCatalogSummary(BaseModel):
     ownerName: str | None = None
     downloadable: bool = True
     deleteProtected: bool = False
+    # In the `shared` bucket: true for a raster shared with the caller, false for one an
+    # administrator sees only because administrators see every raster. The catalog lists the second
+    # kind under "All" and not under "Shared with me".
+    sharedWithMe: bool = True
 
 
 class ShareGroup(BaseModel):
@@ -707,7 +701,9 @@ async def _favorited_raster_ids(conn: AsyncConnection, user_id: Any) -> set[str]
         return {r[0] for r in await cur.fetchall()}
 
 
-async def _raster_summaries(rows: list[Any], favs: set[str]) -> list[RasterCatalogSummary]:
+async def _raster_summaries(
+    rows: list[Any], favs: set[str], *, shared_with_me: bool = True
+) -> list[RasterCatalogSummary]:
     out: list[RasterCatalogSummary] = []
     for r in rows:
         try:
@@ -725,7 +721,7 @@ async def _raster_summaries(rows: list[Any], favs: set[str]) -> list[RasterCatal
             ownerId=str(r[5]) if r[5] else None, srid=r[6], bandCount=r[7],
             hasThumbnail=r[8] is not None, ownerName=r[9],
             shareLevel=level, favorite=str(r[0]) in favs,
-            downloadable=r[10], deleteProtected=r[11],
+            downloadable=r[10], deleteProtected=r[11], sharedWithMe=shared_with_me,
         ))
     return out
 
@@ -737,7 +733,7 @@ _RASTER_SUMMARY_COLS = (
 )
 
 
-@router.get("/me/rasters", summary="The caller's rasters — owned + shared with them")
+@router.get("/me/rasters", summary="The caller's rasters: owned and shared with them; for an administrator, every raster")
 async def my_rasters(
     conn: AsyncConnection = Depends(get_db),
     user: User = Depends(get_current_user),
@@ -772,10 +768,24 @@ async def my_rasters(
             )
             shared_rows = await cur.fetchall()
 
+    # An administrator sees every raster: the ones neither owned nor shared with them come back in
+    # the shared bucket marked sharedWithMe=false, as the web-map listing does.
+    admin_rows: list[Any] = []
+    if user.is_admin:
+        seen = list(owned_ids | {str(r[0]) for r in shared_rows})
+        async with conn.cursor() as cur:
+            await cur.execute(
+                f"SELECT {_RASTER_SUMMARY_COLS} WHERE r.status = 'ready' AND NOT (r.id::text = ANY(%s)) "
+                "ORDER BY r.updated_at DESC",
+                (seen,),
+            )
+            admin_rows = await cur.fetchall()
+
     favs = await _favorited_raster_ids(conn, user.id)
     return {
         "owned": await _raster_summaries(owned_rows, favs),
-        "shared": await _raster_summaries(shared_rows, favs),
+        "shared": await _raster_summaries(shared_rows, favs)
+        + await _raster_summaries(admin_rows, favs, shared_with_me=False),
     }
 
 
@@ -784,7 +794,6 @@ async def _load_for_manage(
 ) -> str:
     """Authorize manage (delete/share) of a raster: 404 if absent, else owner-OR-admin (else 403).
     Admin is role-only, checked FIRST so it short-circuits the OpenFGA call (mirrors web_maps)."""
-    raster_id = _as_uuid(raster_id)
     async with conn.cursor() as cur:
         await cur.execute("SELECT 1 FROM platform.rasters WHERE id = %s", (raster_id,))
         if await cur.fetchone() is None:
@@ -800,10 +809,10 @@ async def _load_for_manage(
 
 @router.delete("/rasters/{raster_id}", summary="Delete a raster (owner or admin)")
 async def delete_raster(
-    raster_id: str,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    raster_id: str = Depends(raster_path_id),
 ) -> dict[str, str]:
     raster_id = await _load_for_manage(conn, claims, user, raster_id)
     # Delete-protection padlock (V050): a protected raster can't be deleted until the flag is cleared —
@@ -849,10 +858,10 @@ async def _raster_settings_response(conn: AsyncConnection, raster_id: str) -> Ra
 
 @router.get("/rasters/{raster_id}/settings", summary="Download governance flag (owner or admin)")
 async def get_raster_settings(
-    raster_id: str,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    raster_id: str = Depends(raster_path_id),
 ) -> RasterSettings:
     raster_id = await _load_for_manage(conn, claims, user, raster_id)
     return await _raster_settings_response(conn, raster_id)
@@ -860,11 +869,11 @@ async def get_raster_settings(
 
 @router.put("/rasters/{raster_id}/settings", summary="Set the downloadable flag (owner or admin)")
 async def set_raster_settings(
-    raster_id: str,
     payload: RasterSettings,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    raster_id: str = Depends(raster_path_id),
 ) -> RasterSettings:
     raster_id = await _load_for_manage(conn, claims, user, raster_id)
     # Flag flip only — does NOT bump updated_at (toggling download availability isn't a data edit, so
@@ -886,10 +895,10 @@ async def set_raster_settings(
 
 @router.get("/rasters/{raster_id}/delete-protection", summary="Delete-protection flag (owner or admin)")
 async def get_raster_delete_protection(
-    raster_id: str,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    raster_id: str = Depends(raster_path_id),
 ) -> RasterDeleteProtection:
     raster_id = await _load_for_manage(conn, claims, user, raster_id)
     async with conn.cursor() as cur:
@@ -900,11 +909,11 @@ async def get_raster_delete_protection(
 
 @router.put("/rasters/{raster_id}/delete-protection", summary="Set delete-protection (owner or admin)")
 async def set_raster_delete_protection(
-    raster_id: str,
     payload: RasterDeleteProtection,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    raster_id: str = Depends(raster_path_id),
 ) -> RasterDeleteProtection:
     raster_id = await _load_for_manage(conn, claims, user, raster_id)
     async with conn.cursor() as cur:
@@ -943,21 +952,27 @@ async def _raster_manage_allowed(claims: dict[str, Any] | None, user: User, rast
 
 @router.get(
     "/rasters/{raster_id}/public-share",
-    summary="A raster's Public Access state + whether the caller may change it",
+    summary="A raster's Public Access state + whether the caller may change it (view-gated)",
 )
 async def get_raster_public_share(
-    raster_id: str,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    raster_id: str = Depends(raster_path_id),
 ) -> RasterPublicShare:
-    # Public status isn't secret — the cascade review must list a map's rasters including ones the
-    # caller may NOT manage — so this is open to any authenticated caller; the real gate is on PUT.
-    raster_id = _as_uuid(raster_id)
+    # Any caller who may VIEW the raster may read whether it is public, and learns from canManage
+    # whether they may change that. An administrator may view every raster, so nobody is able to set
+    # what they cannot read. Everyone else is refused, as on the raster's other reads. The review
+    # shown before a map is made public gathers these facts on the server and does not use this
+    # route. 404 for a raster that does not exist comes first, then 403.
     async with conn.cursor() as cur:
         await cur.execute("SELECT 1 FROM platform.rasters WHERE id = %s", (raster_id,))
         if await cur.fetchone() is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="raster not found")
+    if not await raster_view_allowed(user, raster_id):
+        log.info("authz_rejected", capability="rasters:view", reason="no_view_access",
+                 user_id=str(user.id), raster=raster_id)
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not authorized to view this raster")
     shares = await get_object_shares(f"raster:{raster_id}")
     return RasterPublicShare(
         publicAccess=shares["publicAccess"],
@@ -970,11 +985,11 @@ async def get_raster_public_share(
     summary="Set/clear a raster's Public Access (owner or admin)",
 )
 async def set_raster_public_share(
-    raster_id: str,
     payload: RasterPublicShareUpdate,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    raster_id: str = Depends(raster_path_id),
 ) -> RasterPublicShare:
     raster_id = await _load_for_manage(conn, claims, user, raster_id)  # 404 / owner-or-admin 403
     # Gate only when turning public ON; un-publish (OFF) always allowed (reduces exposure).
@@ -1006,10 +1021,10 @@ async def _raster_shares_response(conn: AsyncConnection, raster_id: str) -> Rast
 
 @router.get("/rasters/{raster_id}/shares", summary="Current share state (owner or admin)")
 async def get_raster_shares(
-    raster_id: str,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    raster_id: str = Depends(raster_path_id),
 ) -> RasterShares:
     raster_id = await _load_for_manage(conn, claims, user, raster_id)
     return await _raster_shares_response(conn, raster_id)
@@ -1017,11 +1032,11 @@ async def get_raster_shares(
 
 @router.put("/rasters/{raster_id}/shares", summary="Set/replace share state (owner or admin)")
 async def set_raster_shares(
-    raster_id: str,
     payload: RasterShareUpdate,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    raster_id: str = Depends(raster_path_id),
 ) -> RasterShares:
     raster_id = await _load_for_manage(conn, claims, user, raster_id)
     requested = list(dict.fromkeys(payload.groups))  # de-dupe, preserve order

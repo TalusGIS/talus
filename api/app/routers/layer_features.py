@@ -31,8 +31,6 @@ import io
 import json
 import math
 import re
-import sqlite3
-import struct
 from typing import Any
 from uuid import UUID
 
@@ -45,7 +43,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
 from .. import attachments as att
-from .. import gpkg_guard
+from .. import datetime_value, gpkg_geometry, gpkg_process, gpkg_types
 from ..audit_context import set_audit_context
 from ..auth import _validated_claims, get_current_user, get_current_user_rw, rw_claims
 from ..authz import edit_allowed, edit_deny_sentence, view_allowed
@@ -65,7 +63,7 @@ from ..media import MediaStoreUnavailable, remove_object
 from ..models.user import User
 from .layer_fields import _sanitize_key             # the ONE source-column -> field_key derivation
 from .layer_query import _columns as _layer_columns  # shared introspection + the injection-safe
-from .layer_query import _geom_srid, _props_fields, _where  # scope grammar (decision-geometry-calc.md §3.1)
+from .layer_query import _geom_srid, _props_fields, _where, filter_value_errors  # scope grammar (decision-geometry-calc.md §3.1)
 
 log = structlog.get_logger(__name__)
 
@@ -185,19 +183,39 @@ def _validate_geojson_geometry(geom: dict) -> str | None:
     """Structural validation BEYOND PostGIS's lenient ST_GeomFromGeoJSON, which otherwise accepts an empty
     geometry, a single-point 'line', an unclosed polygon ring, and — worst — SILENTLY COERCES a non-numeric
     coordinate to 0 (a feature lands at lon 0 with no error). Returns a human error string, or None if usable.
-    Checks: every position is a finite-number [x, y(,z)]; lines have ≥2 points, polygon rings ≥4 + closed;
-    nothing empty; total vertices ≤ the cap. PostGIS still does the authoritative parse (+ ST_Multi/ST_Force2D)
-    after this. Covers all families so it guards both single-feature create/edit AND bulk ingest (incl. point)."""
+    Checks: every position is a finite-number [x, y] (and its height, when that is a number, is finite too);
+    lines have ≥2 points, polygon rings ≥4 + closed; nothing empty; total vertices ≤ the cap. PostGIS still
+    does the authoritative parse (+ ST_Multi/ST_Force2D) after this. Covers all families so it guards
+    single-feature create/edit, bulk ingest (incl. point), the import job's GeoJSON reader and a web source."""
     t = geom.get("type")
     coords = geom.get("coordinates")
     if not isinstance(coords, (list, tuple)) or len(coords) == 0:
         return "geometry has empty coordinates"
     vertices = 0
 
+    def finite(v: Any) -> bool:
+        # A whole number too long to be a float is not a coordinate either; math.isfinite raises on one
+        # instead of answering, and that must not become an error for the whole request or file.
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return False
+        try:
+            return math.isfinite(v)
+        except OverflowError:
+            return False
+
+    def height_ok(p: Any) -> bool:
+        # The stored shape is flat, so a third value that is not a number at all is read as 0 and dropped.
+        # One that IS a number must be finite: reprojecting a position whose height is NaN or an infinity
+        # can turn the whole position into NaN.
+        if len(p) < 3 or isinstance(p[2], bool) or not isinstance(p[2], (int, float)):
+            return True
+        return finite(p[2])
+
     def pos_ok(p: Any) -> bool:
         return (
             isinstance(p, (list, tuple)) and len(p) >= 2
-            and all((not isinstance(v, bool)) and isinstance(v, (int, float)) and math.isfinite(v) for v in p[:2])
+            and all(finite(v) for v in p[:2])
+            and height_ok(p)
         )
 
     def check_seq(seq: Any, minimum: int, what: str) -> str | None:
@@ -400,12 +418,18 @@ async def create_feature(
         )
 
     # Offline-replay idempotency (Talus 35): a replayed clientOpId returns the already-created
-    # id rather than inserting a duplicate. The client ignores create's return value, so the id
-    # alone suffices (no row re-read needed). See idempotency.py.
+    # id rather than inserting a duplicate, with the row's version as it stands now (the field app
+    # edits the row next with that version; empty when the row has since been deleted). See idempotency.py.
     prior_id = await lookup_applied_op(conn, op_key, "slot_feature")
     if prior_id is not None:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                sql.SQL("SELECT row_version::text FROM {tbl} WHERE id = %s::uuid").format(tbl=_slot_table(layer_id)),
+                (prior_id,),
+            )
+            row = await cur.fetchone()
         await conn.rollback()
-        return {"id": prior_id}
+        return {"id": prior_id, "version": row[0] if row else ""}
 
     # Owner-defined fields (V044): app-side friendly check (unknown-key/type); the BEFORE INSERT
     # trigger then applies defaults + enforces required even when props is empty (the belt).
@@ -419,13 +443,13 @@ async def create_feature(
     if geom_expr is None:  # aspatial hosted table — insert notes/props only, no geom column
         query = sql.SQL(
             "INSERT INTO {tbl} (notes, props, created_by, updated_by) "
-            "VALUES (%(notes)s, %(props)s, %(actor)s, %(actor)s) RETURNING id::text"
+            "VALUES (%(notes)s, %(props)s, %(actor)s, %(actor)s) RETURNING id::text, row_version::text"
         ).format(tbl=_slot_table(layer_id))
     else:
         query = sql.SQL(
             "INSERT INTO {tbl} (geom, notes, props, created_by, updated_by) "
             "VALUES ({geom}, %(notes)s, %(props)s, %(actor)s, %(actor)s) "
-            "RETURNING id::text"
+            "RETURNING id::text, row_version::text"
         ).format(tbl=_slot_table(layer_id), geom=sql.SQL(geom_expr))
 
     try:
@@ -435,7 +459,7 @@ async def create_feature(
                 query,
                 {**geom_params, "notes": payload.notes, "props": Jsonb(props), "actor": str(actor)},
             )
-            new_id = (await cur.fetchone())[0]
+            new_id, new_version = await cur.fetchone()
         await record_applied_op(conn, op_key, "slot_feature", new_id)
         await conn.commit()
     except pg_errors.CheckViolation as e:  # the props trigger rejected (defaults/required/holistic)
@@ -446,7 +470,9 @@ async def create_feature(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                             detail=f"invalid geometry: {str(e).splitlines()[0][:200]}")
     log.info("slot_feature_mutation", action="create", layer_id=layer_id, entity_id=new_id, actor=str(actor))
-    return {"id": new_id}
+    # the version too: a client that edits the new row next (the field app, offline-first) needs it for
+    # If-Match, and without it every edit of a just-created row was refused until a refresh
+    return {"id": new_id, "version": new_version}
 
 
 # --- bulk feature ingest (E4, decision-bulk-feature-ingest.md) ------------------
@@ -473,7 +499,31 @@ class FeatureImport(BaseModel):
     # CSVs whose column names beat the common-name auto-detect ('POINT_X', 'east', …). Both or neither.
     csv_x_column: str | None = None
     csv_y_column: str | None = None
+    # The zone the file's zoneless times are in, as the importer chose it, for this import alone. A
+    # GeoPackage's are UTC by its standard, so this is not read for one.
+    time_zone: str | None = None
     commit: bool = False
+
+
+ZONE_REFUSAL = "time_zone must be a time zone name such as America/Chicago or UTC"
+
+
+def import_zone(name: str | None):
+    """The importer's zone for a file's zoneless times, checked (datetime_value.zone_named); None when
+    none was given. Raises 422."""
+    if name is None:
+        return None
+    try:
+        return datetime_value.zone_named(name)
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=ZONE_REFUSAL)
+
+
+def zoneless_keys(field_defs: dict[str, Any], props: dict[str, Any]) -> set[str]:
+    """The date-and-time fields in `props` given a time with no zone of its own."""
+    return {k for k, v in props.items()
+            if v is not None and getattr(field_defs.get(k), "data_type", None) == "datetime"
+            and datetime_value.time_shape(v) is False}
 
 
 def _storage_srid(native: bool, working_srid: int) -> int:
@@ -505,7 +555,7 @@ def _err_feat(msg: str) -> dict[str, Any]:
 
 # Geometry family by WKB base-type code (1..6); the GeoJSON-type map is shared with the schema preview
 # (file_ingest.FAMILY_BY_GEOJSON). Multi* folds into its single-part family; anything else → None.
-_FAMILY_BY_WKB = {1: "point", 4: "point", 2: "line", 5: "line", 3: "polygon", 6: "polygon"}
+_FAMILY_BY_WKB = gpkg_geometry.FAMILY_BY_WKB
 
 
 def _geojson_to_features(text: str) -> tuple[int, str, list[dict[str, Any]]]:
@@ -549,88 +599,41 @@ def _geojson_to_features(text: str) -> tuple[int, str, list[dict[str, Any]]]:
     return 4326, "geojson", out
 
 
-# GeoPackage Binary envelope sizes by the flags' envelope-indicator (bits 1-3): 0=none, 1=XY, 2=XYZ, 3=XYM, 4=XYZM.
-_GPB_ENVELOPE_BYTES = {0: 0, 1: 32, 2: 48, 3: 48, 4: 64}
+# The GeoPackage geometry reading lives in a module of its own, which the process that reads an uploaded
+# GeoPackage can load without this router; the names here are kept for the other adapters.
+_gpkg_geometry = gpkg_geometry.gpkg_geometry
+_wkb_family = gpkg_geometry.wkb_family
 
 
-def _gpkg_geometry(blob: bytes) -> tuple[str | None, bytes | None]:
-    """Strip a GeoPackage geometry blob's GPB header to the raw OGC/ISO WKB, returning (family, wkb_bytes) — or
-    (None, None) if it isn't a usable GPB. GPB: 'GP' + version + flags + srs_id(+envelope) + WKB. We read past
-    the header, then read ONLY the WKB base-type code to classify the family (point/line/polygon); the full
-    parse (incl. Z/M, any structure) is left to PostGIS ST_GeomFromWKB at insert time. Replaces _gpkg_point —
-    no longer point-only, no hand-rolled coordinate decode (decision-line-polygon-layers.md c5)."""
-    if not blob or len(blob) < 8 or blob[0:2] != b"GP":
-        return (None, None)
-    flags = blob[3]
-    env = (flags >> 1) & 0x07
-    env_bytes = _GPB_ENVELOPE_BYTES.get(env)
-    if env_bytes is None:
-        return (None, None)
-    wkb = blob[8 + env_bytes:]
-    family = _wkb_family(wkb)
-    return (family, wkb) if family is not None else (None, None)
+async def _geopackage_to_features(b64: str) -> tuple[int, str, list[dict[str, Any]]]:
+    """GeoPackage adapter → (srs_id, 'wkb', raw_features). The first feature table, each GPB geometry
+    stripped to raw WKB + family, the attribute columns (fid and the shape skipped) as raw props; source
+    CRS = the table's gpkg_geometry_columns.srs_id; PostGIS ST_GeomFromWKB does the real geometry parse.
 
-
-def _wkb_family(wkb: bytes | None) -> str | None:
-    """Classify raw OGC/ISO WKB by its base-type code alone (point/line/polygon, Multi* folded in;
-    None ⇒ unusable). Shared by the GeoPackage and GeoParquet adapters — only the FAMILY is read
-    here; the full geometry parse stays PostGIS's job (ST_GeomFromWKB) at insert time."""
-    if not wkb or len(wkb) < 5:
-        return None
-    endian = "<" if wkb[0] == 1 else ">"
-    raw_type = struct.unpack(endian + "I", wkb[1:5])[0]
-    base = raw_type & 0xFF            # extended-WKB (PostGIS Z/M high-bit flags) + plain 2D land here
-    if base not in _FAMILY_BY_WKB:
-        base = raw_type % 1000        # ISO-WKB Z/M variants (e.g. 1002 = LineString Z) → base type
-    return _FAMILY_BY_WKB.get(base)
-
-
-def _geopackage_to_features(b64: str) -> tuple[int, str, list[dict[str, Any]]]:
-    """GeoPackage adapter → (srs_id, 'wkb', raw_features). Reads the .gpkg fully in-memory (sqlite3.deserialize —
-    no temp file, no GDAL), takes the first feature table, strips each GPB geometry to raw WKB + family (any
-    geometry type now, not just points), and carries the attribute columns (skipping fid + geom) as raw props.
-    Source CRS = the table's gpkg_geometry_columns.srs_id; PostGIS ST_GeomFromWKB does the real geometry parse."""
+    The file is read in a process of its own, with a time, CPU and memory limit (gpkg_process); this
+    process never opens it."""
     try:
         data = base64.b64decode(b64, validate=True)
     except Exception:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="gpkg_base64 is not valid base64")
-    con = sqlite3.connect(":memory:")
     try:
-        try:
-            con.deserialize(data)  # py3.11+: load the bytes as the in-memory DB
-        except Exception:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="not a readable GeoPackage")
-        gpkg_guard.guard(con, gpkg_guard.PREVIEW_BUDGET_OPS)  # read-only, untrusting, budgeted (K1)
-        gpkg_guard.require_plain_table(con, "gpkg_geometry_columns")
-        gc = con.execute(
-            "SELECT table_name, column_name, srs_id FROM gpkg_geometry_columns ORDER BY table_name"
-        ).fetchall()
-        if not gc:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="no feature table in the GeoPackage")
-        table, geomcol, srs_id = gc[0][0], gc[0][1], int(gc[0][2])
-        gpkg_guard.require_plain_table(con, table)  # a view / virtual table / generated column is refused (K1)
-        qt = gpkg_guard.quote_ident(table)  # the name comes from the file: quoted, embedded quotes doubled
-        info = con.execute(f"PRAGMA table_info({qt})").fetchall()
-        all_cols = [r[1] for r in info]
-        attr_cols = [c for c in all_cols if c != geomcol and c.lower() != "fid"]
-        sel = ", ".join('"' + c.replace('"', '""') + '"' for c in [geomcol] + attr_cols)
-        out: list[dict[str, Any]] = []
-        for row in con.execute(f"SELECT {sel} FROM {qt}"):
-            attrs = {c: row[i + 1] for i, c in enumerate(attr_cols)}
-            family, wkb = _gpkg_geometry(row[0]) if isinstance(row[0], (bytes, bytearray)) else (None, None)
-            if family is None:
-                out.append({"family": None, "geom": None, "props": attrs, "error": "unreadable or unsupported geometry"})
-            else:
-                out.append({"family": family, "geom": wkb, "props": attrs, "error": None})
-        return srs_id, "wkb", out
-    except gpkg_guard.UnsafeGeoPackage as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
-    except sqlite3.OperationalError as exc:
-        if gpkg_guard.is_budget_stop(exc):
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=gpkg_guard.TOO_COSTLY)
-        raise
-    finally:
-        con.close()
+        # one past the cap is enough for the caller's refusal; the rest is never read
+        srs_id, rows = await gpkg_process.features(data, INGEST_FEATURE_CAP + 1)
+    except gpkg_process.Busy:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=gpkg_process.BUSY_SENTENCE)
+    except gpkg_process.Refused as exc:
+        detail = gpkg_process.sentence(exc.code) or (
+            "no feature table in the GeoPackage" if exc.code == "no_feature_table" else "not a readable GeoPackage")
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=detail)
+    if type(srs_id) is not int or not -(2**31) < srs_id < 2**31:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="not a readable GeoPackage")
+    out: list[dict[str, Any]] = []
+    for attrs, family, wkb, error in rows:
+        if family is None:
+            out.append({"family": None, "geom": None, "props": attrs, "error": error or "unreadable or unsupported geometry"})
+        else:
+            out.append({"family": family, "geom": wkb, "props": attrs, "error": None})
+    return srs_id, "wkb", out
 
 
 _PARQUET_DECOMPRESSED_CEILING = 256 * 1024 * 1024  # decision-geoparquet-ingest.md F5 cap (3)
@@ -970,6 +973,7 @@ async def import_features(
 ) -> dict[str, Any]:
     await _validate_slot(conn, layer_id)
     await _require_edit(conn, claims, user, layer_id, op="add")
+    zone = gpkg_types.TIME_ZONE if payload.format == "geopackage" else import_zone(payload.time_zone)
 
     # The layer's storage + geometry family (V055/c5): drives the per-row family gate, the CSV restriction, and
     # the commit INSERT. Fetched once here (cheap) and reused for the commit below.
@@ -1014,7 +1018,7 @@ async def import_features(
     elif payload.format == "geopackage":
         if payload.gpkg_base64 is None:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="gpkg_base64 is required")
-        detected_srid, kind, raw = await run_in_threadpool(_geopackage_to_features, payload.gpkg_base64)  # K1
+        detected_srid, kind, raw = await _geopackage_to_features(payload.gpkg_base64)  # read in its own process
     elif payload.format == "shapefile":
         if payload.shp_base64 is None:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="shp_base64 is required")
@@ -1064,6 +1068,7 @@ async def import_features(
     valid: list[dict[str, Any]] = []          # {g, notes, props} — g is GeoJSON text or WKB bytes (per kind)
     errors: list[dict[str, Any]] = []         # {index, reason}
     unmatched: set[str] = set()
+    zoneless: set[str] = set()  # date-and-time fields that met a zoneless time with no zone to read it in
     for i, rf in enumerate(raw):
         if rf["error"] is not None:
             errors.append({"index": i, "reason": rf["error"]})
@@ -1091,8 +1096,10 @@ async def import_features(
                 props[fk] = _coerce_csv_value(field_defs[fk].data_type, v) if coerce else v
             else:
                 unmatched.add(str(k))
+        if zone is None:
+            zoneless |= zoneless_keys(field_defs, props)
         try:
-            validate_props(field_defs, props)
+            validate_props(field_defs, props, zone=zone)
         except PropsError as e:
             errors.append({"index": i, "reason": "; ".join(str(x_) for x_ in e.errors)})
             continue
@@ -1106,6 +1113,8 @@ async def import_features(
         "error_count": len(errors),
         "errors": errors[:200],                 # bound the response
         "unmatched_columns": sorted(unmatched)[:50],
+        # Named so the dialog can ask which zone the file's times are in, and run the dry run again.
+        "zoneless_fields": sorted(zoneless)[:50],
         "committed": 0,
     }
     if not payload.commit or not valid:
@@ -1267,14 +1276,29 @@ async def calc_features(
     if target is None:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                             detail=f"unknown or inactive target field '{payload.target_field}'")
+    # A field calculated on every save (V124) takes its value from its inputs: the trigger would replace
+    # whatever this wrote, so the request is refused with that said, rather than run for nothing.
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "SELECT calc_mode FROM platform.layer_fields WHERE layer_id = %s AND field_key = %s AND active",
+            (layer_id, payload.target_field),
+        )
+        mode_row = await cur.fetchone()
+    if mode_row is not None and mode_row[0] == "always":
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail=f"'{payload.target_field}' is calculated; change its inputs instead")
     if payload.op != "set" and target.data_type != "number":
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                             detail=f"'{payload.op}' writes a number — target field '{payload.target_field}' is {target.data_type}")
     if payload.op == "set" and payload.value is not None:
+        checked = {payload.target_field: payload.value}
         try:
-            validate_props(field_defs, {payload.target_field: payload.value})
+            validate_props(field_defs, checked)
         except PropsError as e:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=e.errors)
+        # The check converts a date-and-time value to the stored spelling in the dict it is given
+        # (V123); write that, not the value as sent.
+        payload.value = checked[payload.target_field]
 
     expr, expr_params = _calc_expr_params(payload, working_srid)
     if payload.op in ("x", "y"):  # the chosen output CRS must be a real EPSG (mirrors import/export)
@@ -1295,10 +1319,11 @@ async def calc_features(
     tbl = _slot_table(layer_id)
 
     async with conn.cursor() as cur:
-        await cur.execute(
-            sql.SQL("SELECT count(*) FROM {tbl} AS t WHERE {where}").format(tbl=tbl, where=where_sql),
-            params,
-        )
+        with filter_value_errors():
+            await cur.execute(
+                sql.SQL("SELECT count(*) FROM {tbl} AS t WHERE {where}").format(tbl=tbl, where=where_sql),
+                params,
+            )
         matched = (await cur.fetchone())[0]
     if matched > _CALC_CAP:
         raise HTTPException(

@@ -8,14 +8,21 @@ deliberately THIN — it mirrors the generic trigger `assets.fn_validate_layer_p
 DB-authoritative belt and owns DEFAULTS + REQUIRED + the holistic guarantee. Anything the app misses still
 fails closed at the trigger; `map_props_check_violation` surfaces that as a clean 422. Mirror the trigger's
 rules — keep the two in lockstep (see V044/V048).
+
+A date-and-time field (V123) is the one type this check also CONVERTS: the database stores one spelling
+(`YYYY-MM-DDTHH:MM:SSZ`, UTC) and refuses any other, so a value arriving in another ISO spelling is
+rewritten to that one in the dict the caller passed. Every write door calls this check and then writes
+that same dict, so every door converts the same way, and a door added later cannot forget to.
 """
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, tzinfo
 from typing import Any
 
 from fastapi import HTTPException, status
 from psycopg import AsyncConnection, errors as pg_errors
+
+from . import datetime_value
 
 
 class PropsError(Exception):
@@ -50,6 +57,9 @@ _TYPE_RULES: dict[str, tuple] = {
     "number": (lambda v: not isinstance(v, bool) and isinstance(v, (int, float)), "a number"),
     "boolean": (lambda v: isinstance(v, bool), "true or false"),
     "date": (_is_iso_date, "a valid date (YYYY-MM-DD)"),
+    # V123: checked (and converted) in validate_props through datetime_value, never by this predicate;
+    # the entry keeps the table complete for any reader that walks it.
+    "datetime": (lambda v: isinstance(v, str), datetime_value.HUMAN),
     # 'coded' is a string code here; MEMBERSHIP (the code exists in the bound domain) is the V046
     # trigger's job — the app only shape-checks, since the edit form's dropdown offers valid codes.
     # Likewise the V077 contingency PAIR check (child valid for parent's value) is trigger-only: it
@@ -73,6 +83,13 @@ def _check_constraints(key: str, dtype: str, value: Any, c: dict) -> list[str]:
             errs.append(f"field '{key}' must be on or after {c['min']}")
         if "max" in c and v > date.fromisoformat(c["max"]):
             errs.append(f"field '{key}' must be on or before {c['max']}")
+    elif dtype == "datetime":
+        # Both sides are in the one stored spelling (authoring converts min/max), so text order is
+        # time order.
+        if "min" in c and value < c["min"]:
+            errs.append(f"field '{key}' must be at or after {c['min']}")
+        if "max" in c and value > c["max"]:
+            errs.append(f"field '{key}' must be at or before {c['max']}")
     elif dtype == "text":
         if "minLength" in c and len(value) < c["minLength"]:
             errs.append(f"field '{key}' must be at least {c['minLength']} characters")
@@ -99,10 +116,14 @@ async def active_field_defs(conn: AsyncConnection, layer_id: str) -> dict[str, F
         return {r[0]: FieldDef(r[1], r[2]) for r in await cur.fetchall()}
 
 
-def validate_props(defs: dict[str, FieldDef], props: dict[str, Any]) -> None:
+def validate_props(defs: dict[str, FieldDef], props: dict[str, Any], *, zone: tzinfo | None = None) -> None:
     """Reject unknown keys, type-mismatched non-null values, and constraint violations. NULL passes here
     (the trigger enforces `required`). Raises PropsError listing every problem. Defaults + required are the
-    trigger's job."""
+    trigger's job. A date-and-time value is rewritten IN `props` to the stored spelling (module doc).
+
+    `zone` is for the import doors and a web source's refresh only: the zone the importer said a file's
+    zoneless times are in, or the source's own zone. Every other write leaves it out, so a time with no
+    zone of its own is refused there."""
     errors: list[str] = []
     for key, value in props.items():
         fd = defs.get(key)
@@ -111,6 +132,13 @@ def validate_props(defs: dict[str, FieldDef], props: dict[str, Any]) -> None:
             continue
         if value is None:
             continue
+        if fd.data_type == "datetime":
+            try:
+                value = datetime_value.to_stored(value, zone)
+            except ValueError:
+                errors.append(f"field '{key}' must be {datetime_value.HUMAN}")
+                continue
+            props[key] = value  # same key, new value: safe while iterating
         predicate, human = _TYPE_RULES[fd.data_type]
         if not predicate(value):
             errors.append(f"field '{key}' must be {human}")

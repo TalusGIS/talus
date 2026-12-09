@@ -7,7 +7,7 @@
 # see, read in one pass and printed in words, with the runbook's next step on every FAIL line.
 #
 # It changes nothing: no restart, no write, nothing sent anywhere. Every fact comes from docker,
-# df/free/timedatectl, openssl and curl against 127.0.0.1, two read-only SELECTs through
+# df/free/timedatectl, openssl and curl against this machine itself, two read-only SELECTs through
 # `docker compose exec postgres psql`, and the local resolver for this box's own name.
 #
 # THE REPORT IS MEANT TO BE PASTED (a support request, the Helper's question box), so every line is
@@ -190,6 +190,27 @@ else
     502|503|504) fail "api through the edge: HTTP $acode — the api is not serving; docker compose ps api, then docker compose logs api" ;;
     000|"") fail "api through the edge: no answer" ;;
     *) warn "api through the edge: HTTP $acode — $body" ;;
+  esac
+fi
+# The sign-in service, asked the way a browser asks it. A portal that answers while this does not
+# is a server nobody can sign in to, and no line above would say so.
+issuer=$(envval KEYCLOAK_ISSUER)
+if [ -z "$issuer" ]; then na "sign-in service — KEYCLOAK_ISSUER is not set in .env"
+else
+  ihost=$(printf '%s' "$issuer" | sed -E 's|^[a-z]+://([^/:]+).*|\1|')
+  iport=$(printf '%s' "$issuer" | sed -nE 's|^[a-z]+://[^/:]+:([0-9]+).*|\1|p')
+  case "$issuer" in https://*) iport=${iport:-443} ;; *) iport=${iport:-80} ;; esac
+  # A name is asked for at this machine itself, as the portal is above; an address is used as it is.
+  if printf '%s' "$ihost" | grep -qE '^[0-9.]+$'; then
+    scode=$(curl -sk -o /dev/null -m 8 -w '%{http_code}' "$issuer/.well-known/openid-configuration" 2>/dev/null)
+  else
+    scode=$(curl -sk -o /dev/null -m 8 -w '%{http_code}' --resolve "$ihost:$iport:127.0.0.1" "$issuer/.well-known/openid-configuration" 2>/dev/null)
+  fi
+  case "$scode" in
+    200) ok "sign-in service answers at its address" ;;
+    502|503|504) fail "sign-in service: HTTP $scode — it is not serving yet or has stopped (it needs a minute or two after a start); docker compose ps keycloak, then docker compose logs keycloak" ;;
+    000|"") fail "sign-in service: no answer at its address — nobody can sign in; docker compose --profile edge ps keycloak caddy" ;;
+    *) warn "sign-in service: HTTP $scode at its address" ;;
   esac
 fi
 

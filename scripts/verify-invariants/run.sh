@@ -8,8 +8,11 @@
 #   anything else = FAIL. A test whose basename (minus .sh) is in KNOWN_GAPS may fail without
 #       failing the build — reported loudly as a KNOWN GAP. Any OTHER failing test -> overall
 #       exit 1 (release blocker). BLOCKED is reserved for real reds, never missing fixtures.
-#   PARTIAL — not an exit code: a paid-module leg that passed with some legs skipped BY NAME because
-#       they need the dev rig, or a prerequisite the product itself reports missing (_paid.sh). It counts as a PASS and is ALSO listed on its own summary
+#   PARTIAL — not an exit code: a script that passed with some legs skipped BY NAME — a paid-module
+#       leg that needs the dev rig, or a prerequisite the product itself reports missing (_paid.sh);
+#       or a leg held back because running it would change a setting an administrator saved on this
+#       server (inv26), or would turn public sharing on where that could publish something (inv29,
+#       inv30, inv31, inv34). It counts as a PASS and is ALSO listed on its own summary
 #       line, so a run that could not try everything never reads as a plain OK
 #       (decision-paid-invariants-live.md).
 #
@@ -119,7 +122,7 @@ if [ -n "$TV_PARTIAL_FILE" ] && [ -f "$TV_PARTIAL_FILE" ]; then
   partial_hits="$(tr '\n' ' ' < "$TV_PARTIAL_FILE")"; rm -f "$TV_PARTIAL_FILE"
 fi
 echo "PASS:      ${pass_hits:- (none)}"
-echo "PARTIAL:   ${partial_hits:- (none)}  (passed; (n) legs could not run on this box — dev rig only, or a missing prerequisite — each named above)"
+echo "PARTIAL:   ${partial_hits:- (none)}  (passed; (n) legs were not run on this box — dev rig only, a missing prerequisite, or held back to leave a saved setting, or what this server publishes, as it is — each named above)"
 echo "SKIP:      ${skip_hits:- (none)}"
 echo "KNOWN GAP: ${gap_hits:- (none)}"
 if [ "$overall" -eq 0 ]; then

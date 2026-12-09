@@ -1,4 +1,4 @@
-"""Admin-choosable backup destination (decision-backup-destination.md) — resolver + fence correctness.
+"""Admin-choosable backup destination — resolver + fence correctness.
 
 Pure units (no DB):
   - BackupDestinationUpdate validation — the F4 endpoint fence (explicit scheme, no embedded
@@ -14,7 +14,11 @@ Opt-in integration (live DB with V090; skips without one):
   - get_effective_backup_destination precedence: all-NULL singleton => env-driven; a set override
     group wins; with_secret=True round-trips the Fernet ciphertext (skips without TALUS_ENCRYPTION_KEY).
   - The V090 CHECKs: a partial override group and a scheme-less endpoint are unrepresentable at rest.
-  Each integration case restores the singleton to all-NULL so it leaves no state behind.
+  Each integration case works inside ONE transaction that is never committed and is rolled back at
+  the end. The row these cases write is the server's only copy of an administrator's saved
+  destination, and its secret can be read back from nowhere, so a test must not clear it, not even
+  for a moment: no other connection ever sees a change, and a test that is killed changes nothing
+  (the database rolls back by itself).
 
 Mirrors api/tests/test_backup.py's asyncio.run(case()) idiom (no pytest-asyncio).
 """
@@ -143,13 +147,17 @@ def test_labels_are_honest_dr_signals():
 
 # ---- Resolver precedence + V090 CHECKs (opt-in live DB) ------------------------------------------
 
-async def _clear_override(conn: psycopg.AsyncConnection) -> None:
+async def _clear_override_uncommitted(conn: psycopg.AsyncConnection) -> None:
+    """Start the case from "nothing saved" WITHOUT committing. Only this connection sees the cleared
+    row; the caller rolls back, so whatever an administrator saved is still there afterwards. The
+    write holds the row's lock until that rollback; lock_timeout makes a case that finds the row
+    locked by someone else fail instead of hang."""
     async with conn.cursor() as cur:
+        await cur.execute("SET LOCAL lock_timeout = '5s'")
         await cur.execute(
             "UPDATE platform.backup_settings SET s3_endpoint = NULL, s3_bucket = NULL, "
             "s3_access_key = NULL, s3_secret_key = NULL WHERE id = true"
         )
-    await conn.commit()
 
 
 def test_destination_precedence_live():
@@ -159,7 +167,7 @@ def test_destination_precedence_live():
     async def case() -> None:
         conn = await _open_or_skip()
         try:
-            await _clear_override(conn)
+            await _clear_override_uncommitted(conn)
             base = await get_effective_backup_destination(conn)
             assert base.overridden is False           # all-NULL singleton = env-driven
 
@@ -170,7 +178,7 @@ def test_destination_precedence_live():
                     "s3_access_key = %s, s3_secret_key = %s WHERE id = true",
                     ("https://s3.test.example", "dest-test-bucket", "AKTEST", ct),
                 )
-            await conn.commit()
+            # Not committed: the resolver reads on this same connection and sees the row above.
 
             no_secret = await get_effective_backup_destination(conn)
             assert no_secret.overridden and no_secret.kind == "s3"
@@ -183,7 +191,7 @@ def test_destination_precedence_live():
             with_secret = await get_effective_backup_destination(conn, with_secret=True)
             assert with_secret.secret_key == "test-secret"   # Fernet round-trip, app memory only
         finally:
-            await _clear_override(conn)
+            await conn.rollback()                     # nothing above was committed; the row is as found
             await conn.close()
 
     asyncio.run(case())
@@ -193,26 +201,29 @@ def test_v090_checks_forbid_partial_and_schemeless_live():
     async def case() -> None:
         conn = await _open_or_skip()
         try:
-            await _clear_override(conn)
+            await _clear_override_uncommitted(conn)
+            # A CHECK is enforced at the statement, also inside a transaction. Each violating UPDATE
+            # runs in its own savepoint (conn.transaction() nested), so only that statement is undone
+            # and the uncommitted "nothing saved" row is still there for the next case.
             # Partial group (endpoint without creds) — unrepresentable at rest:
             with pytest.raises(psycopg.errors.CheckViolation):
-                async with conn.cursor() as cur:
-                    await cur.execute(
-                        "UPDATE platform.backup_settings SET s3_endpoint = 'https://x.example' "
-                        "WHERE id = true"
-                    )
-            await conn.rollback()
+                async with conn.transaction():
+                    async with conn.cursor() as cur:
+                        await cur.execute(
+                            "UPDATE platform.backup_settings SET s3_endpoint = 'https://x.example' "
+                            "WHERE id = true"
+                        )
             # Scheme-less endpoint — the F4 fence pinned at rest:
             with pytest.raises(psycopg.errors.CheckViolation):
-                async with conn.cursor() as cur:
-                    await cur.execute(
-                        "UPDATE platform.backup_settings SET s3_endpoint = 'x.example', "
-                        "s3_access_key = 'a', s3_secret_key = %s WHERE id = true",
-                        (b"not-real-ciphertext",),
-                    )
-            await conn.rollback()
+                async with conn.transaction():
+                    async with conn.cursor() as cur:
+                        await cur.execute(
+                            "UPDATE platform.backup_settings SET s3_endpoint = 'x.example', "
+                            "s3_access_key = 'a', s3_secret_key = %s WHERE id = true",
+                            (b"not-real-ciphertext",),
+                        )
         finally:
-            await _clear_override(conn)
+            await conn.rollback()                     # nothing above was committed; the row is as found
             await conn.close()
 
     asyncio.run(case())

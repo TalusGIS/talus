@@ -4,7 +4,7 @@ its pydantic shape, and the layer-aware validator the form door runs before a by
 ★ Data, not code (the standing fence): nothing in this document is evaluated, templated or used as a
 selector. Every key is enumerated below; an unknown key is a 400 (`extra="forbid"`). A condition
 names ONE sibling field and ONE operator with enumerable values; the only composition is that every
-rule on a field applies (implicit AND). The trigger (V104) evaluates `requiredIf` in SQL with the
+rule on a field applies (implicit AND), and that an inbox's conditions must all hold. The trigger (V104) evaluates `requiredIf` in SQL with the
 same four operators and nothing else; the client model (slotFormModel.ts) mirrors it.
 """
 from __future__ import annotations
@@ -21,7 +21,10 @@ MAX_DOC_BYTES = 64 * 1024
 MAX_GROUPS = 50
 MAX_TEMPLATES = 100
 MAX_GROUP_FIELDS = 100
+MAX_INBOXES = 5
+MAX_INBOX_CONDITIONS = 5
 CONDITION_FIELD_TYPES = ("coded", "boolean", "text")
+ME_FIELD_TYPES = ("coded", "text")
 
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 
@@ -58,6 +61,43 @@ class Condition(_Strict):
         return "isEmpty" if self.isEmpty else "notEmpty"
 
 
+class InboxCondition(Condition):
+    """A condition in an inbox: the four operators above, or `me` (the field holds the signed-in
+    person's username). `me` has no value to store: the phone supplies the name when it draws the
+    list. It exists only here; a form rule (`visibleIf`, `requiredIf`) cannot use it, because the
+    trigger mirrors `requiredIf` and has no notion of who is looking."""
+    me: Literal[True] | None = None
+
+    @model_validator(mode="after")
+    def _exactly_one_operator(self) -> "InboxCondition":
+        ops = [k for k, v in (("eq", self.eq), ("in", self.in_), ("isEmpty", self.isEmpty),
+                              ("notEmpty", self.notEmpty), ("me", self.me)) if v is not None]
+        if len(ops) != 1:
+            raise ValueError("a condition needs exactly one of eq / in / isEmpty / notEmpty / me")
+        if self.in_ is not None and not self.in_:
+            raise ValueError("'in' needs at least one value")
+        return self
+
+    @property
+    def operator(self) -> str:
+        return "me" if self.me else super().operator
+
+
+class InboxSort(_Strict):
+    field: str = Field(min_length=1, max_length=63)
+    dir: Literal["asc", "desc"] = "asc"
+
+
+class Inbox(_Strict):
+    """A list of records for a crew to work through, shown in the field app. Every condition must
+    hold. It is a convenience, not a permission: anyone who can read the layer can read every row."""
+    id: str = Field(pattern=_SLUG_RE.pattern)
+    name: str = Field(min_length=1, max_length=80)
+    where: list[InboxCondition] = Field(min_length=1, max_length=MAX_INBOX_CONDITIONS)
+    sort: InboxSort | None = None
+    subtitle: str | None = Field(default=None, min_length=1, max_length=63)
+
+
 class FieldRules(_Strict):
     visibleIf: Condition | None = None
     requiredIf: Condition | None = None
@@ -86,6 +126,7 @@ class FormConfig(_Strict):
     fields: dict[str, FieldRules] = Field(default_factory=dict)
     templates: list[Template] = Field(default_factory=list, max_length=MAX_TEMPLATES)
     photo: Photo | None = None
+    inboxes: list[Inbox] = Field(default_factory=list, max_length=MAX_INBOXES)
 
 
 class FormConfigError(Exception):
@@ -102,6 +143,47 @@ class LayerFieldFacts(BaseModel):
     constraints: dict | None = None
     domain_codes: set[str] | None = None  # coded fields only: the bound domain's codes (active + retired)
     required: bool = False  # the STATIC required flag (V044) — a hidden required field would block every save
+    # a value only the server works out on save (forms-and-tasks ft4: another layer, a running number, a stamp):
+    # a form cannot know it while the crew fills it in, so no field may be shown or required by it
+    server_only: bool = False
+    # a value calculated from one of those, directly or through other calculations: the server works it out on the
+    # same save, from a value the form never held, so it is as unknown to the form
+    server_derived: bool = False
+
+
+def conditions_a_calculation_would_break(doc: Any, cannot_know: set[str], calculated: str) -> list[str]:
+    """Asked when a field's calculation is about to be saved: which of the STORED form's show-or-require conditions
+    are on a field the form could no longer know? `cannot_know` holds the fields this calculation would take out of
+    the form's reach; `calculated` is the field being given the calculation. One sentence per field the form shows
+    or requires, saying what to change.
+
+    Why it matters: the database requires a field by the value the server filled in, while the form, not knowing
+    that value, keeps the field hidden. The record is then refused over a field nobody can see.
+
+    This reads the stored document as it is and checks nothing else. A form that is out of date in some other way
+    (a field since removed, a code since retired) is the form door's business the next time the form is saved, and
+    must not stop a calculation from being saved. An inbox may filter on any field, so inboxes are not read."""
+    fields = doc.get("fields") if isinstance(doc, dict) else None
+    if not isinstance(fields, dict):
+        return []
+    out: list[str] = []
+    for target, rules in fields.items():
+        if not isinstance(rules, dict):
+            continue
+        by: dict[str, list[str]] = {}  # the field depended on -> how ('shown', 'required')
+        for rule, word in (("visibleIf", "shown"), ("requiredIf", "required")):
+            cond = rules.get(rule)
+            on = cond.get("field") if isinstance(cond, dict) else None
+            if isinstance(on, str) and on in cannot_know:
+                by.setdefault(on, []).append(word)
+        for on, words in by.items():
+            what = f"'{on}'" if on == calculated else f"'{on}', which is worked out from '{calculated}',"
+            out.append(
+                f"in this layer's form '{target}' is {' and '.join(words)} by '{on}'; with this calculation {what} "
+                "would be filled in by the server when the record is saved, so the form could not know it while it "
+                f"is filled in; change the form so that '{target}' does not depend on '{on}', then save the "
+                "calculation again")
+    return out
 
 
 def validate_form_config(doc: dict[str, Any], facts: dict[str, LayerFieldFacts]) -> FormConfig:
@@ -145,6 +227,13 @@ def validate_form_config(doc: dict[str, Any], facts: dict[str, LayerFieldFacts])
             return
         if cond.field == target:
             errors.append(f"{where}: a field cannot depend on itself")
+        if target and f.server_only:
+            errors.append(f"{where}: '{cond.field}' is filled in by the server when the record is saved, so the form "
+                          "cannot know it while it is filled in; a field cannot be shown or required by it")
+        elif target and f.server_derived:
+            errors.append(f"{where}: '{cond.field}' is calculated from a value the server fills in when the record is "
+                          "saved, so the form cannot know it while it is filled in; a field cannot be shown or "
+                          "required by it")
         if f.data_type not in CONDITION_FIELD_TYPES:
             errors.append(f"{where}: condition field '{cond.field}' must be coded, boolean or text (is {f.data_type})")
             return
@@ -198,6 +287,29 @@ def validate_form_config(doc: dict[str, Any], facts: dict[str, LayerFieldFacts])
             f = facts.get(k)
             if f is not None and f.data_type == "coded" and v is not None and v not in (f.domain_codes or set()):
                 errors.append(f"{where}: '{v}' is not a code of '{k}'s domain")
+
+    inbox_ids: set[str] = set()
+    for ii, box in enumerate(cfg.inboxes):
+        where = f"inboxes[{ii}] '{box.name}'"
+        if box.id in inbox_ids:
+            errors.append(f"{where}: duplicate inbox id '{box.id}'")
+        inbox_ids.add(box.id)
+        for ci, cond in enumerate(box.where):
+            cwhere = f"{where}.where[{ci}]"
+            if cond.operator == "me":
+                check_field(cond.field, cwhere)
+                f = facts.get(cond.field)
+                if f is not None and f.data_type not in ME_FIELD_TYPES:
+                    errors.append(f"{cwhere}: 'me' needs a text or coded field ('{cond.field}' is {f.data_type})")
+            else:
+                check_condition(cond, cwhere, target="")
+        if box.sort is not None:
+            check_field(box.sort.field, f"{where}.sort")
+            f = facts.get(box.sort.field)
+            if f is not None and f.data_type == "boolean":
+                errors.append(f"{where}.sort: cannot sort by a yes/no field ('{box.sort.field}')")
+        if box.subtitle is not None:
+            check_field(box.subtitle, f"{where}.subtitle")
 
     if errors:
         raise FormConfigError(errors)

@@ -21,6 +21,7 @@ import binascii
 import csv
 import io
 import json
+import math
 import re
 import sqlite3
 import xml.etree.ElementTree as ET
@@ -36,10 +37,12 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ValidationError, field_validator, model_validator
 
-from .. import gpkg_guard
+from .. import admin_audit, calc_config, datetime_value, gpkg_process, gpkg_types
+from ..audit_context import set_audit_context
 from ..auth import _validated_claims, get_current_user
 from ..authz import _has_publish_role, manage_allowed, view_allowed
-from ..db import get_db
+from ..db import get_db, get_owner_pool
+from ..form_config import conditions_a_calculation_would_break
 from ..layer_views import dependent_views_of_field
 from ..file_ingest import (
     FAMILY_BY_GEOJSON,
@@ -80,7 +83,7 @@ _RESERVED_KEYS = frozenset({
 # attribute, and `notes` deliberately still maps to the built-in notes column at ingest.
 _SRC_RENAMED_KEYS = frozenset({"objectid", "globalid"})
 _SRC_SUFFIX = "_src"
-_DATA_TYPES = frozenset({"text", "number", "date", "boolean", "coded"})
+_DATA_TYPES = frozenset({"text", "number", "date", "datetime", "boolean", "coded"})  # datetime: V123
 # Numeric subtypes (decision-create-wizard.md §4) — refine a `number` field for enforcement + export
 # fidelity. Integer kinds enforce whole-number + bit-range in the V051 trigger; float/double are export-only.
 # IMMUTABLE like data_type (set at create / import; the UI's Type dropdown is immutable).
@@ -89,11 +92,12 @@ _MAX_LABEL_LEN = 200
 
 # Constraint rules (slice 3, decision-constraint-rules.md). Closed enum of default kinds — 'today'
 # resolves to CURRENT_DATE in the V048 trigger (date fields only). NOT a formula language.
-_DEFAULT_KINDS = frozenset({"constant", "today", "now", "current_user"})  # now/current_user: V104, text only
+_DEFAULT_KINDS = frozenset({"constant", "today", "now", "current_user"})  # V104; now: text + datetime (V123)
 # Which constraint keys are valid per data_type (mirrors the V048 trigger's per-type branches).
 _CONSTRAINT_KEYS: dict[str, frozenset] = {
     "number": frozenset({"min", "max"}),
     "date": frozenset({"min", "max"}),
+    "datetime": frozenset({"min", "max"}),
     "text": frozenset({"minLength", "maxLength", "pattern"}),
 }
 _MAX_PATTERN_LEN = 200
@@ -118,11 +122,17 @@ def _validate_label(v: str) -> str:
     return v
 
 
-def _validate_default(data_type: str, value: Any) -> None:
+def _validate_default(data_type: str, value: Any) -> Any:
     """A default must match its field's type, so the V044 trigger never injects a value it would then
-    reject. `None` means 'no default'. Raises ValueError (-> 422)."""
+    reject. `None` means 'no default'. Returns the value to STORE: a date-and-time default is converted
+    to the one stored spelling (V123), every other value is returned as given. Raises ValueError (-> 422)."""
     if value is None:
-        return
+        return None
+    if data_type == "datetime":
+        try:
+            return datetime_value.to_stored(value)
+        except ValueError:
+            raise ValueError(f"default for a date-and-time field must be {datetime_value.HUMAN}")
     if data_type == "text":
         if not isinstance(value, str):
             raise ValueError("default for a text field must be a string")
@@ -130,6 +140,10 @@ def _validate_default(data_type: str, value: Any) -> None:
         # bool is a subclass of int — exclude it explicitly.
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError("default for a number field must be numeric")
+        # A request body may spell a number as Infinity or NaN. No field can hold one, and the stored document
+        # cannot either: it is refused here with a sentence, not left for the database to refuse.
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError("default for a number field must be a finite number")
     elif data_type == "boolean":
         if not isinstance(value, bool):
             raise ValueError("default for a boolean field must be true or false")
@@ -145,6 +159,7 @@ def _validate_default(data_type: str, value: Any) -> None:
         # handler where the DB connection is available (V046 domain).
         if not isinstance(value, str):
             raise ValueError("default for a coded field must be a code (string)")
+    return value
 
 
 def _is_int(v: Any) -> bool:
@@ -198,6 +213,8 @@ def _validate_constraints(data_type: str, constraints: Any) -> dict | None:
         for k in ("min", "max"):
             if k in clean and (isinstance(clean[k], bool) or not isinstance(clean[k], (int, float))):
                 raise ValueError(f"{k} must be numeric")
+            if k in clean and isinstance(clean[k], float) and not math.isfinite(clean[k]):
+                raise ValueError(f"{k} must be a finite number")  # Infinity and NaN: no limit, and not storable
         if "min" in clean and "max" in clean and clean["min"] > clean["max"]:
             raise ValueError("min must be ≤ max")
     elif data_type == "date":
@@ -211,6 +228,15 @@ def _validate_constraints(data_type: str, constraints: Any) -> dict | None:
                     raise ValueError(f"{k} must be a valid date (YYYY-MM-DD)")
         if "min" in clean and "max" in clean and date.fromisoformat(clean["min"]) > date.fromisoformat(clean["max"]):
             raise ValueError("min must be on or before max")
+    elif data_type == "datetime":
+        for k in ("min", "max"):
+            if k in clean:
+                try:
+                    clean[k] = datetime_value.to_stored(clean[k])
+                except ValueError:
+                    raise ValueError(f"{k} must be {datetime_value.HUMAN}")
+        if "min" in clean and "max" in clean and clean["min"] > clean["max"]:  # one spelling: text order
+            raise ValueError("min must be at or before max")
     elif data_type == "text":
         for k in ("minLength", "maxLength"):
             if k in clean and (not _is_int(clean[k]) or clean[k] < 0):
@@ -232,8 +258,11 @@ def _validate_default_kind(data_type: str, default_kind: str, default_value: Any
         raise ValueError(f"defaultKind must be one of {sorted(_DEFAULT_KINDS)}")
     if default_kind in ("now", "current_user"):
         # V104 (decision-talus-field-f2.md fork 2): ISO-8601 UTC timestamp / the acting user's display name —
-        # text fields only, resolved by the trigger on write; a constant cannot ride alongside.
-        if data_type != "text":
+        # resolved by the trigger on write; a constant cannot ride alongside. `now` also sits on a
+        # date-and-time field (V123), which it fills in the same spelling.
+        if default_kind == "now" and data_type not in ("text", "datetime"):
+            raise ValueError("defaultKind 'now' is only valid for a text or date-and-time field")
+        if default_kind == "current_user" and data_type != "text":
             raise ValueError(f"defaultKind '{default_kind}' is only valid for a text field")
         if default_value is not None:
             raise ValueError(f"a '{default_kind}' default cannot also set a constant defaultValue")
@@ -275,7 +304,7 @@ class FieldCreate(BaseModel):
     sortOrder: int = 0
     domainId: str | None = None  # required iff dataType == 'coded' (the bound V046 domain)
     constraints: dict[str, Any] | None = None  # range/length/pattern (slice 3); validated against dataType
-    defaultKind: str = "constant"              # 'constant' | 'today' (date only) | 'now' | 'current_user' (text only; V104)
+    defaultKind: str = "constant"              # 'constant' | 'today' (date only) | 'now' (text, datetime) | 'current_user' (text only; V104)
     numericSubtype: str | None = None          # short/long_integer|float|double — only for dataType='number'
     parentFieldKey: str | None = None                       # contingency (V077): the coded sibling parent
     contingentValues: dict[str, list[str]] | None = None    # parentCode -> allowed child codes
@@ -318,7 +347,7 @@ class FieldCreate(BaseModel):
                 raise ValueError("numericSubtype is only valid for a number field")
             if self.numericSubtype not in _NUMERIC_SUBTYPES:
                 raise ValueError(f"numericSubtype must be one of {sorted(_NUMERIC_SUBTYPES)}")
-        _validate_default(self.dataType, self.defaultValue)
+        self.defaultValue = _validate_default(self.dataType, self.defaultValue)  # normalize (datetime)
         _validate_default_kind(self.dataType, self.defaultKind, self.defaultValue)
         self.constraints = _validate_constraints(self.dataType, self.constraints)  # normalize (anchor pattern, strip nulls)
         _validate_contingent_shape(self.parentFieldKey, self.contingentValues)
@@ -517,7 +546,7 @@ async def _assert_pg_pattern(conn: AsyncConnection, pattern: str) -> None:
 _SELECT_COLS = (
     "id::text AS id, field_key, label, data_type, required, default_value, "
     "sort_order, active, domain_id::text AS domain_id, constraints, default_kind, "
-    "numeric_subtype, parent_field_key, contingent_values, created_at, updated_at"
+    "numeric_subtype, parent_field_key, contingent_values, calc, calc_mode, created_at, updated_at"
 )
 
 
@@ -537,6 +566,8 @@ def _to_camel(row: dict) -> dict:
         "numericSubtype": row.get("numeric_subtype"),
         "parentFieldKey": row.get("parent_field_key"),
         "contingentValues": row.get("contingent_values"),
+        "calc": row.get("calc"),
+        "calcMode": row.get("calc_mode"),
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
     }
@@ -656,17 +687,22 @@ async def update_field(
     # Validate new default/constraints against the field's EXISTING (immutable) data_type + bound domain.
     async with conn.cursor() as cur:
         await cur.execute(
-            "SELECT data_type, domain_id::text, default_value, default_kind, field_key "
+            "SELECT data_type, domain_id::text, default_value, default_kind, field_key, calc IS NOT NULL "
             "FROM platform.layer_fields WHERE id = %s AND layer_id = %s",
             (str(field_id), layer_id),
         )
         existing = await cur.fetchone()
     if existing is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="field not found")
-    e_type, e_domain, e_default, e_kind, e_key = existing
+    e_type, e_domain, e_default, e_kind, e_key, e_calculated = existing
+    # A calculated field's value comes from its calculation; a default would hide it (V124).
+    if e_calculated and (fields.get("defaultValue") is not None
+                         or fields.get("defaultKind") not in (None, "constant")):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail=f"field '{e_key}' is calculated; it cannot also have a default value")
     try:
         if "defaultValue" in fields:
-            _validate_default(e_type, fields["defaultValue"])
+            fields["defaultValue"] = _validate_default(e_type, fields["defaultValue"])  # normalize (datetime)
         # The 'today' default is date-only and excludes a constant value — validate the EFFECTIVE state
         # (incoming value if patched, else the stored one), since either field may be changing alone.
         eff_kind = fields["defaultKind"] if "defaultKind" in fields else e_kind
@@ -699,6 +735,13 @@ async def update_field(
     # Deactivating a field that other fields' contingencies depend on would leave them constraining
     # against a retired parent — refuse with the dependents named (clear the dependencies first).
     if fields.get("active") is False:
+        readers = await _calc_readers(conn, layer_id, e_key)
+        if readers:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"field '{e_key}' is read by the calculation of: {', '.join(readers)} — "
+                       "change or remove those calculations first",
+            )
         dependents = await _contingency_dependents(conn, layer_id, e_key)
         if dependents:
             raise HTTPException(
@@ -801,6 +844,14 @@ async def delete_field(
                    "remove those dependencies first",
         )
 
+    readers = await _calc_readers(conn, layer_id, field_key)
+    if readers:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"field '{field_key}' is read by the calculation of: {', '.join(readers)} — "
+                   "change or remove those calculations first",
+        )
+
     # Same view-dependency refusal as the deactivate guard above (fork D) — a hard-delete is
     # strictly stronger than a retirement, so it gets at least the same fence.
     views = await dependent_views_of_field(conn, layer_id, field_key)
@@ -820,6 +871,262 @@ async def delete_field(
     log.info("layer_field_mutation", action="delete", layer_id=layer_id,
              field_key=field_key, actor=str(user.id))
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- calculated fields (forms-and-tasks ft2, V124) ----------------------------------
+
+
+async def _calc_readers(conn: AsyncConnection, layer_id: str, field_key: str) -> list[str]:
+    """The fields whose calculation reads `field_key` (any state: a retired calculated field keeps its
+    calculation and would read it again if restored). ft4: a calculation on ANOTHER layer that reads this field
+    (the value it copies, or the key it matches) counts too, by number only: those layers may be ones the caller
+    cannot see (the layer's Usage lists the ones they can), as the delete refusal does."""
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "SELECT field_key, calc FROM platform.layer_fields WHERE layer_id = %s AND calc IS NOT NULL",
+            (layer_id,),
+        )
+        rows = await cur.fetchall()
+        await cur.execute(
+            "SELECT count(*) FROM platform.layer_fields f "
+            "WHERE f.calc ->> 'layer' = %s AND f.calc ->> 'op' = ANY(%s) AND f.layer_id <> %s "
+            "AND (f.calc ->> 'take' = %s OR f.calc ->> 'layerKey' = %s)",
+            (layer_id, list(calc_config.CROSS_LAYER_OPS), layer_id, field_key, field_key),
+        )
+        n = (await cur.fetchone())[0]
+    here = sorted(k for k, c in rows if field_key in calc_config.inputs_of(c or {}))
+    return here + ([f"{n} calculated field(s) on other layers"] if n else [])
+
+
+
+async def _calc_facts(
+    conn: AsyncConnection, layer_id: str,
+) -> tuple[dict[str, calc_config.FieldFacts], dict[str, str], dict[str, Any]]:
+    """Every field of the layer as the calculation checks need it, its id by key, and its stored calculation by
+    key (None without one)."""
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "SELECT id::text, field_key, data_type, active, domain_id::text, "
+            "       (default_value IS NOT NULL OR default_kind <> 'constant'), calc "
+            "FROM platform.layer_fields WHERE layer_id = %s",
+            (layer_id,),
+        )
+        rows = await cur.fetchall()
+        domain_ids = sorted({r[4] for r in rows if r[4]})
+        codes: dict[str, set[str]] = {}
+        if domain_ids:
+            await cur.execute(
+                "SELECT domain_id::text, code FROM platform.domain_values WHERE domain_id = ANY(%s::uuid[])",
+                (domain_ids,),
+            )
+            for did, code in await cur.fetchall():
+                codes.setdefault(did, set()).add(code)
+    facts = {
+        r[1]: calc_config.FieldFacts(
+            data_type=r[2], active=r[3], domain_id=r[4], codes=codes.get(r[4]) if r[4] else None,
+            has_default=bool(r[5]), calculated=r[6] is not None,
+            calc_inputs=calc_config.inputs_of(r[6] or {}),
+        )
+        for r in rows
+    }
+    return facts, {r[1]: r[0] for r in rows}, {r[1]: r[6] for r in rows}
+
+
+async def _calc_source_facts(conn: AsyncConnection, other: str) -> calc_config.SourceFacts | None:
+    """The other layer as the checks need it, or None when it is not a hosted layer or table that is ready (a view
+    layer has no table of its own to read)."""
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "SELECT l.geom_type FROM platform.layers l WHERE l.layer_id = %s AND l.status = 'ready' "
+            "AND NOT EXISTS (SELECT 1 FROM platform.layer_views v WHERE v.view_layer_id = l.layer_id) "
+            "AND to_regclass('assets.' || l.layer_id) IS NOT NULL",
+            (other,),
+        )
+        row = await cur.fetchone()
+    if row is None:
+        return None
+    facts, _ids, _calcs = await _calc_facts(conn, other)
+    return calc_config.SourceFacts(layer_id=other, geom_type=row[0], fields=facts)
+
+
+class CalcPut(BaseModel):
+    """Set (or, with calc null, remove) a field's calculation."""
+    calc: dict[str, Any] | None
+    mode: str = "always"
+
+
+@router.put(
+    "/layers/{layer_id}/custom-fields/{field_id}/calc",
+    summary="Set or remove a field's calculation (admin or layer owner)",
+)
+async def put_field_calc(
+    layer_id: str,
+    field_id: UUID,
+    payload: CalcPut,
+    conn: AsyncConnection = Depends(get_db),
+    claims: dict | None = Depends(_validated_claims),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    await _validate_slot(conn, layer_id)
+    await _assert_can_manage(claims, user, layer_id)
+    async with conn.cursor() as cur:
+        # The layer's row is held from here until this save ends, and the fields are read only after. The form
+        # door holds it the same way, so a form and a calculation saved at the same moment are checked one after
+        # the other, each seeing what the other stored; so are two calculations on one layer.
+        await cur.execute(
+            "SELECT geom_type, form_config FROM platform.layers WHERE layer_id = %s FOR NO KEY UPDATE", (layer_id,))
+        held = await cur.fetchone()
+    if held is None:  # removed since the check above
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="layer not found")
+    geom_type, form_doc = held
+    facts, ids, calcs = await _calc_facts(conn, layer_id)
+    target_key = next((k for k, i in ids.items() if i == str(field_id)), None)
+    if target_key is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="field not found")
+
+    # ft4: a calculation that reads ANOTHER layer copies that layer's values into this one, where everyone who can
+    # see this layer reads them, and anyone who can edit it can look up any record there by its key. So only an
+    # administrator or the owner of both layers may set one up (the join view's rule), and the refusal is the same
+    # whether the other layer exists or not.
+    source: calc_config.SourceFacts | None = None
+    other = calc_config.parse_layer_ref(payload.calc) if payload.calc is not None else None
+    if other is not None and _SLOT_RE.fullmatch(other):  # another shape is refused by the checks below
+        if not await manage_allowed(claims, user, other):
+            log.info("authz_rejected", capability=f"{layer_id}:calc-other-layer",
+                     reason="not_admin_not_owner_of_other", user_id=str(user.id))
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="only an administrator or the owner of both layers can set up a calculation that reads "
+                       "another layer",
+            )
+        source = await _calc_source_facts(conn, other)
+
+    stored: dict[str, Any] | None = None
+    try:
+        if payload.calc is not None:
+            stored = calc_config.validate_calc(payload.calc, payload.mode, target_key, facts, geom_type=geom_type,
+                                               layer_id=layer_id, source=source)
+            facts[target_key].calculated = True
+            facts[target_key].calc_inputs = calc_config.inputs_of(stored)
+        else:
+            facts[target_key].calculated = False
+            facts[target_key].calc_inputs = []
+        order = calc_config.ranks(facts)
+    except calc_config.CalcError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=exc.errors)
+
+    # The form may show or require a field by a condition on another field. If this calculation would make that
+    # other field one only the server works out (itself, or through a calculation that reads it), the form could
+    # no longer know its value, while the database goes on requiring by it: records would be refused over a field
+    # the form is hiding. The form door refuses that rule when it is saved after the calculation; this refuses the
+    # calculation when it is saved after the rule. Only the fields this save would add are looked at, in every
+    # field's calculation whether the field is active or retired (a retired field keeps its calculation and would
+    # read again if restored), so removing a calculation is never refused, nor is a save that leaves the form's
+    # conditions as they were.
+    if stored is not None:
+        newly = (calc_config.form_cannot_know({**calcs, target_key: stored})
+                 - calc_config.form_cannot_know(calcs))
+        hidden = conditions_a_calculation_would_break(form_doc, newly, target_key) if newly else []
+        if hidden:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=hidden)
+
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            "UPDATE platform.layer_fields SET calc = %(calc)s, calc_mode = %(mode)s, calc_rank = %(rank)s, "
+            "updated_by = %(actor)s, updated_at = now() "
+            f"WHERE id = %(id)s AND layer_id = %(layer)s RETURNING {_SELECT_COLS}",
+            {"calc": Jsonb(stored) if stored is not None else None,
+             "mode": payload.mode if stored is not None else None,
+             "rank": order.get(target_key) if stored is not None else None,
+             "actor": str(user.id), "id": str(field_id), "layer": layer_id},
+        )
+        row = await cur.fetchone()
+        # every other calculation's place in the order, which a new reader can move
+        for key, rank in order.items():
+            if key != target_key:
+                await cur.execute(
+                    "UPDATE platform.layer_fields SET calc_rank = %s WHERE layer_id = %s AND field_key = %s "
+                    "AND calc_rank IS DISTINCT FROM %s",
+                    (rank, layer_id, key, rank),
+                )
+        await cur.execute(sql.SQL("SELECT count(*) FROM {tbl}").format(tbl=_slot_table(layer_id)))
+        rows = (await cur.fetchone())["count"]
+    await conn.commit()
+    if stored is not None and stored.get("op") == "lookup":
+        # the index the lookup reads the other layer by; table DDL, so the owner role's (as provisioning is)
+        try:
+            async with get_owner_pool().connection() as oc:
+                await oc.execute("SELECT platform.ensure_props_key_index(%s, %s)",
+                                 (stored["layer"], stored["layerKey"]))
+                await oc.commit()
+        except Exception as exc:  # noqa: BLE001 — the lookup works without it, only slower; say so in the log
+            log.warning("calc_key_index_failed", layer_id=stored["layer"], error=str(exc)[:200])
+    log.info("layer_field_mutation", action="calc", layer_id=layer_id, field_key=target_key,
+             op=(stored or {}).get("op"), actor=str(user.id))
+    # `rows`: how many existing records the new calculation has not been applied to yet (Recalculate)
+    return {**_to_camel(row), "rowsToRecalculate": rows if stored is not None else 0}
+
+
+@router.post(
+    "/layers/{layer_id}/recalculate",
+    summary="Recompute every calculated field on every record (admin or layer owner)",
+)
+async def recalculate_layer(
+    layer_id: str,
+    conn: AsyncConnection = Depends(get_db),
+    claims: dict | None = Depends(_validated_claims),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    await _validate_slot(conn, layer_id)
+    await _assert_can_manage(claims, user, layer_id)
+    async with conn.cursor() as cur:
+        await cur.execute("SELECT 1 FROM platform.layer_fields WHERE layer_id = %s AND active AND calc_mode = 'always' "
+                          "LIMIT 1", (layer_id,))
+        if await cur.fetchone() is None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                                detail="this layer has no field calculated on every save; nothing to recalculate")
+    # Every record is rewritten through the validate trigger, which recomputes the calculations ('always'
+    # ones; 'on_create' ones belong to the record once created). Each row's version moves on, so a crew
+    # holding an unsynced edit to one of them is asked to choose when it syncs.
+    try:
+        async with conn.cursor() as cur:
+            await set_audit_context(cur, user, "recalculate")
+            await cur.execute("SELECT 1 FROM platform.layer_fields WHERE layer_id = %s AND active "
+                              "AND calc ->> 'op' = 'number' LIMIT 1", (layer_id,))
+            numbered = await cur.fetchone() is not None
+            if numbered:
+                # ft4: a running number fills the records that have none, in the order they were made (objectid),
+                # so the records are rewritten one by one in that order rather than in one statement
+                await cur.execute(sql.SQL("SELECT id FROM {tbl} ORDER BY objectid").format(tbl=_slot_table(layer_id)))
+                ids = [r[0] for r in await cur.fetchall()]
+                await cur.executemany(
+                    sql.SQL("UPDATE {tbl} AS t SET props = t.props, updated_by = %s, updated_at = now() "
+                            "WHERE t.id = %s").format(tbl=_slot_table(layer_id)),
+                    [(str(user.id), i) for i in ids],
+                )
+                updated = len(ids)
+            else:
+                await cur.execute(
+                    sql.SQL("UPDATE {tbl} AS t SET props = t.props, updated_by = %s, updated_at = now()").format(
+                        tbl=_slot_table(layer_id)),
+                    (str(user.id),),
+                )
+                updated = cur.rowcount
+        await conn.commit()
+    except pg_errors.CheckViolation as e:
+        # a record whose computed value breaks a rule refuses, and the whole run rolls back
+        await conn.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"nothing was changed: a record refused the recalculation ({str(e).splitlines()[0][:200]})",
+        )
+    await admin_audit.record(
+        conn, actor_id=user.id, action="layer_recalculated", target_type="layer", target_id=layer_id,
+        detail={"rows": updated},
+    )
+    await conn.commit()
+    log.info("layer_recalculate", layer_id=layer_id, rows=updated, actor=str(user.id))
+    return {"layerId": layer_id, "rows": updated}
 
 
 # --- fork 7: author-time impact preview -----------------------------------------
@@ -849,6 +1156,14 @@ def _violation_cond(data_type: str, c: dict, params: dict) -> str | None:
             sub.append("(props ->> %(vkey)s)::date < %(vmin)s::date"); params["vmin"] = c["min"]
         if "max" in c:
             sub.append("(props ->> %(vkey)s)::date > %(vmax)s::date"); params["vmax"] = c["max"]
+    elif data_type == "datetime":
+        # The one stored spelling (V123), matched before the cast so a stray value never errors it.
+        guard = ("jsonb_typeof(props -> %(vkey)s) = 'string' AND (props ->> %(vkey)s) ~ "
+                 "'^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'")
+        if "min" in c:
+            sub.append("(props ->> %(vkey)s)::timestamptz < %(vmin)s::timestamptz"); params["vmin"] = c["min"]
+        if "max" in c:
+            sub.append("(props ->> %(vkey)s)::timestamptz > %(vmax)s::timestamptz"); params["vmax"] = c["max"]
     elif data_type == "text":
         guard = "jsonb_typeof(props -> %(vkey)s) = 'string'"
         if "minLength" in c:
@@ -1002,7 +1317,9 @@ _TYPE_ALIASES: dict[str, str] = {
     "tinyint": "number", "smallint": "number", "mediumint": "number", "bigint": "number",  # GeoPackage ints
     "short_integer": "number", "long_integer": "number", "biginteger": "number",          # our subtype names
     "int16": "number", "int32": "number", "int64": "number",
-    "date": "date", "datetime": "date",
+    # The GeoPackage doors read this table too: a `TIMESTAMP` column there is a date-and-time field, and
+    # its times with no zone are read as UTC, as the standard's own DATETIME is (gpkg_types.TIME_ZONE).
+    "date": "date", "datetime": "datetime", "timestamp": "datetime",
     "boolean": "boolean", "bool": "boolean",
     "coded": "coded", "domain": "coded", "picklist": "coded", "enum": "coded",
 }
@@ -1062,7 +1379,7 @@ def _csv_typed(row: dict[str, str], canon: str) -> tuple[dict | None, Any, str]:
             constraints["min"] = _csv_num(row["min"])
         if (row.get("max") or "").strip():
             constraints["max"] = _csv_num(row["max"])
-    elif canon == "date":
+    elif canon in ("date", "datetime"):
         if (row.get("min") or "").strip():
             constraints["min"] = row["min"].strip()
         if (row.get("max") or "").strip():
@@ -1130,10 +1447,6 @@ _GPKG_GEOMETRY_TYPES = frozenset({
 })
 
 
-def _sqlite_has_table(con: sqlite3.Connection, name: str) -> bool:
-    return con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
-
-
 def _sanitize_key(name: str) -> str:
     """Derive a valid field_key from a SOURCE column name (machine-derived, unlike CSV where the user
     authors it): lowercase, non-[a-z0-9_] -> _, ensure it starts with a letter, cap at 63. Collisions fall out
@@ -1175,128 +1488,86 @@ def _renamed_from(name: str) -> str | None:
     return name if _slugify_key(name) in _SRC_RENAMED_KEYS else None
 
 
-def _geopackage_to_drafts(data: bytes) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """GeoPackage adapter: read the .gpkg (SQLite) schema fully IN MEMORY (sqlite3.deserialize — never a temp
-    file) -> (format-neutral drafts, seed metadata). Single importable table (v1); skips the geometry column +
-    the integer PK; reads the optional Schema extension for labels + range constraints; flags enum columns as
-    coded. The metadata (geometry family / srid / feature count — decision-add-from-file.md §4.1) seeds the
-    add-from-file wizard; the layer-bound schema import ignores it. Raises HTTPException for not-a-gpkg /
-    multi-table / empty."""
-    con = sqlite3.connect(":memory:")
+async def _geopackage_to_drafts(data: bytes) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """GeoPackage adapter: the .gpkg's schema -> (format-neutral drafts, seed metadata). Single importable
+    table (v1); skips the geometry column + the integer PK; reads the optional Schema extension for labels +
+    range constraints; flags enum columns as coded. The metadata (geometry family / srid / feature count —
+    decision-add-from-file.md §4.1) seeds the add-from-file wizard; the layer-bound schema import ignores it.
+    Raises HTTPException for not-a-gpkg / multi-table / empty.
+
+    The file is read in a process of its own, with a time, CPU and memory limit (gpkg_process); this
+    process never opens it."""
     try:
-        try:
-            con.deserialize(data)
-            con.execute("PRAGMA schema_version")  # forces a read -> raises if not a real SQLite db
-        except sqlite3.DatabaseError:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                                detail="not a readable GeoPackage (SQLite) file")
-        gpkg_guard.guard(con, gpkg_guard.PREVIEW_BUDGET_OPS)  # read-only, untrusting, budgeted (K1)
-        if not _sqlite_has_table(con, "gpkg_contents"):
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                                detail="not a GeoPackage (no gpkg_contents table)")
-        gpkg_guard.require_plain_table(con, "gpkg_contents")
-        names = [r[0] for r in con.execute(
-            "SELECT table_name FROM gpkg_contents WHERE data_type IN ('features','attributes') ORDER BY table_name")]
-        if not names:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                                detail="the GeoPackage has no feature or attribute tables")
-        if len(names) > 1:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"this GeoPackage has multiple tables ({', '.join(names)}) — v1 imports a single-table GeoPackage",
-            )
-        tbl = names[0]
-        gpkg_guard.require_plain_table(con, tbl)  # a view / virtual table / generated column is refused (K1)
-        q = '"' + tbl.replace('"', '""') + '"'  # identifier-quote the (file-derived) table name
+        facts = await gpkg_process.schema(data)
+    except gpkg_process.Busy:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=gpkg_process.BUSY_SENTENCE)
+    except gpkg_process.Refused as exc:
+        detail = gpkg_process.sentence(exc.code) or {
+            "no_contents": "not a GeoPackage (no gpkg_contents table)",
+            "no_tables": "the GeoPackage has no feature or attribute tables",
+            "multiple_tables": (f"this GeoPackage has multiple tables ({', '.join(exc.names)}) — "
+                                "v1 imports a single-table GeoPackage"),
+        }.get(exc.code, "not a readable GeoPackage (SQLite) file")
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=detail)
+    geomcols = facts["geomcols"]
+    labels: dict[str, Any] = facts["labels"]
+    col_constraint: dict[str, Any] = facts["col_constraint"]
+    constraint_defs: dict[str, tuple] = {k: tuple((list(v) + [None, None, None])[:3])
+                                         for k, v in facts["constraint_defs"].items()}
+    gname = facts["gtype_name"]
+    family = FAMILY_BY_GPKG_NAME.get(gname.lower()) if isinstance(gname, str) else None  # generic 'geometry' → None
+    srs = facts["srs_id"]
+    srid = int(srs) if (type(srs) is int or (isinstance(srs, str) and srs.strip().isdigit())) and int(srs) > 0 else None
+    count = facts["count"] if type(facts["count"]) is int else None
 
-        geomcols: set[str] = set()
-        family: str | None = None
-        srid: int | None = None
-        if _sqlite_has_table(con, "gpkg_geometry_columns"):
-            gpkg_guard.require_plain_table(con, "gpkg_geometry_columns")
-            try:
-                gc_rows = con.execute(
-                    "SELECT column_name, geometry_type_name, srs_id FROM gpkg_geometry_columns WHERE table_name=?",
-                    (tbl,)).fetchall()
-            except sqlite3.OperationalError:
-                # A minimal gpkg_geometry_columns (e.g. our own schema-only export) lacks the spec columns —
-                # the geometry-column SET still matters for field skipping; family/srid just stay unknown.
-                gc_rows = [(r[0], None, None) for r in con.execute(
-                    "SELECT column_name FROM gpkg_geometry_columns WHERE table_name=?", (tbl,))]
-            geomcols = {r[0] for r in gc_rows}
-            if gc_rows:
-                family = FAMILY_BY_GPKG_NAME.get((gc_rows[0][1] or "").lower())  # generic 'geometry' → None
-                srid = int(gc_rows[0][2]) if gc_rows[0][2] is not None and int(gc_rows[0][2]) > 0 else None
-
-        # Optional Schema extension: friendly labels + per-column constraint name.
-        labels: dict[str, str] = {}
-        col_constraint: dict[str, str] = {}
-        if _sqlite_has_table(con, "gpkg_data_columns"):
-            gpkg_guard.require_plain_table(con, "gpkg_data_columns")
-            for r in con.execute(
-                "SELECT column_name, title, name, constraint_name FROM gpkg_data_columns WHERE table_name=?", (tbl,)):
-                if r[1] or r[2]:
-                    labels[r[0]] = r[1] or r[2]
-                if r[3]:
-                    col_constraint[r[0]] = r[3]
-        constraint_defs: dict[str, tuple] = {}
-        if _sqlite_has_table(con, "gpkg_data_column_constraints"):
-            gpkg_guard.require_plain_table(con, "gpkg_data_column_constraints")
-            for r in con.execute(
-                "SELECT constraint_name, constraint_type, min, max FROM gpkg_data_column_constraints"):
-                constraint_defs.setdefault(r[0], (r[1], r[2], r[3]))  # first row per name: (type, min, max)
-
-        drafts: list[dict[str, Any]] = []
-        for info in con.execute(f"PRAGMA table_info({q})").fetchall():
-            col, sqltype, notnull, pk = info[1], info[2], info[3], info[5]
-            base = re.sub(r"\(.*\)", "", sqltype or "").strip().lower()  # strip TEXT(50) etc.
-            if col in geomcols or base in _GPKG_GEOMETRY_TYPES:
-                continue  # geometry column (registered OR detected by type name) — never an attribute field
-            canon = _normalize_type(base)
-            if pk and canon == "number":
-                continue  # the integer primary key (fid / OID) — a system column, not an attribute
-            data_type = sqltype or ""
-            constraints: dict[str, Any] | None = None
-            cname = col_constraint.get(col)
-            if cname and cname in constraint_defs:
-                ctype, cmin, cmax = constraint_defs[cname]
-                if ctype == "enum":
-                    data_type = "coded"  # flag for manual domain binding (fork 2); the core emits 'coded'
-                elif ctype == "range" and canon == "number":
-                    c: dict[str, Any] = {}
-                    if cmin is not None:
-                        c["min"] = cmin
-                    if cmax is not None:
-                        c["max"] = cmax
-                    constraints = c or None
-            else:
-                data_type = canon or data_type  # let the core's _normalize_type decide / error
-            drafts.append({
-                "field_key": _sanitize_key(col),
-                "_renamed_from": _renamed_from(col),
-                "label": labels.get(col) or col,
-                "data_type": "coded" if data_type == "coded" else (canon or sqltype or ""),
-                "required": bool(notnull),
-                "default_value": None, "default_kind": "constant", "constraints": constraints,
-                # subtype from the ORIGINAL sqlite type (SMALLINT/MEDIUMINT/FLOAT/DOUBLE) — canon has collapsed
-                # it to 'number'. None for coded / non-numeric.
-                "numeric_subtype": _normalize_subtype(base) if (canon == "number" and data_type != "coded") else None,
-            })
-        try:
-            count: int | None = con.execute(f"SELECT count(*) FROM {q}").fetchone()[0]
-        except sqlite3.Error:
-            count = None
-        meta = {"geometry": family, "geometryCounts": ({family: count} if family and count is not None else {}),
-                "featureCount": count, "detectedSrid": srid}
-        return drafts, meta
-    except gpkg_guard.UnsafeGeoPackage as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
-    except sqlite3.OperationalError as exc:
-        if gpkg_guard.is_budget_stop(exc):
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=gpkg_guard.TOO_COSTLY)
-        raise
-    finally:
-        con.close()
+    drafts: list[dict[str, Any]] = []
+    # A column declared wider than 32 bits whose values need the width becomes a decimal number
+    # (a long whole number holds 32 bits; a twelve-digit parcel number does not fit one).
+    wide = facts["wide"]
+    for info in facts["table_info"]:
+        if len(info) < 6 or not isinstance(info[1], str):
+            continue
+        col, sqltype, notnull, pk = info[1], info[2], info[3], info[5]
+        base = gpkg_types.base_name(sqltype)  # TEXT(50) -> text
+        if col in geomcols or base in _GPKG_GEOMETRY_TYPES:
+            continue  # geometry column (registered OR detected by type name) — never an attribute field
+        # The one reading of a GeoPackage's type names, shared with the bulk import. This door
+        # once read the names through the field-list aliases alone, which take DATETIME for a
+        # date (a day): every row holding a time was then refused.
+        canon, subtype = gpkg_types.column_type(sqltype)
+        if pk and canon == "number":
+            continue  # the integer primary key (fid / OID) — a system column, not an attribute
+        data_type = sqltype or ""
+        constraints: dict[str, Any] | None = None
+        cname = col_constraint.get(col)
+        if cname and cname in constraint_defs:
+            ctype, cmin, cmax = constraint_defs[cname]
+            if ctype == "enum":
+                data_type = "coded"  # flag for manual domain binding (fork 2); the core emits 'coded'
+            elif ctype == "range" and canon == "number":
+                c: dict[str, Any] = {}
+                if cmin is not None:
+                    c["min"] = cmin
+                if cmax is not None:
+                    c["max"] = cmax
+                constraints = c or None
+        else:
+            data_type = canon or data_type  # let the core's _normalize_type decide / error
+        drafts.append({
+            "field_key": _sanitize_key(col),
+            "_renamed_from": _renamed_from(col),
+            "label": labels.get(col) or col,
+            "data_type": "coded" if data_type == "coded" else (canon or sqltype or ""),
+            "required": bool(notnull),
+            "default_value": None, "default_kind": "constant", "constraints": constraints,
+            # subtype from the ORIGINAL sqlite type (SMALLINT/MEDIUMINT/FLOAT/DOUBLE) — canon has collapsed
+            # it to 'number'. None for coded / non-numeric.
+            "numeric_subtype": (("double" if col in wide else subtype)
+                                if (canon == "number" and data_type != "coded") else None),
+        })
+    meta = {"geometry": family, "geometryCounts": ({family: count} if family and count is not None else {}),
+            "featureCount": count, "detectedSrid": srid}
+    return drafts, meta
 
 
 # --- Esri XML Workspace adapter (decision-schema-import.md §8) ------------------------------------
@@ -1307,7 +1578,12 @@ _ESRI_TYPE_MAP: dict[str, str] = {
     "esriFieldTypeString": "text",
     "esriFieldTypeInteger": "number", "esriFieldTypeSmallInteger": "number",
     "esriFieldTypeBigInteger": "number", "esriFieldTypeDouble": "number", "esriFieldTypeSingle": "number",
-    "esriFieldTypeDate": "date",
+    # An Esri Date may or may not hold a time of day, and a field list carries no values to tell, so it
+    # makes a day field (a person can make a date-and-time field by hand). The two newer types say what
+    # they hold. A TimestampOffset's offset is not kept: the field stores the instant, in UTC. TimeOnly
+    # has no type here and is skipped like the system types.
+    "esriFieldTypeDate": "date", "esriFieldTypeDateOnly": "date",
+    "esriFieldTypeTimestampOffset": "datetime",
 }
 # esriFieldType* -> our numeric subtype (BigInteger has no 64-bit subtype here -> long).
 _ESRI_SUBTYPE_MAP: dict[str, str] = {
@@ -1590,7 +1866,7 @@ async def import_geopackage(
     if len(data) > MAX_FILE_BYTES:
         raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
                             detail=f"GeoPackage too large (max {MAX_FILE_BYTES // (1024 * 1024)} MB)")
-    drafts, _meta = await run_in_threadpool(_geopackage_to_drafts, data)  # no wizard to seed here; off the loop (K1)
+    drafts, _meta = await _geopackage_to_drafts(data)  # no wizard to seed here; read in its own process
     return await _run_field_import(conn, layer_id, drafts, commit=payload.commit, actor=str(user.id))
 
 
@@ -1661,7 +1937,23 @@ _INT32_MIN, _INT32_MAX = -2147483648, 2147483647
 
 
 def _new_sniff() -> dict[str, Any]:
-    return {"boolean": 0, "number": 0, "date": 0, "text": 0, "n": 0, "all_int": True, "fits32": True}
+    return {"boolean": 0, "number": 0, "date": 0, "datetime": 0, "text": 0, "n": 0,
+            "all_int": True, "fits32": True, "zoneless": False}
+
+
+def _sniff_text(a: dict[str, Any], s: str) -> None:
+    """A text value: a day (`YYYY-MM-DD` exactly), a date and time (ISO, `T` or a space between), or
+    text. A time with no zone of its own is noted, so the import can ask which zone the file means."""
+    if len(s) == 10 and _is_iso_date(s):
+        a["date"] += 1
+        return
+    shape = datetime_value.time_shape(s)
+    if shape is None:
+        a["text"] += 1
+        return
+    a["datetime"] += 1
+    if not shape:
+        a["zoneless"] = True
 
 
 def _sniff_json_value(a: dict[str, Any], v: Any) -> None:
@@ -1685,10 +1977,7 @@ def _sniff_json_value(a: dict[str, Any], v: Any) -> None:
     elif isinstance(v, (int, float)):
         a["number"] += 1
     elif isinstance(v, str):
-        if len(v) == 10 and _is_iso_date(v):
-            a["date"] += 1
-        else:
-            a["text"] += 1
+        _sniff_text(a, v)
     else:
         a["text"] += 1  # nested list/dict — no portable column type; text is the honest fallback
 
@@ -1704,7 +1993,7 @@ def _is_iso_date(s: str) -> bool:
 def _sniff_csv_cell(a: dict[str, Any], s: str) -> None:
     """Classify one CSV cell (a string) into the accumulator (blank cells don't count). Numbers are checked
     FIRST so '20230101' stays a number and '0'/'1' stay numbers (not booleans); dates are strict ISO
-    YYYY-MM-DD only (a datetime or a local format sniffs as text — safer than a wrong 'date')."""
+    YYYY-MM-DD only, and dates and times ISO only (a local format sniffs as text — safer than a wrong type)."""
     s = s.strip()
     if not s or a["n"] >= _SNIFF_SAMPLE:
         return
@@ -1726,21 +2015,24 @@ def _sniff_csv_cell(a: dict[str, Any], s: str) -> None:
     if s.lower() in {"true", "false", "yes", "no", "t", "f", "y", "n"}:
         a["boolean"] += 1
         return
-    if len(s) == 10 and _is_iso_date(s):
-        a["date"] += 1
-        return
-    a["text"] += 1
+    _sniff_text(a, s)
 
 
 def _sniffed_type(a: dict[str, Any]) -> tuple[str, str | None]:
     """Accumulator → (data_type, numeric_subtype). One kind across every sampled value wins; mixed, or
     nothing sampled (all null/blank), falls back to text — the type a user can always widen from."""
-    kinds = [k for k in ("boolean", "number", "date", "text") if a[k]]
+    kinds = [k for k in ("boolean", "number", "date", "datetime", "text") if a[k]]
     if a["n"] == 0 or len(kinds) != 1:
         return "text", None
     if kinds[0] == "number":
         return "number", ("long_integer" if a["all_int"] and a["fits32"] else "double")
     return kinds[0], None
+
+
+def _sniffed_zoneless(a: dict[str, Any]) -> bool:
+    """True when the column types as a date and time and some of its times carry no zone: the import
+    must ask which zone they are in, or those rows are refused."""
+    return _sniffed_type(a)[0] == "datetime" and a["zoneless"]
 
 
 def _data_draft(name: str, data_type: str, subtype: str | None, *,
@@ -1822,7 +2114,8 @@ def _geojson_to_drafts(data: bytes) -> tuple[list[dict[str, Any]], dict[str, Any
                 _sniff_json_value(acc[k], v)
     drafts = [_data_draft(k, *_sniffed_type(acc[k])) for k in order]
     dominant = max(counts, key=counts.__getitem__) if counts else None
-    meta = {"geometry": dominant, "geometryCounts": counts, "featureCount": len(feats), "detectedSrid": 4326}
+    meta = {"geometry": dominant, "geometryCounts": counts, "featureCount": len(feats), "detectedSrid": 4326,
+            "zonelessTimes": [k for k in order if _sniffed_zoneless(acc[k])]}
     return drafts, meta
 
 
@@ -1852,7 +2145,8 @@ def _csvdata_to_drafts(text: str) -> tuple[list[dict[str, Any]], dict[str, Any]]
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"could not parse CSV: {e}")
     drafts = [_data_draft(h, *_sniffed_type(acc[h])) for h in headers]
     meta = {"geometry": "point", "geometryCounts": {"point": count}, "featureCount": count,
-            "detectedSrid": detected, "columns": headers, "xColumn": xcol, "yColumn": ycol}
+            "detectedSrid": detected, "columns": headers, "xColumn": xcol, "yColumn": ycol,
+            "zonelessTimes": [h for h in headers if _sniffed_zoneless(acc[h])]}
     return drafts, meta
 
 
@@ -1965,8 +2259,8 @@ async def preview_import(
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="csv_text is required for a CSV import")
         drafts = _csv_to_drafts(payload.csv_text)
     elif fmt == "geopackage":
-        drafts, meta = await run_in_threadpool(
-            _geopackage_to_drafts, _decode_b64(payload.payload_base64, MAX_FILE_BYTES, "GeoPackage"))
+        drafts, meta = await _geopackage_to_drafts(
+            _decode_b64(payload.payload_base64, MAX_FILE_BYTES, "GeoPackage"))
     elif fmt == "shapefile":
         drafts, meta = await run_in_threadpool(
             _shapefile_to_drafts, _decode_b64(payload.payload_base64, MAX_FILE_BYTES, "zipped Shapefile"))  # K5
@@ -2080,7 +2374,7 @@ async def export_fields_csv(
 _GPKG_APPLICATION_ID = 0x47504B47  # 'GPKG' — the OGC magic in the SQLite header (offset 68)
 _GPKG_USER_VERSION = 10300         # GeoPackage 1.3
 # our type -> GeoPackage column type (chosen so our importer reads it back unchanged).
-_GPKG_COL_TYPE = {"text": "TEXT", "number": "DOUBLE", "date": "DATE", "boolean": "BOOLEAN"}
+_GPKG_COL_TYPE = {"text": "TEXT", "number": "DOUBLE", "date": "DATE", "datetime": "DATETIME", "boolean": "BOOLEAN"}
 # a number SUBTYPE -> distinct gpkg/sqlite column type, so SHORT vs LONG vs FLOAT vs DOUBLE round-trips
 # (SMALLINT->short, MEDIUMINT->long; the importer's _normalize_subtype maps them back).
 _GPKG_SUBTYPE_COL = {"short_integer": "SMALLINT", "long_integer": "MEDIUMINT", "float": "FLOAT", "double": "DOUBLE"}

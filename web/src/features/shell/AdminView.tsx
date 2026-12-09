@@ -14,6 +14,7 @@ import {
   Layers,
   MapPin,
   Megaphone,
+  PackageOpen,
   Plug,
   Users,
 } from 'lucide-react'
@@ -58,6 +59,7 @@ const GROUPS: ReadonlyArray<{ label: string; items: RailItem[] }> = [
     items: [
       { to: 'health', label: 'Health', icon: Activity },
       { to: 'backups', label: 'Backups & recovery', icon: DatabaseBackup },
+      { to: 'export', label: 'Export everything', icon: PackageOpen },
       { to: 'maintenance', label: 'Maintenance', icon: BrushCleaning },
       { to: 'usage', label: 'Usage', icon: ChartNoAxesColumn },
     ],
@@ -83,7 +85,7 @@ const GROUPS: ReadonlyArray<{ label: string; items: RailItem[] }> = [
     items: [
       { to: 'basemap', label: 'Basemap', icon: Layers },
       { to: 'geocoders', label: 'Geocoders', icon: MapPin },
-      { to: 'database-sources', label: 'Database sources', icon: Database },
+      { to: 'database-sources', label: 'Data sources', icon: Database },
     ],
   },
 ]

@@ -25,6 +25,7 @@ from pydantic import BaseModel
 
 from .. import admin_audit
 from ..sqlsource import service as sql_pulls
+from ..websource import service as web_sources
 from ..auth import _validated_claims, get_current_user
 from ..authz import (
     _has_admin_role,
@@ -32,6 +33,7 @@ from ..authz import (
     transfer_object_owner,
 )
 from ..db import get_db
+from ..item_ids import UuidText, kind_path_id
 from ..models.user import User
 from ..org_settings import read_org_settings
 
@@ -72,7 +74,7 @@ class TransferTarget(BaseModel):
 
 
 class TransferRequest(BaseModel):
-    newOwnerId: str
+    newOwnerId: UuidText  # an account's id, kept in its standard spelling
 
 
 class TransferResult(BaseModel):
@@ -101,6 +103,10 @@ async def my_transfer_targets(
     return {"users": [TransferTarget(id=str(r[0]), display_name=r[1]) for r in rows]}
 
 
+# The item's id in its standard spelling when its kind is identified by a UUID.
+_item_id = kind_path_id(kinds=_ITEM_TABLES)
+
+
 async def _require_item(conn: AsyncConnection, item_type: str, item_id: str) -> None:
     """400 for an unknown item_type, 404 if the item isn't registered (binds item_id as a param)."""
     if item_type not in _ITEM_TABLES:
@@ -120,11 +126,11 @@ async def _require_item(conn: AsyncConnection, item_type: str, item_id: str) -> 
 )
 async def transfer_ownership(
     item_type: str,
-    item_id: str,
     payload: TransferRequest,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    item_id: str = Depends(_item_id),
 ) -> TransferResult:
     await _require_item(conn, item_type, item_id)
     object_ref = f"{_FGA_OBJECT_TYPE.get(item_type, item_type)}:{item_id}"
@@ -196,6 +202,10 @@ async def transfer_ownership(
         # layer. The successor receives an ordinary, editable copy (audited as sql_pull.deactivated_by_lifecycle).
         await sql_pulls.detach_layer_pull(conn, item_id, actor=user.id, previous_owner=previous_owner,
                                           new_owner=payload.newOwnerId)
+        # A layer kept up to date from a web address keeps its source, which holds no credential: the
+        # source is paused and becomes the new owner's, who sets its schedule again.
+        await web_sources.follow_layer_owner(conn, item_id, actor=user.id, previous_owner=previous_owner,
+                                             new_owner=payload.newOwnerId)
     if item_type in _OWNER_ID_TABLES:
         async with conn.cursor() as cur:
             await cur.execute(

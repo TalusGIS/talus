@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 
 import { ApiError, fetchLayerEditing, setLayerEditing } from '@/lib/api'
 import type { EditOps, LayerEditing } from '@/lib/api'
@@ -26,9 +26,13 @@ export default function EditingToggle({
   layerId,
   accessToken,
   onChange,
+  note,
 }: {
   layerId: string
   accessToken: string
+  /** A sentence shown under the heading, before the switch: why editing cannot be turned on here,
+   * when something outside this section holds the layer read-only. */
+  note?: ReactNode
   /** Called with the saved master-switch value after a successful toggle (e.g. a future catalog read-only indicator). */
   onChange?: (value: boolean) => void
 }) {
@@ -79,6 +83,7 @@ export default function EditingToggle({
   return (
     <section className="modal__section">
       <p className="modal__section-title">Editing</p>
+      {note !== undefined && note !== null && <p className="modal__muted">{note}</p>}
       {value === null && error === null ? (
         <p className="modal__muted">Loading…</p>
       ) : (

@@ -117,6 +117,40 @@ thumbnails or file chips; "+N more — view in details" and the **Details** icon
 
 Up to 10 conditions; **is between** counts as two. The attribute table's filter is the same filter.
 
+The filter also applies in Talus Field (Talus+): on the map, in Search and in the Inbox. A filter decides what shows,
+not who may see it: anyone who can see the layer can clear it in the portal, and a Talus Field pack holds every feature
+in its area.
+
+## Set up an inbox for Talus Field
+
+An inbox is a list in Talus Field (Talus+) of the records a crew should work through, such as the tasks assigned to the
+person holding the phone. It belongs to the layer, so it shows on every Field-ready map that holds the layer.
+
+1. Select the layer and open **Form**. You need manage rights on the layer.
+2. Under **Inboxes**, choose **+ Inbox**, name it, and choose **Edit**.
+3. Add conditions: a field, an operator (**is**, **is any of**, **is filled in**, **is empty**, or **is the signed-in
+   person** for a text or picklist field that holds usernames) and a value. A record is listed when every condition
+   holds.
+4. Optionally choose **Order by**, for example a due date, earliest first, and a **Second line** to show under each
+   record's name.
+5. Choose **Save**.
+
+Up to 5 inboxes per layer and 5 conditions per inbox. Conditions use text, picklist and yes/no fields. An inbox is not a
+permission: anyone who can see the layer can see every record on it.
+
+## Show related records in Talus Field
+
+When a layer on a Field-ready map has a relate to a table (`guide-layers.md`, **Relate a layer to a table**), Talus Field
+(Talus+) shows the related records on each feature's sheet: a hydrant's inspections under the hydrant, for example.
+Nothing is set up on the map itself:
+
+- Share the table with the crew, as you share the layer. Someone who cannot see the table gets no section for it, and
+  is not told the relate exists. Someone who can see the table but not the layer gets nothing of the table from a pack.
+- For the crew to add records, turn on editing for the table and leave **Add features** on (**Manage** →
+  **Settings**). Editing and deleting a record follow the table's own settings, not the layer's.
+- A pack carries only the table's records that belong to a feature in the pack, not the whole table. A relate added
+  after a pack was built reaches the phone when the pack is rebuilt.
+
 ## Set the zooms a layer is drawn at
 
 A layer can be drawn only between two zooms: parcels from street level in, for example, or city limits only when

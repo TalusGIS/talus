@@ -17,7 +17,103 @@ or follow `https://github.com/TalusGIS/talus/releases.atom`. Security fixes go t
 
 ---
 
-## The standard procedure
+## The upgrade command
+
+Releases after v1.2.0 carry a command that does the upgrade for you and puts the old release back if the new
+one fails its check. Take the backup first (rule zero), then run it from the install folder:
+
+```
+sudo scripts/talus-upgrade.sh /path/to/talus-X.Y.Z.tar.gz
+```
+
+If you installed with `git clone`, give it the release's tag in place of a tarball:
+
+```
+sudo scripts/talus-upgrade.sh vX.Y.Z
+```
+
+On a server with Talus+, add the bundle for the new release to either form:
+
+```
+sudo scripts/talus-upgrade.sh /path/to/talus-X.Y.Z.tar.gz --plus /path/to/talus-plus-X.Y.Z.tar.gz
+```
+
+**The first time.** A server on v1.2.0 or earlier does not have the command yet, so run the new release's copy
+from the install folder (`talus/` is your install folder). This once, you are running the new release's own
+script before anything has checked it, so check it yourself first: compare `sha256sum talus-X.Y.Z.tar.gz`, or on
+a git checkout `git rev-parse vX.Y.Z^{commit}`, with the value on the release's page. From a tarball, unpack the
+new release beside the install:
+
+```
+mkdir talus-X.Y.Z && tar xzf talus-X.Y.Z.tar.gz -C talus-X.Y.Z --strip-components 1
+cd talus && sudo ../talus-X.Y.Z/scripts/talus-upgrade.sh
+```
+
+On a git checkout, take the one file from the new tag:
+
+```
+cd talus && git fetch --tags && git show vX.Y.Z:scripts/talus-upgrade.sh > ../talus-upgrade.sh
+sudo bash ../talus-upgrade.sh vX.Y.Z
+```
+
+**What it does, in order:**
+
+1. **Asks whether the release is the real one.** Before anything from the release is unpacked or run, it shows
+   the tarball's SHA-256 (on a git checkout, the tag's commit) and asks you to confirm it against the release's
+   page, which shows the checksum beside `talus-X.Y.Z.tar.gz` and the commit beside the tag. Give
+   `--sha256 <checksum>` or `--commit <commit>` and it compares for you and refuses on a mismatch.
+2. **Checks, changing nothing.** The server must pass `scripts/talus-doctor.sh` as it is, and its sign-in page
+   must answer. The release must be
+   newer than the one installed. On Talus+ the bundle must be signed, intact and built for that release. The
+   release's images are fetched while the old release keeps serving. The safety copy must fit on the disk. It
+   then shows its plan and asks before it starts.
+3. **Stops the services and takes a safety copy:** the install folder with `.env`, and the database, sign-in and
+   authorization volumes, into one folder beside the install that only root can read.
+4. **Upgrades:** puts the release in place, runs the installer with the flags the server was installed with, and
+   applies the Talus+ bundle.
+5. **Checks the result:** the doctor passes, the sign-in service answers, the database is at the release's last
+   migration, and the api runs the image the release names.
+6. **If the installer, the bundle or the check fails,** it puts the copy back, starts the old release, tells you
+   why the new one was not kept, and keeps the failed run's output for a support request.
+
+**What to know before you run it:**
+
+- **The portal is down from step 3 until the end.** On a small server that is about a minute. A large database
+  takes longer to copy, and a release that fails its check is given up to five minutes to come up before the
+  old one is put back.
+- **The safety copy is not a backup.** It is on the same disk as the server. Rule zero still applies.
+- **Going back loses what was entered in between:** anything saved after the new release started and before the
+  copy was put back.
+- **Stored files (photos, rasters, backups) are not copied.** An upgrade does not change them. A file added in
+  between stays on disk, and a file deleted in between stays deleted. Add `--with-files` to copy them too, if
+  you have the disk.
+- **The server still needs to reach the image registry.** Docker fetches the release's images as it does on an
+  install. The command downloads nothing else, except on a git checkout, where it fetches the tag from the
+  checkout's own remote if the tag is not there yet.
+- **On a git checkout, every tracked file becomes the release's.** If you changed a tracked file, the command
+  lists it before it asks, and your version stays in the safety copy.
+- **Ctrl-C asks it to stop:** the step in progress finishes, then the old release is put back. If your session
+  drops, the work carries on without it, and the log beside the copy says how it ended.
+- **Going back later.** The copy is kept until the next upgrade. `sudo scripts/talus-upgrade.sh --rollback` puts
+  it back, after telling you that everything entered since the upgrade will be lost.
+- **The copy holds your databases and `.env`.** The command prints where it is and how large. If a backup tool
+  copies that part of the disk, it will carry the copy with it. Remove the copy with the `rm` line the command
+  prints once you are sure of the new release.
+- `--no-rollback` leaves a failed release in place for inspection; `--yes` skips both questions, so use it only
+  together with `--sha256` or `--commit`, or after checking the release yourself.
+- **After `--no-rollback` and a repair by hand,** every later upgrade stops with *"an earlier upgrade did not
+  finish"*. That notice is the file `.talus-upgrade-in-progress` in the install folder. Once the server passes
+  `scripts/talus-doctor.sh`, delete that file and run the upgrade again. Going back instead puts the server as it was
+  when that upgrade began, and anything entered since is lost.
+
+**When the command does not apply,** it says so and changes nothing. Use the procedure below if the server was
+installed without the portal, or if it does not pass the doctor before the upgrade.
+
+---
+
+## The standard procedure, by hand
+
+These are the same steps the command takes, without the safety copy or the way back.
 
 1. **Back up** (rule zero above). Confirm the `ok` row / non-zero dump before proceeding.
 2. **Put the new release in place.** Your install directory is a checkout or unpacked
@@ -43,9 +139,9 @@ or follow `https://github.com/TalusGIS/talus/releases.atom`. Security fixes go t
      when you install without a DNS name, to publish the sign-in service on `:8443`) — it is *yours*, not the
      release's, and without the exclude this step deletes it and the next upgrade breaks
      sign-in. Boxes without the file are unaffected by the exclude.
-3. **Re-run the installer with the same flags you installed with.** Forgotten which?
-   `.env` records them: `grep TALUS_INSTALL_MODE .env` (e.g. `clean,edge,tls-internal` ⇒
-   `./install.sh --edge --tls-internal`).
+3. **Re-run the installer as root, with the same flags you installed with.** Forgotten which?
+   `.env` records them: `sudo grep TALUS_INSTALL_MODE .env` (e.g. `clean,edge,tls-internal` ⇒
+   `sudo ./install.sh --edge --tls-internal`).
    The installer is an upgrader by design: it applies any new database migrations, recreates
    what changed, and **never rotates your admin credential or secrets**.
    The installer also **applies the release's realm settings** to your sign-in
@@ -66,6 +162,45 @@ A normal upgrade takes **well under a minute** of installer time; the backup is 
 ---
 
 ## Per-version notes
+
+### Upgrading to v1.3.0
+
+- **From 1.1.0, 1.1.1, 1.1.2, 1.1.3 or 1.2.0, with `scripts/talus-upgrade.sh` (first time: the new release's copy) or by
+  the standard procedure above.** This release adds seven database migrations, applied after the safety copy or the
+  backup. The upgrade pulls a new api image.
+- **Talus+ needs the 1.3.0 bundle.** Apply it as step 2 of **Talus+ installs** below; an earlier bundle is refused.
+- **OGC API Features serves each field as its own property.** Re-point anything that read `properties.props`.
+- **Edit history rows without a name.** Only for an installation that ran database pulls (see the release notes).
+  Both queries only read. Run them in `psql` on the main database
+  (`docker compose exec -T postgres psql -U talus -d talusgis`). How many history rows have no name, by table (the
+  layer registry's table is left out: its rows lack a name for another reason):
+
+  ```sql
+  SELECT t.table_name AS audit_table,
+         (xpath('/row/n/text()', query_to_xml(format(
+            'SELECT count(*) AS n FROM audit.%I WHERE changed_by IS NULL', t.table_name),
+            false, true, '')))[1]::text::bigint AS rows_without_a_name
+  FROM information_schema.tables t
+  WHERE t.table_schema = 'audit' AND t.table_type = 'BASE TABLE'
+    AND t.table_name <> 'layer_registry_audit'
+    AND EXISTS (SELECT 1 FROM information_schema.columns c
+                WHERE c.table_schema = 'audit' AND c.table_name = t.table_name AND c.column_name = 'changed_by')
+  ORDER BY 2 DESC, 1;
+  ```
+
+  Then, for a table the first query names (put its name in place of `tal_xxxxxxxx_audit`), the rows, with the editor
+  read from the row itself where it has one (an insert or an update; for a delete that name is not kept):
+
+  ```sql
+  SELECT a.audit_id, a.changed_at, a.operation, a.asset_id, u.username AS editor_named_by_the_row
+  FROM audit.tal_xxxxxxxx_audit a
+  LEFT JOIN platform.users u ON u.id::text = a.after_row->>'updated_by'
+  WHERE a.changed_by IS NULL
+  ORDER BY a.changed_at;
+  ```
+
+  Neither query can say which rows this fault caused: a row without a name can also come from a change made outside
+  Talus. No history row is rewritten by the upgrade.
 
 ### Upgrading to v1.2.0
 
@@ -129,9 +264,10 @@ A normal upgrade takes **well under a minute** of installer time; the backup is 
   appends the ones it can safely generate, and **prints a warning with remediation steps**
   for any it must not invent (a value that has to match existing state). Read the
   installer's output — a printed warning is an action item, not noise.
-- **Downgrades are not supported.** The path backwards is your pre-upgrade backup (and
-  hypervisor snapshot, if you took one) — which is why rule zero exists.
-- **Before and after:** `scripts/talus-doctor.sh` (read-only) prints a one-page report — services,
+- **Downgrades are not supported.** The path backwards is the upgrade command's safety copy while it is
+  kept (`--rollback`, above), your pre-upgrade backup, or a hypervisor snapshot if you took one — which is
+  why rule zero exists.
+- **Before and after:** `sudo scripts/talus-doctor.sh` (read-only) prints a one-page report — services,
   disk, clock, edge, certificate, migration head, last backup. Run it before you start, so you know
   the install was healthy going in, and again at the end; a FAIL line says what to do.
 

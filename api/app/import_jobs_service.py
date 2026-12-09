@@ -19,7 +19,6 @@ import math
 import os
 import re
 import shutil
-import sqlite3
 import stat
 import tempfile
 import zipfile
@@ -30,7 +29,7 @@ import structlog
 from fastapi import HTTPException, status
 from psycopg import AsyncConnection
 
-from . import gpkg_guard
+from . import datetime_value, gpkg_guard, gpkg_process, gpkg_types
 from .config import settings
 from .file_ingest import srid_from_prj
 
@@ -99,6 +98,11 @@ _KML_SKIPPED = frozenset({"GroundOverlay", "ScreenOverlay", "PhotoOverlay", "Net
 
 # SHP shapeType -> Talus geometry family (pyshp constants; %10 folds Z/M variants)
 _SHP_FAMILY = {1: "point", 8: "point", 3: "line", 5: "polygon"}
+
+# Columns left out of an import are named back to the uploader: a bounded list of bounded names.
+_LEFT_OUT_MAX = 50
+_LEFT_OUT_NAME_MAX = 100
+
 _GPKG_FAMILY = {
     "POINT": "point", "MULTIPOINT": "point",
     "LINESTRING": "line", "MULTILINESTRING": "line",
@@ -133,6 +137,37 @@ def job_dir(job_id: str) -> str:
     return os.path.join(staging_root(), str(job_id))
 
 
+# The zone a job's file's zoneless times are in, as the importer chose it, kept beside the staged
+# file for that job alone and gone when the staging folder is reaped. Only a GeoJSON or CSV job has
+# one: a GeoPackage's are UTC by its standard, and the formats unpacked into the folder (a zipped
+# Shapefile, a KMZ) never read it, so a member of an archive cannot pose as it.
+_ZONE_FILE = ".time_zone"
+ZONE_FORMATS = ("geojson", "csv")
+
+
+def write_job_zone(jail: str, name: str) -> None:
+    with open(os.path.join(jail, _ZONE_FILE), "w", encoding="utf-8") as fh:
+        fh.write(name)
+
+
+def read_job_zone(jail: str, fmt: str):
+    """The job's zone, checked again as it is read; None when the importer gave none."""
+    if fmt == "gpkg":
+        return gpkg_types.TIME_ZONE
+    path = os.path.join(jail, _ZONE_FILE)
+    if fmt not in ZONE_FORMATS or not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as fh:
+        name = fh.read(_ZONE_READ_MAX).strip()
+    try:
+        return datetime_value.zone_named(name)
+    except ValueError:
+        raise ValueError("the import's time zone could not be read") from None
+
+
+_ZONE_READ_MAX = 128
+
+
 def reap_staging(job_id: str) -> None:
     """Terminal-state cleanup — ALWAYS runs (completed/failed/canceled). Idempotent."""
     shutil.rmtree(job_dir(job_id), ignore_errors=True)
@@ -142,14 +177,6 @@ def reap_staging(job_id: str) -> None:
 
 def _reject(detail: str) -> HTTPException:
     return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=detail)
-
-
-def _sqlite_ident(name: str) -> str:
-    """Quote a SQLite identifier read OUT OF THE UPLOADED FILE (a GeoPackage's own table
-    name), doubling embedded quotes — the same treatment `layer_fields._geopackage_to_drafts`
-    already gives it. The blast radius is the attacker's own read-only in-file database, but
-    the two GPKG paths must not disagree on something like this (security-review note)."""
-    return '"' + str(name).replace('"', '""') + '"'
 
 
 def validate_and_extract_zip(zip_path: str, dest_dir: str) -> list[str]:
@@ -626,57 +653,73 @@ def sniff_shp(dir_path: str) -> tuple[list[dict[str, Any]], str, int | None, str
     return drafts, family, detected, shp
 
 
-def sniff_gpkg(path: str) -> tuple[list[dict[str, Any]], str, int | None, str]:
-    """(drafts, family, srid, table name) from a GeoPackage — stdlib sqlite3, read-only."""
+async def sniff_gpkg(path: str) -> tuple[list[dict[str, Any]], str, int | None, str]:
+    """(drafts, family, srid, table name) from a GeoPackage."""
+    return (await sniff_gpkg_columns(path))[:4]
+
+
+async def sniff_gpkg_columns(
+    path: str,
+) -> tuple[list[dict[str, Any]], str, int | None, str, list[dict[str, str]]]:
+    """`sniff_gpkg`, and the columns no field is made for, each with the reason, so the caller
+    can tell the person who uploaded the file.
+
+    A column's field type comes from its declared type by the one reading every GeoPackage door
+    shares (`gpkg_types`). The first cut read the names itself and knew `INT...` only: the
+    standard's `TINYINT`, `SMALLINT` and `MEDIUMINT`, which QGIS writes for an ordinary whole
+    number, became text fields, and then every row holding a number was refused.
+
+    The file is read in a process of its own, with a time, CPU and memory limit (gpkg_process);
+    this process never opens it."""
     try:
-        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-        try:
-            gpkg_guard.guard(con, gpkg_guard.PREVIEW_BUDGET_OPS)  # read-only, untrusting, budgeted (K1)
-            gpkg_guard.require_plain_table(con, "gpkg_geometry_columns")
-            row = con.execute(
-                "SELECT table_name, geometry_type_name, srs_id, column_name "
-                "FROM gpkg_geometry_columns LIMIT 1"
-            ).fetchone()
-            if row is None:
-                raise _reject("GeoPackage declares no feature layer (gpkg_geometry_columns empty)")
-            table, gtype, srs_id, geom_col = row
-            gpkg_guard.require_plain_table(con, table)  # a view / virtual table / generated column is refused
-            cols = con.execute(f"PRAGMA table_info({_sqlite_ident(table)})").fetchall()
-        finally:
-            con.close()
-    except HTTPException:
-        raise
-    except gpkg_guard.UnsafeGeoPackage as exc:
-        raise _reject(str(exc))
-    except sqlite3.Error as exc:
-        if gpkg_guard.is_budget_stop(exc):
-            raise _reject(gpkg_guard.TOO_COSTLY)
+        facts = await gpkg_process.sniff(path)
+    except gpkg_process.Busy:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=gpkg_process.BUSY_SENTENCE)
+    except gpkg_process.Refused as exc:
+        raise _reject(gpkg_process.sentence(exc.code) or (
+            "GeoPackage declares no feature layer (gpkg_geometry_columns empty)" if exc.code == "no_layer"
+            else "not a readable GeoPackage"))
+    table, gtype, srs_id, wide = facts["table"], facts["gtype"], facts["srs_id"], facts["wide"]
+    cols = [c for c in facts["cols"] if len(c) >= 6 and isinstance(c[1], str)]
+    if not isinstance(table, str):
         raise _reject("not a readable GeoPackage")
-    family = _GPKG_FAMILY.get((gtype or "").upper())
+    family = _GPKG_FAMILY.get(gtype.upper()) if isinstance(gtype, str) else None
     if family is None:
         raise _reject(f"unsupported GeoPackage geometry type ({gtype})")
     taken: set[str] = set()
     drafts = []
-    for _cid, name, ctype, _nn, _dflt, pk in cols:
-        if pk or name == geom_col:
+    left_out: list[dict[str, str]] = []
+    for _cid, name, ctype, _nn, _dflt, _pk in (c[:6] for c in cols):
+        if gpkg_types.is_binary(ctype):
+            # No field can hold it. Made a text field, as it once was, every row carrying a value
+            # was refused; leaving the one column out lets the rows in, and the caller says so.
+            left_out.append({"name": str(name)[:_LEFT_OUT_NAME_MAX], "reason": gpkg_types.BINARY_REASON})
             continue
-        ct = (ctype or "").upper()
-        if ct.startswith("INT"):
-            drafts.append(_draft(name, "number", taken, "long_integer"))
-        elif ct in ("REAL", "FLOAT", "DOUBLE"):
-            drafts.append(_draft(name, "number", taken, "double"))
-        elif ct == "DATE":
-            drafts.append(_draft(name, "date", taken))
-        elif ct.startswith("BOOL"):
-            drafts.append(_draft(name, "boolean", taken))
+        data_type, subtype = gpkg_types.column_type(ctype)
+        if data_type == "number":
+            drafts.append(_draft(name, "number", taken, "double" if name in wide else subtype))
+        elif data_type in ("date", "datetime", "boolean"):
+            # A date and time with no zone in a GeoPackage is UTC by the standard: never asked about.
+            drafts.append(_draft(name, data_type, taken))
         else:
-            drafts.append(_draft(name, "text", taken))
-    srid = int(srs_id) if srs_id and int(srs_id) > 0 else None
-    return drafts, family, srid, table
+            drafts.append(_draft(name, "text", taken))  # text, and any type name nothing here knows
+    # A CRS is a whole number, as the file may store it; anything else, or out of range, is no CRS
+    # (the publisher picks one).
+    if isinstance(srs_id, str) and srs_id.strip().isdigit():
+        srs_id = int(srs_id)
+    elif isinstance(srs_id, float) and srs_id.is_integer():
+        srs_id = int(srs_id)
+    srid = srs_id if type(srs_id) is int and 0 < srs_id < 2**31 else None
+    return drafts, family, srid, table, left_out[:_LEFT_OUT_MAX]
 
 
 def sniff_geojson(path: str) -> tuple[list[dict[str, Any]], str, int | None]:
-    """(drafts, family, 4326). Geometry family from the FIRST feature; field types from a sample
+    """(drafts, family, 4326): `sniff_geojson_columns` without the zoneless columns."""
+    return sniff_geojson_columns(path)[:3]
+
+
+def sniff_geojson_columns(path: str) -> tuple[list[dict[str, Any]], str, int | None, list[str]]:
+    """(drafts, family, 4326, the columns of dates and times holding a time with no zone). Geometry family from the FIRST feature; field types from a sample
     of every column's values, through the same sampler the data-table import uses. v1 bounds the
     sniff with a whole-file json.load behind a size guard; the stage-6 ijson streaming parser
     lifts the guard (the worker will share it). RFC 7946: GeoJSON is CRS84/4326 (the E4 P2 rule).
@@ -686,7 +729,8 @@ def sniff_geojson(path: str) -> tuple[list[dict[str, Any]], str, int | None]:
     the field validator — a null first (typed text, numbers refused), a decimal after a whole
     number, or a whole number past 32 bits (epoch milliseconds, the way an ArcGIS service writes
     a date in GeoJSON). The sampler skips nulls, recognises YYYY-MM-DD strings as dates, and
-    widens a number column to double when any value needs it."""
+    widens a number column to double when any value needs it. A column of ISO dates and times
+    (a `T` or a space between) makes a date-and-time field."""
     if os.path.getsize(path) > _SNIFF_GEOJSON_MAX:
         raise _reject(
             "GeoJSON over the current 512 MiB server-parse guard — convert to GeoPackage or "
@@ -705,7 +749,9 @@ def sniff_geojson(path: str) -> tuple[list[dict[str, Any]], str, int | None]:
     family = _GEOJSON_FAMILY.get(gtype)
     if family is None:
         raise _reject(f"unsupported GeoJSON geometry type ({gtype})")
-    from .routers.layer_fields import _MAX_IMPORT_FIELDS, _new_sniff, _sniff_json_value, _sniffed_type
+    from .routers.layer_fields import (
+        _MAX_IMPORT_FIELDS, _new_sniff, _sniff_json_value, _sniffed_type, _sniffed_zoneless,
+    )
 
     acc: dict[str, dict[str, Any]] = {}
     order: list[str] = []
@@ -728,7 +774,7 @@ def sniff_geojson(path: str) -> tuple[list[dict[str, Any]], str, int | None]:
     for name in order:
         data_type, subtype = _sniffed_type(acc[name])
         drafts.append(_draft(name, data_type, taken, subtype))
-    return drafts, family, 4326
+    return drafts, family, 4326, [name for name in order if _sniffed_zoneless(acc[name])]
 
 
 def _csv_open(path: str):
@@ -820,9 +866,14 @@ def _csv_finite(n: Any) -> bool:
     return isinstance(n, (int, float)) and math.isfinite(n)
 
 
-def _csv_scan(path: str) -> tuple[list[str], int, int, int | None, list[int], dict[int, str]]:
+def _csv_scan(path: str) -> tuple[list[str], int, int, int | None, list[int], dict[int, str], set[int]]:
     """ONE header + bounded-sample pass shared by sniff_csv AND _iter_csv:
-    (headers, x idx, y idx, detected srid, attribute idxs, per-column kind 'int'|'float'|'text').
+    (headers, x idx, y idx, detected srid, attribute idxs, per-column kind
+    'int'|'float'|'datetime'|'text', the date-and-time columns holding a time with no zone).
+
+    A column is 'datetime' when every sampled cell is an ISO date and time (a `T` or a space
+    between); its cells go to the field check as text, which converts them. A plain day is text
+    here, as it always was at this door.
 
     ★ The sniff and the iterator MUST consume the same per-column decision. The first cut
     coerced per-VALUE in the iterator while typing per-COLUMN in the sniff — a column the
@@ -840,6 +891,7 @@ def _csv_scan(path: str) -> tuple[list[str], int, int, int | None, list[int], di
         xi, yi, detected = _csv_xy(headers)
         attr_idx = [i for i, h in enumerate(headers) if i not in (xi, yi) and h.strip()]
         kinds: dict[int, str] = {}  # absent = no non-empty sample yet (lands as text — lossless)
+        zoneless: set[int] = set()
         sampled = 0
         for row in reader:
             if sampled >= _CSV_SNIFF_ROWS:
@@ -852,6 +904,12 @@ def _csv_scan(path: str) -> tuple[list[str], int, int, int | None, list[int], di
                 if v is None:
                     continue
                 seen = "int" if isinstance(v, int) else "float" if isinstance(v, float) else "text"
+                if seen == "text":
+                    shape = datetime_value.time_shape(v)
+                    if shape is not None:
+                        seen = "datetime"
+                        if not shape:
+                            zoneless.add(i)
                 prev = kinds.get(i)
                 if prev is None:
                     kinds[i] = seen
@@ -861,14 +919,20 @@ def _csv_scan(path: str) -> tuple[list[str], int, int, int | None, list[int], di
                     kinds[i] = "text"
     finally:
         fh.close()
-    return headers, xi, yi, detected, attr_idx, kinds
+    return headers, xi, yi, detected, attr_idx, kinds, {i for i in zoneless if kinds.get(i) == "datetime"}
 
 
 def sniff_csv(path: str) -> tuple[list[dict[str, Any]], str, int | None]:
-    """(drafts, 'point', detected srid) from the shared scan. Points
+    """(drafts, 'point', detected srid): `sniff_csv_columns` without the zoneless columns."""
+    return sniff_csv_columns(path)[:3]
+
+
+def sniff_csv_columns(path: str) -> tuple[list[dict[str, Any]], str, int | None, list[str]]:
+    """(drafts, 'point', detected srid, the date-and-time columns holding a time with no zone) from
+    the shared scan. Points
     only; coordinate columns become geometry, not fields; remaining columns type to
-    long_integer / double / text (no date/boolean guessing)."""
-    headers, _xi, _yi, detected, attr_idx, kinds = _csv_scan(path)
+    long_integer / double / date and time / text (no day or yes/no guessing)."""
+    headers, _xi, _yi, detected, attr_idx, kinds, zoneless = _csv_scan(path)
     taken: set[str] = set()
     drafts = []
     for i in attr_idx:
@@ -877,9 +941,11 @@ def sniff_csv(path: str) -> tuple[list[dict[str, Any]], str, int | None]:
             drafts.append(_draft(headers[i], "number", taken, "long_integer"))
         elif kind == "float":
             drafts.append(_draft(headers[i], "number", taken, "double"))
+        elif kind == "datetime":
+            drafts.append(_draft(headers[i], "datetime", taken))
         else:
             drafts.append(_draft(headers[i], "text", taken))
-    return drafts, "point", detected
+    return drafts, "point", detected, [headers[i] for i in attr_idx if i in zoneless]
 
 
 # --- job CRUD -----------------------------------------------------------------------------------
@@ -959,7 +1025,14 @@ async def claim_next_job(conn: AsyncConnection) -> dict[str, Any] | None:
 
 def _iter_geojson(path: str):
     """v1: whole-file json.load behind the sniff guard (stage-6 ijson lifts it). Yields the
-    E4 raw-feature shape; kind='geojson'."""
+    E4 raw-feature shape; kind='geojson'.
+
+    Each geometry gets the same structural check the other GeoJSON doors run before the database
+    sees it, because the database reads a coordinate that is not a number as 0 and takes NaN, an
+    infinity, a line of one point and a ring left open as they come. A geometry that fails it is
+    that row's error; the rows around it go in."""
+    from .routers.layer_features import _validate_geojson_geometry
+
     with open(path, encoding="utf-8", errors="replace") as fh:
         doc = json.load(fh)
     for f in doc.get("features") or []:
@@ -968,10 +1041,15 @@ def _iter_geojson(path: str):
             continue
         geom = f.get("geometry")
         gtype = geom.get("type") if isinstance(geom, dict) else None
-        family = _GEOJSON_FAMILY.get(gtype)
+        # a type that is not text (a list, an object) is no family; looking it up would raise
+        family = _GEOJSON_FAMILY.get(gtype) if isinstance(gtype, str) else None
         props = f.get("properties") or {}
         if family is None or not isinstance(geom, dict) or not geom.get("coordinates"):
             yield {"family": None, "geom": None, "props": props, "error": "missing or unsupported geometry"}
+            continue
+        gerr = _validate_geojson_geometry(geom)
+        if gerr is not None:
+            yield {"family": None, "geom": None, "props": props, "error": f"invalid geometry: {gerr}"}
         else:
             yield {"family": family, "geom": geom, "props": props, "error": None}
 
@@ -998,45 +1076,24 @@ def _iter_shp(jail: str):
             yield {"family": family, "geom": geom, "props": props, "error": None}
 
 
-def _iter_gpkg(path: str):
-    """stdlib sqlite3 cursor streaming; geometry blobs via the shared GPKG header parser.
-    kind='wkb'."""
-    from .routers.layer_features import _gpkg_geometry
-
-    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+async def _iter_gpkg(path: str, skip: int = 0):
+    """The rows of an uploaded GeoPackage after the first `skip`, read in a process of its own
+    (gpkg_process): the event loop waits on a pipe, never inside SQLite. A refusal, or a read past
+    one of its limits, raises UnsafeGeoPackage with the fixed sentence, and process_job marks the
+    job failed with it, so it is not retried. kind='wkb'."""
     try:
-        # The worker reads every row on the event loop, between its inserts: the same guard as the
-        # sniff, with a budget sized for the largest honest import (K1). A refusal or a budget stop
-        # raises, and process_job marks the job failed with the sentence, so it is not retried.
-        gpkg_guard.guard(con, gpkg_guard.WORKER_BUDGET_OPS)
-        gpkg_guard.require_plain_table(con, "gpkg_geometry_columns")
-        table, gtype, geom_col = con.execute(
-            "SELECT table_name, geometry_type_name, column_name FROM gpkg_geometry_columns LIMIT 1"
-        ).fetchone()
-        gpkg_guard.require_plain_table(con, table)
-        family = _GPKG_FAMILY.get((gtype or "").upper())
-        cur = con.execute(f"SELECT * FROM {_sqlite_ident(table)}")
-        cols = [d[0] for d in cur.description]
-        gi = cols.index(geom_col)
-        try:
-            for row in cur:
-                props = {c: row[i] for i, c in enumerate(cols) if i != gi and c.lower() != "fid"}
-                fam, wkb = (None, None)
-                if row[gi] is not None:
-                    try:
-                        fam, wkb = _gpkg_geometry(row[gi])
-                    except Exception:  # noqa: BLE001
-                        fam, wkb = None, None
+        async with gpkg_process.Rows(path, skip) as source:
+            family = _GPKG_FAMILY.get(source.gtype.upper()) if isinstance(source.gtype, str) else None
+            async for props, fam, wkb, error in source:
                 if wkb is None:
-                    yield {"family": None, "geom": None, "props": props, "error": "missing or unreadable geometry"}
+                    yield {"family": None, "geom": None, "props": props,
+                           "error": error or "missing or unreadable geometry"}
                 else:
                     yield {"family": fam or family, "geom": wkb, "props": props, "error": None}
-        except sqlite3.OperationalError as exc:
-            if gpkg_guard.is_budget_stop(exc):
-                raise gpkg_guard.UnsafeGeoPackage(gpkg_guard.TOO_COSTLY) from None
-            raise
-    finally:
-        con.close()
+    except gpkg_process.Refused as exc:
+        raise gpkg_guard.UnsafeGeoPackage(gpkg_process.sentence(exc.code) or (
+            "GeoPackage declares no feature layer" if exc.code == "no_layer"
+            else "not a readable GeoPackage")) from None
 
 
 def _iter_csv(path: str):
@@ -1047,7 +1104,7 @@ def _iter_csv(path: str):
     (empty ⇒ null), so a numeric-LOOKING cell in a text column stays text — the 2,977-refusal
     lesson in _csv_scan's docstring. A short row, or an x/y cell that doesn't parse, is a
     counted row error — never a crash."""
-    headers, xi, yi, _detected, attr_idx, kinds = _csv_scan(path)
+    headers, xi, yi, _detected, attr_idx, kinds, _zoneless = _csv_scan(path)
     names = [headers[i] for i in attr_idx]
     numeric = {i for i in attr_idx if kinds.get(i) in ("int", "float")}
 
@@ -1157,29 +1214,31 @@ async def process_job(conn: AsyncConnection, job: dict[str, Any]) -> None:
 
         field_defs = await active_field_defs(conn, layer_id)
         by_lower = {k.lower(): k for k in field_defs}
+        zone = read_job_zone(jail, fmt)
 
+        processed = int(job["processed_rows"] or 0)
+        first = 0  # the source's first row number (a GeoPackage is told what to skip)
         if fmt == "geojson":
-            kind, source = "geojson", _iter_geojson(upload)
+            kind, source = "geojson", _aiter(_iter_geojson(upload))
         elif fmt == "shp-zip":
-            kind, source = "geojson", _iter_shp(jail)
+            kind, source = "geojson", _aiter(_iter_shp(jail))
         elif fmt == "csv":
-            kind, source = "geojson", _iter_csv(upload)
+            kind, source = "geojson", _aiter(_iter_csv(upload))
         elif fmt == "kml":
-            kind, source = "geojson", _iter_kml(upload, jail)
+            kind, source = "geojson", _aiter(_iter_kml(upload, jail))
         else:
-            kind, source = "wkb", _iter_gpkg(upload)
+            kind, source, first = "wkb", _iter_gpkg(upload, processed), processed
 
         query = sql.SQL(
             "INSERT INTO {tbl} (geom, notes, props, created_by, updated_by) "
             "VALUES ({geom}, %(notes)s, %(props)s, %(actor)s, %(actor)s)"
         ).format(tbl=_slot_table(layer_id), geom=sql.SQL(_ingest_geom_expr(kind, geom_type)))
 
-        processed = int(job["processed_rows"] or 0)
         inserted = int(job["inserted_rows"] or 0)
         failed = int(job["failed_rows"] or 0)
         samples: list[dict[str, Any]] = list(job.get("error_sample") or [])
         skip = processed  # crash-resume: source order is stable (file order)
-        idx = -1
+        idx = first - 1
         batch: list[dict[str, Any]] = []
         cap = settings.import_max_features
 
@@ -1252,39 +1311,43 @@ async def process_job(conn: AsyncConnection, job: dict[str, Any]) -> None:
             del batch[:]
             return True
 
-        for raw in source:
-            idx += 1
-            if idx < skip:
-                continue
-            if processed + len(batch) >= cap:
-                await flush()
-                await _mark_failed(conn, job_id, f"feature count exceeds the per-job cap ({cap})")
-                return
-            r = dict(raw)
-            r["row"] = idx
-            r["notes"] = None
-            if r["error"] is None:
-                if r["family"] != geom_type:
-                    r["error"] = f"geometry is a {r['family']}, but this is a {geom_type} layer"
-                else:
-                    props: dict[str, Any] = {}
-                    notes = None
-                    for k, v in (r["props"] or {}).items():
-                        kl = str(k).lower()
-                        fk = by_lower.get(kl) or by_lower.get(_sanitize_key(str(k)))
-                        if kl == "notes":
-                            notes = None if v is None else str(v)
-                        elif fk is not None:
-                            props[fk] = v
-                    try:
-                        validate_props(field_defs, props)
-                        r["props"], r["notes"] = props, notes
-                    except PropsError as e:
-                        r["error"] = "; ".join(str(x) for x in e.errors)
-            batch.append(r)
-            if len(batch) >= _BATCH:
-                if not await flush():
-                    return  # canceled
+        try:
+            async for raw in source:
+                idx += 1
+                if idx < skip:
+                    continue
+                if processed + len(batch) >= cap:
+                    await flush()
+                    await _mark_failed(conn, job_id, f"feature count exceeds the per-job cap ({cap})")
+                    return
+                r = dict(raw)
+                r["row"] = idx
+                r["notes"] = None
+                if r["error"] is None:
+                    if r["family"] != geom_type:
+                        r["error"] = f"geometry is a {r['family']}, but this is a {geom_type} layer"
+                    else:
+                        props: dict[str, Any] = {}
+                        notes = None
+                        for k, v in (r["props"] or {}).items():
+                            kl = str(k).lower()
+                            fk = by_lower.get(kl) or by_lower.get(_sanitize_key(str(k)))
+                            if kl == "notes":
+                                notes = None if v is None else str(v)
+                            elif fk is not None:
+                                props[fk] = v
+                        try:
+                            validate_props(field_defs, props, zone=zone)
+                            r["props"], r["notes"] = props, notes
+                        except PropsError as e:
+                            r["error"] = "; ".join(str(x) for x in e.errors)
+                batch.append(r)
+                if len(batch) >= _BATCH:
+                    if not await flush():
+                        return  # canceled
+        finally:
+            # A GeoPackage's reading process is stopped here, however the loop was left.
+            await source.aclose()
         if not await flush():
             return
 
@@ -1304,6 +1367,12 @@ async def process_job(conn: AsyncConnection, job: dict[str, Any]) -> None:
             await _mark_failed(conn, job_id, str(e).splitlines()[0][:300] or type(e).__name__)
         except Exception:  # noqa: BLE001
             log.warning("import_job_fail_mark_failed", job_id=job_id, exc_info=True)
+
+
+async def _aiter(rows):
+    """A plain iterator of rows, as the async source process_job reads."""
+    for row in rows:
+        yield row
 
 
 async def cancel_job(conn: AsyncConnection, job_id: str, actor: UUID) -> dict[str, Any] | None:

@@ -87,3 +87,13 @@ test('anything that is not, whole, a date or timestamp comes back null', () => {
     assert.equal(temporalText(v), null, String(v))
   }
 })
+
+test('a time shown in the viewer’s zone carries the zone’s short name; a day and a zoneless time do not', () => {
+  // New York: EDT in September, EST in December.
+  assert.match(formatTemporal('2024-09-26T00:52:27Z')!.text, /\bEDT\b/)
+  assert.match(formatTemporal('2026-12-05T14:30:00Z')!.text, /\bEST\b/)
+  assert.match(formatTemporal('2026-12-05T14:30:00Z')!.text, /9:30/)
+  // A day has no zone, and a time written with none is shown as written, so neither names one.
+  assert.doesNotMatch(formatTemporal('2024-09-26')!.text, /EDT|EST|GMT|UTC/)
+  assert.doesNotMatch(formatTemporal('2024-09-26T00:52:27')!.text, /EDT|EST|GMT|UTC/)
+})

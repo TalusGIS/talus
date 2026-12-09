@@ -9,20 +9,22 @@ import type { CustomFieldCreate } from '@/lib/api'
  *
  * ★ These exact fieldKeys ARE the Field-PWA contract — the marker is the naming convention (`gnss_`
  * prefix + these keys), not a schema tag. Never required, no defaults; units are meters/seconds
- * (receiver-native), NOT feet. `gnss_fix_type`/`gnss_fix_time` are TEXT by decision: fix type stores
- * what the source emits (no domain), fix time is full ISO-8601 UTC (the custom `date` type is
- * day-granularity only).
+ * (receiver-native), NOT feet. `gnss_fix_type` is TEXT: it stores what the source emits (no domain).
+ *
+ * `gnss_fix_time` is a date-and-time field, so a desktop or web GIS can use it as a time (filter
+ * points by when they were collected, play them on a time slider). Layers made before that type
+ * existed hold the fix time as TEXT (ISO-8601 UTC) and keep it: a field's type never changes, and
+ * Talus Field, the generated QField project and the photo-ingest tool each work with either kind.
  */
 export const GNSS_BUNDLE: readonly Omit<CustomFieldCreate, 'sortOrder'>[] = [
   { fieldKey: 'gnss_h_accuracy', label: 'Horizontal accuracy (m)', dataType: 'number', numericSubtype: 'double' },
   { fieldKey: 'gnss_v_accuracy', label: 'Vertical accuracy (m)', dataType: 'number', numericSubtype: 'double' },
   { fieldKey: 'gnss_altitude', label: 'Altitude (m)', dataType: 'number', numericSubtype: 'double' },
   { fieldKey: 'gnss_fix_type', label: 'Fix type', dataType: 'text' },
-  // Label was 'Fix time (UTC)'. The portal now shows a timestamp in the viewer's local time, with the
-  // stored UTC value as the tooltip, so the label no longer names a zone.
-  // The STORED value is still ISO-8601 UTC.
+  // Label was 'Fix time (UTC)'. The portal shows a time in the viewer's own zone, with the zone's
+  // short name, so the label names none. The stored value is UTC.
   // Layers made before this keep their own label: a label is per-layer data.
-  { fieldKey: 'gnss_fix_time', label: 'Fix time', dataType: 'text' },
+  { fieldKey: 'gnss_fix_time', label: 'Fix time', dataType: 'datetime' },
   // 0–99 mirrors Esri's ESRI_NUM_SATS_DOMAIN range; no legitimate receiver value violates it.
   { fieldKey: 'gnss_num_sats', label: 'Satellites', dataType: 'number', numericSubtype: 'short_integer', constraints: { min: 0, max: 99 } },
   { fieldKey: 'gnss_pdop', label: 'PDOP', dataType: 'number', numericSubtype: 'double' },

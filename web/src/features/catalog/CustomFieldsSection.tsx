@@ -36,10 +36,13 @@ import type {
 } from '@/lib/api'
 import { useIsPublisher } from '@/lib/auth/roles'
 import { GNSS_BUNDLE, gnssBundleDrafts } from '@/lib/gnssBundle'
+import { inputTypeFor } from '@/features/map/slotFormModel'
+import FieldCalcEditor from '@/features/catalog/FieldCalcEditor'
+import { formTimeToSend, storedToLocalInput } from '@/lib/localTime'
 
 /**
  * The **Fields** tab of a slot layer's Manage dialog. The layer owner (or admin) defines typed
- * attribute fields — text / number / date / true-false / **picklist (coded)** — that become editable
+ * attribute fields — text / number / date / date and time / true-false / **picklist (coded)** — that become editable
  * inputs on the feature form and are validated on save (app-side + the V044/V046 trigger). A `coded`
  * field binds a REUSABLE domain (slice 2): pick an existing org-wide domain or create one inline.
  *
@@ -52,7 +55,7 @@ import { GNSS_BUNDLE, gnssBundleDrafts } from '@/lib/gnssBundle'
 // The GIS-native field model (decision-create-wizard.md §3): TYPE = the storage data type; FORMAT = how it's
 // constrained/presented. Yes/No and Picklist live under FORMAT (people don't think of boolean/coded as
 // types, but as formats of a text/number field) and OVERRIDE the storage class when chosen.
-type UiType = 'short_integer' | 'long_integer' | 'float' | 'double' | 'text' | 'date'
+type UiType = 'short_integer' | 'long_integer' | 'float' | 'double' | 'text' | 'date' | 'datetime'
 const UI_TYPES: { value: UiType; label: string }[] = [
   { value: 'short_integer', label: 'Short Integer' },
   { value: 'long_integer', label: 'Long Integer' },
@@ -60,6 +63,7 @@ const UI_TYPES: { value: UiType; label: string }[] = [
   { value: 'double', label: 'Double' },
   { value: 'text', label: 'Text' },
   { value: 'date', label: 'Date' },
+  { value: 'datetime', label: 'Date and time' },
 ]
 /** (Type, Format) -> the backend field shape. Picklist -> coded, Yes/No -> boolean; else the base Type. */
 function composeType(uiType: UiType, uiFormat: string): { dataType: FieldDataType; numericSubtype?: NumericSubtype } {
@@ -67,6 +71,7 @@ function composeType(uiType: UiType, uiFormat: string): { dataType: FieldDataTyp
   if (uiFormat === 'yesno') return { dataType: 'boolean' }
   if (uiType === 'text') return { dataType: 'text' }
   if (uiType === 'date') return { dataType: 'date' }
+  if (uiType === 'datetime') return { dataType: 'datetime' }
   return { dataType: 'number', numericSubtype: uiType as NumericSubtype }
 }
 
@@ -77,7 +82,13 @@ function typeLabel(f: { dataType: FieldDataType; numericSubtype?: NumericSubtype
   if (f.dataType === 'number' && f.numericSubtype) {
     return UI_TYPES.find((t) => t.value === f.numericSubtype)?.label.toLowerCase() ?? 'number'
   }
+  if (f.dataType === 'datetime') return 'date and time'
   return f.dataType
+}
+
+/** A stored date-and-time value as the viewer reads it on a list line: `YYYY-MM-DD HH:MM` in their zone. */
+function shownTime(v: unknown): string {
+  return storedToLocalInput(v)?.replace('T', ' ') ?? String(v)
 }
 
 const KEY_RE = /^[a-z][a-z0-9_]{0,62}$/
@@ -99,6 +110,8 @@ function coerceDefault(type: FieldDataType, raw: string): unknown | null {
     return Number.isFinite(n) ? n : raw
   }
   if (type === 'boolean') return v === 'true'
+  // Typed in the viewer's zone, stored in UTC.
+  if (type === 'datetime') return formTimeToSend(v)
   return v
 }
 
@@ -116,6 +129,7 @@ interface RuleDraft {
   patternMode: string // 'none' | <preset key> | 'advanced'
   patternCustom: string
   today: boolean // date: default new features to today's date
+  now: boolean // date and time: default new features to the current date and time
 }
 
 const EMPTY_RULES: RuleDraft = {
@@ -126,6 +140,7 @@ const EMPTY_RULES: RuleDraft = {
   patternMode: 'none',
   patternCustom: '',
   today: true, // date fields default to "fill with today" (the common created-date pattern); uncheck to opt out
+  now: false, // a date-and-time field is often an inspection or due time, so filling it is opt-in
 }
 
 function resolvePattern(d: RuleDraft): string | undefined {
@@ -143,6 +158,10 @@ function draftToConstraints(type: FieldDataType, d: RuleDraft): FieldConstraints
   } else if (type === 'date') {
     if (d.min.trim() !== '') c.min = d.min
     if (d.max.trim() !== '') c.max = d.max
+  } else if (type === 'datetime') {
+    // The inputs show the viewer's wall time; the bounds are stored as UTC instants.
+    if (d.min.trim() !== '') c.min = formTimeToSend(d.min) ?? d.min
+    if (d.max.trim() !== '') c.max = formTimeToSend(d.max) ?? d.max
   } else if (type === 'text') {
     if (d.minLength.trim() !== '') c.minLength = Number(d.minLength)
     if (d.maxLength.trim() !== '') c.maxLength = Number(d.maxLength)
@@ -160,14 +179,17 @@ function fieldToDraft(f: CustomField): RuleDraft {
   const presetKey = PATTERN_PRESETS.find(
     (p) => c.pattern === `^(?:${p.pattern})$` || c.pattern === p.pattern,
   )?.key
+  const bound = (v: unknown): string =>
+    v === undefined ? '' : f.dataType === 'datetime' ? (storedToLocalInput(v) ?? String(v)) : String(v)
   return {
-    min: c.min !== undefined ? String(c.min) : '',
-    max: c.max !== undefined ? String(c.max) : '',
+    min: bound(c.min),
+    max: bound(c.max),
     minLength: c.minLength !== undefined ? String(c.minLength) : '',
     maxLength: c.maxLength !== undefined ? String(c.maxLength) : '',
     patternMode: c.pattern ? (presetKey ?? 'advanced') : 'none',
     patternCustom: c.pattern && !presetKey ? c.pattern : '',
     today: f.defaultKind === 'today',
+    now: f.defaultKind === 'now',
   }
 }
 
@@ -176,10 +198,11 @@ function ruleSummary(f: CustomField): string {
   const c = f.constraints
   const parts: string[] = []
   if (c) {
-    if (f.dataType === 'number' || f.dataType === 'date') {
-      if (c.min !== undefined && c.max !== undefined) parts.push(`${c.min}–${c.max}`)
-      else if (c.min !== undefined) parts.push(`≥ ${c.min}`)
-      else if (c.max !== undefined) parts.push(`≤ ${c.max}`)
+    if (f.dataType === 'number' || f.dataType === 'date' || f.dataType === 'datetime') {
+      const show = (v: unknown): string => (f.dataType === 'datetime' ? shownTime(v) : String(v))
+      if (c.min !== undefined && c.max !== undefined) parts.push(`${show(c.min)}–${show(c.max)}`)
+      else if (c.min !== undefined) parts.push(`≥ ${show(c.min)}`)
+      else if (c.max !== undefined) parts.push(`≤ ${show(c.max)}`)
     }
     if (f.dataType === 'text') {
       if (c.minLength !== undefined && c.maxLength !== undefined) parts.push(`${c.minLength}–${c.maxLength} chars`)
@@ -204,8 +227,8 @@ function RuleInputs({
   // The add-field form owns text patterns via the top-level Format dropdown, so it hides the in-grid one.
   hidePattern?: boolean
 }) {
-  if (type === 'number' || type === 'date') {
-    const inputType = type === 'number' ? 'number' : 'date'
+  if (type === 'number' || type === 'date' || type === 'datetime') {
+    const inputType = inputTypeFor(type)
     return (
       <div className="cf-rules__grid">
         <label className="sign-form__field">
@@ -226,6 +249,19 @@ function RuleInputs({
                 style={{ width: 'auto', margin: 0 }}
               />
               Default new features to today’s date
+            </span>
+          </label>
+        )}
+        {type === 'datetime' && (
+          <label className="sign-form__field cf-rules__full">
+            <span style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+              <input
+                type="checkbox"
+                checked={draft.now}
+                onChange={(e) => set({ now: e.target.checked })}
+                style={{ width: 'auto', margin: 0 }}
+              />
+              Default new features to the current date and time
             </span>
           </label>
         )}
@@ -318,15 +354,20 @@ function FieldRulesEditor({
     setErr(null)
     try {
       const c = draftToConstraints(field.dataType, draft)
-      const today = field.dataType === 'date' && draft.today
+      // The date's 'today' and the date-and-time's 'now' are the two defaults this editor switches; any
+      // other field keeps the default kind it has (a text field's 'now' or 'current_user' set elsewhere).
+      const dynamic =
+        field.dataType === 'date' && draft.today ? 'today' : field.dataType === 'datetime' && draft.now ? 'now' : null
+      const kind =
+        dynamic ?? (field.dataType === 'date' || field.dataType === 'datetime' ? 'constant' : field.defaultKind)
       await updateCustomField(
         layerId,
         field.id,
         {
           constraints: c ?? null,
-          defaultKind: today ? 'today' : 'constant',
-          // 'today' can't coexist with a constant default — clear it as we switch on.
-          ...(today ? { defaultValue: null } : {}),
+          ...(kind ? { defaultKind: kind } : {}),
+          // A token can't coexist with a constant default — clear it as we switch on.
+          ...(dynamic ? { defaultValue: null } : {}),
         },
         accessToken,
       )
@@ -830,6 +871,7 @@ export const AddFieldForm = forwardRef<
   const advancedPatternMissing = uiType === 'text' && uiFormat === 'advanced' && rules.patternCustom.trim() === ''
   const canAdd = keyValid && label.trim() !== '' && codedReady && !advancedPatternMissing && !working
   const todayDefault = dataType === 'date' && rules.today
+  const nowDefault = dataType === 'datetime' && rules.now
   const typeHasRules = dataType !== 'boolean' && dataType !== 'coded'
 
   function setVal(i: number, key: keyof DraftValue, v: string): void {
@@ -890,9 +932,9 @@ export const AddFieldForm = forwardRef<
         label: label.trim(),
         dataType,
         required,
-        defaultValue: dataType === 'coded' || todayDefault ? undefined : coerceDefault(dataType, defaultRaw),
+        defaultValue: dataType === 'coded' || todayDefault || nowDefault ? undefined : coerceDefault(dataType, defaultRaw),
         sortOrder: nextSortOrder,
-        defaultKind: todayDefault ? 'today' : 'constant',
+        defaultKind: todayDefault ? 'today' : nowDefault ? 'now' : 'constant',
         ...(constraints ? { constraints } : {}),
         ...(domainId ? { domainId } : {}),
         ...(numericSubtype ? { numericSubtype } : {}),
@@ -964,7 +1006,13 @@ export const AddFieldForm = forwardRef<
         </span>
         <select value={uiFormat} onChange={(e) => setUiFormat(e.target.value)}>
           <option value="any">
-            {uiType === 'text' ? '— plain text —' : uiType === 'date' ? '— plain date —' : '— plain number —'}
+            {uiType === 'text'
+              ? '— plain text —'
+              : uiType === 'date'
+                ? '— plain date —'
+                : uiType === 'datetime'
+                  ? '— plain date and time —'
+                  : '— plain number —'}
           </option>
           {uiType === 'text' &&
             PATTERN_PRESETS.map((p) => (
@@ -973,8 +1021,8 @@ export const AddFieldForm = forwardRef<
               </option>
             ))}
           {uiType === 'text' && <option value="advanced">Custom pattern (advanced)…</option>}
-          {uiType !== 'date' && <option value="picklist">Picklist (coded values)</option>}
-          {uiType !== 'date' && <option value="yesno">Yes / No</option>}
+          {uiType !== 'date' && uiType !== 'datetime' && <option value="picklist">Picklist (coded values)</option>}
+          {uiType !== 'date' && uiType !== 'datetime' && <option value="yesno">Yes / No</option>}
         </select>
       </label>
 
@@ -1053,7 +1101,7 @@ export const AddFieldForm = forwardRef<
       </label>
 
       {/* ⑥ Default Value (optional) */}
-      {dataType !== 'coded' && !todayDefault && (
+      {dataType !== 'coded' && !todayDefault && !nowDefault && (
         <label className="sign-form__field">
           <span>
             Default Value <span className="modal__muted">(optional)</span>
@@ -1066,7 +1114,7 @@ export const AddFieldForm = forwardRef<
             </select>
           ) : (
             <input
-              type={dataType === 'number' ? 'number' : dataType === 'date' ? 'date' : 'text'}
+              type={inputTypeFor(dataType)}
               value={defaultRaw}
               onChange={(e) => setDefaultRaw(e.target.value)}
             />
@@ -1111,6 +1159,7 @@ export default function CustomFieldsSection({
   const [busy, setBusy] = useState(false)
   const [editingRules, setEditingRules] = useState<string | null>(null) // field id with its rules editor open
   const [editingContingency, setEditingContingency] = useState<string | null>(null) // field id with its dependency editor open
+  const [editingCalc, setEditingCalc] = useState<string | null>(null) // field id with its calculation editor open
   const [importing, setImporting] = useState(openImport) // the import panel is open (seeded by the create→import path)
   const [gnssNote, setGnssNote] = useState<string | null>(null) // GNSS bundle result line (added/skipped)
 
@@ -1317,11 +1366,14 @@ export default function CustomFieldsSection({
                       {f.required ? ' · required' : ''}
                       {f.defaultKind === 'today'
                         ? ' · default today'
-                        : f.defaultValue !== null && f.defaultValue !== undefined
-                          ? ` · default ${String(f.defaultValue)}`
-                          : ''}
+                        : f.defaultKind === 'now'
+                          ? ' · default now'
+                          : f.defaultValue !== null && f.defaultValue !== undefined
+                            ? ` · default ${f.dataType === 'datetime' ? shownTime(f.defaultValue) : String(f.defaultValue)}`
+                            : ''}
                       {ruleSummary(f)}
                       {f.parentFieldKey ? ` · depends on ${f.parentFieldKey}` : ''}
+                      {f.calc ? ` · calculated${f.calcMode === 'on_create' ? ' when created' : ''}` : ''}
                     </div>
                   </div>
                   <div className="cf-field__actions">
@@ -1352,6 +1404,16 @@ export default function CustomFieldsSection({
                           Depends on
                         </button>
                       )}
+                    {f.active && (
+                      <button
+                        type="button"
+                        className="btn btn--xs"
+                        disabled={busy}
+                        onClick={() => setEditingCalc((cur) => (cur === f.id ? null : f.id))}
+                      >
+                        Calculated
+                      </button>
+                    )}
                     <button type="button" className="btn btn--xs" disabled={busy} onClick={() => void toggleActive(f)}>
                       {f.active ? 'Retire' : 'Restore'}
                     </button>
@@ -1368,6 +1430,21 @@ export default function CustomFieldsSection({
                     onClose={() => setEditingRules(null)}
                     onSaved={() => {
                       setEditingRules(null)
+                      refresh()
+                    }}
+                  />
+                )}
+                {editingCalc === f.id && (
+                  <FieldCalcEditor
+                    layerId={layer.id}
+                    field={f}
+                    fields={fields}
+                    isPoint={layer.geomType === 'point'}
+                    located={!!layer.geomType && layer.geomType !== 'none'}
+                    accessToken={accessToken}
+                    onClose={() => setEditingCalc(null)}
+                    onSaved={() => {
+                      setEditingCalc(null)
                       refresh()
                     }}
                   />

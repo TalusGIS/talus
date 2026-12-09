@@ -3,6 +3,9 @@ import { useState } from 'react'
 import { ApiError, importFeatures, searchSpatialRefs } from '@/lib/api'
 import type { FeatureImportPayload, FeatureImportResult, MyLayer, SpatialRef } from '@/lib/api'
 import CloseButton from '@/components/CloseButton'
+import { browserTimeZone } from '@/features/admin/webSourceText'
+import TimeZoneChoice from './TimeZoneChoice'
+import { isZoneName, zoneAwaited } from './importTimeZone'
 
 /** Read a binary file as base64 (GeoPackage / zipped Shapefile). Bounded by the server's feature cap. */
 async function fileToBase64(file: File): Promise<string> {
@@ -12,11 +15,14 @@ async function fileToBase64(file: File): Promise<string> {
   return btoa(bin)
 }
 
-/** Merge the chosen source CRS into the payload (Shapefile + CSV can carry an override). */
-function withSrid(base: FeatureImportPayload, srid: number | null): FeatureImportPayload {
-  return (base.format === 'shapefile' || base.format === 'csv') && srid != null
+/** Merge the chosen source CRS into the payload (Shapefile + CSV can carry an override), and the zone
+ *  chosen for the file's zoneless times (GeoJSON, CSV, GeoParquet; a GeoPackage's are UTC). */
+function withSrid(base: FeatureImportPayload, srid: number | null, zone: string | null = null): FeatureImportPayload {
+  let b = (base.format === 'shapefile' || base.format === 'csv') && srid != null
     ? { ...base, source_srid: srid }
     : base
+  if (zone !== null && (b.format === 'geojson' || b.format === 'csv' || b.format === 'geoparquet')) b = { ...b, time_zone: zone }
+  return b
 }
 
 /**
@@ -48,13 +54,21 @@ export default function ImportFeaturesDialog({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState<number | null>(null)
+  // Date-and-time fields the file gave times with no zone: the dialog asks which zone, then runs the
+  // dry run again with it. `zone` is the zone in use; `zoneDraft` the one being chosen.
+  const [zoneFields, setZoneFields] = useState<string[]>([])
+  const [zone, setZone] = useState<string | null>(null)
+  const [zoneDraft, setZoneDraft] = useState(browserTimeZone())
+  // Until the zone is chosen the rows are not shown as judged: the question comes first.
+  const awaitingZone = zoneAwaited(zoneFields, zone)
 
-  async function dryRun(b: FeatureImportPayload, srid: number | null): Promise<void> {
+  async function dryRun(b: FeatureImportPayload, srid: number | null, z: string | null = zone): Promise<void> {
     if (!token) return
     setBusy(true)
     try {
-      const r = await importFeatures(layer.id, withSrid(b, srid), false, token)
+      const r = await importFeatures(layer.id, withSrid(b, srid, z), false, token)
       setPreview(r)
+      if (z === null) setZoneFields(r.zoneless_fields ?? [])
       setNeedsCrs(false)
       setError(null)
     } catch (e) {
@@ -73,6 +87,8 @@ export default function ImportFeaturesDialog({
     setError(null)
     setPreview(null)
     setDone(null)
+    setZone(null)
+    setZoneFields([])
     setNeedsCrs(false)
     setSourceSrid(null)
     setSourceSridName('')
@@ -90,7 +106,7 @@ export default function ImportFeaturesDialog({
             ? { format: 'csv', csv_text: await file.text() }
             : { format: 'geojson', geojson_text: await file.text() }
     setBase(b)
-    void dryRun(b, null)
+    void dryRun(b, null, null) // a new file: no zone chosen for it yet
   }
 
   async function runCrsSearch(q: string): Promise<void> {
@@ -107,15 +123,15 @@ export default function ImportFeaturesDialog({
     setSourceSridName(r.name)
     setCrsResults([])
     setCrsQuery('')
-    if (base) void dryRun(base, r.srid)
+    if (base) void dryRun(base, r.srid, zone)
   }
 
   async function commit(): Promise<void> {
-    if (!token || !base || !preview || preview.valid === 0) return
+    if (!token || !base || !preview || preview.valid === 0 || awaitingZone) return
     setBusy(true)
     setError(null)
     try {
-      const r = await importFeatures(layer.id, withSrid(base, sourceSrid), true, token)
+      const r = await importFeatures(layer.id, withSrid(base, sourceSrid, zone), true, token)
       setDone(r.committed)
       onImported()
     } catch (e) {
@@ -182,6 +198,24 @@ export default function ImportFeaturesDialog({
           </div>
         )}
 
+        {zoneFields.length > 0 && (
+          <div className="modal__section">
+            <TimeZoneChoice columns={zoneFields} value={zoneDraft} onChange={setZoneDraft} browserZone={browserTimeZone()} disabled={busy} />
+            <button
+              type="button"
+              className="btn btn--sm"
+              disabled={busy || !base || !isZoneName(zoneDraft) || zoneDraft === zone}
+              onClick={() => {
+                setZone(zoneDraft)
+                if (base) void dryRun(base, sourceSrid, zoneDraft)
+              }}
+            >
+              {zone === null ? 'Read the times in this zone' : 'Use this zone instead'}
+            </button>
+            {zone !== null && <p className="modal__muted" style={{ fontSize: '0.85em' }}>Times are read as {zone}.</p>}
+          </div>
+        )}
+
         {busy && <p className="modal__muted">Working…</p>}
         {error && <p className="sign-form__error">{error}</p>}
 
@@ -189,6 +223,8 @@ export default function ImportFeaturesDialog({
           <p style={{ color: 'var(--success-600)', fontWeight: 600 }}>
             Imported {done.toLocaleString()} feature{done === 1 ? '' : 's'}.
           </p>
+        ) : awaitingZone ? (
+          <p className="modal__muted">Choose the zone above, and the rows will be checked with it.</p>
         ) : (
           preview && (
             <div className="modal__section">
@@ -225,10 +261,10 @@ export default function ImportFeaturesDialog({
               type="button"
               className="btn btn--sm"
               onClick={() => void commit()}
-              disabled={busy || !preview || preview.valid === 0}
+              disabled={busy || !preview || preview.valid === 0 || awaitingZone}
               title={fileName}
             >
-              {busy ? 'Importing…' : `Import ${preview ? preview.valid.toLocaleString() : ''} features`}
+              {busy ? 'Importing…' : `Import ${preview && !awaitingZone ? preview.valid.toLocaleString() : ''} features`}
             </button>
           )}
         </div>

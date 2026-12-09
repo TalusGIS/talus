@@ -4,10 +4,13 @@ This guide walks through the portal's Administration area page by page, in the o
 
 Administration opens on **Health**. In the navigation, a count beside **Users** and **Service accounts** shows how many exist. An amber dot means that page has an open issue.
 
+Some of an administrator's work is done on the layers themselves, not here. An administrator can manage any layer: its fields, picklists, form and calculated fields. After a calculation is set up or changed on a layer that already has records, **Recalculate** on that layer's **Manage** → **Fields** fills them again; the layer's owner can do it too. Each record's version changes, so a field crew with an unsynced edit to one of them is asked which version to keep. See `guide-layers.md`, **Design fields**.
+
 | Page | Purpose |
 |---|---|
 | Health | Is the portal healthy right now? |
 | Backups & recovery | Backup schedule, retention, destination, encryption, the backup list |
+| Export everything | One archive of every layer, table and attachment, in files that open without Talus |
 | Maintenance | What the automatic clean-up jobs did |
 | Usage | Content, sharing, member and activity reports, with CSV download |
 | Users | Create, edit, disable, transfer from and delete accounts |
@@ -18,12 +21,12 @@ Administration opens on **Health**. In the navigation, a count beside **Users** 
 | Connections | The address desktop clients and scripts use |
 | Basemap | The street basemap and the map defaults |
 | Geocoders | Address-search locators |
-| Database sources | Every database connection and pull |
+| Data sources | Every database connection and pull, every layer kept up to date from a web address, and the approved inside hosts |
 | License, Delivery targets, AI, AI usage | Talus+ only |
 
 ## Health
 
-A status page, not a control panel. It refreshes every 30 seconds, and each issue links to the page that fixes it. The callout reads **All systems operational** only when no service is down and there are no issues; otherwise it lists each issue in a sentence.
+A status page, not a control panel, apart from the release-check switch. It refreshes every 30 seconds, and each issue links to the page that fixes it. The callout reads **All systems operational** only when no service is down and there are no issues; otherwise it lists each issue in a sentence.
 
 The **Services** table shows each check as **Up**, **Slow** (answered, but took over a second) or **Down**:
 
@@ -33,6 +36,8 @@ The **Services** table shows each check as **Up**, **Slow** (answered, but took 
 - **Portal API**: up whenever the page loads.
 
 **Operational state** shows the last successful backup, whether scheduled backups are on, the basemap's age, the **Last restore drill**, storage used, and the version running.
+
+**Release check.** Talus can ask GitHub once a day whether a newer release is out. It is off until an administrator turns it on. After an install or an upgrade, **Turn on release notices?** appears at the top of Health: **Turn on** starts it; **Not now** asks again only after the next upgrade. The **Release check** row holds the switch, shows when the last check happened, and says if GitHub has not been reached since a given time. The request sends nothing about this server; GitHub sees only the server's internet address. When a newer release is out, the version line says so, with links to its release notes and to how to upgrade, and administrators see a small dot on the **Admin** tab. Talus never downloads or installs anything by itself. Turn the check off with the same switch.
 
 **When something is not OK:**
 
@@ -66,6 +71,24 @@ Existing backups stay where they are. **Use deployment default** switches back a
 
 **Watch for:** the destination form warns when encryption is off, because backups then arrive as plaintext. There is no restore button. Restores and drills follow `dr-restore-runbook.md`; keys and hardening are in `dr-hardening.md`.
 
+## Export everything
+
+Talus can make three kinds of copy. A **backup** is a copy Talus can restore from: use it to recover this server.
+The **upgrade's safety copy** is taken by the upgrade command so it can go back if an upgrade fails; it stays on
+this server and is replaced at the next upgrade. An **export** is a copy you can open without Talus: every layer as
+a GeoPackage, with photos and lists of maps, people and sharing. An export cannot be restored into Talus, and a
+backup cannot be opened in QGIS.
+
+**Reading it:** the page shows what an export would hold, how much room it needs and how much the server has. Tick
+**Include imagery** to add your rasters; they are left out otherwise. **Start export** runs it in the background;
+the page shows how far it is. When it is ready, **Download** saves the archive and **Delete now** removes it from
+the server. An archive is removed after seven days, and a new export replaces the last one.
+
+**Watch for:** an export reads every layer, so run it outside working hours on a busy server. The archive is a
+plain copy of all your data, private layers and every account's name and email address included: keep the
+downloaded file as carefully as you keep the server. Passwords, access tokens, keys and stored connection details
+are never in it. Field project files are not in it either, because they carry an access token.
+
 ## Maintenance
 
 Read-only: each job's **Last run**, **Status**, **Items**, **Freed** and **Detail**, plus **Recent runs**.
@@ -75,6 +98,7 @@ Read-only: each job's **Last run**, **Status**, **Items**, **Freed** and **Detai
 - **media_usage**: measures the media store's size daily. It deletes nothing.
 - **scheduled_backup**, **prune_old_backups**: the backup and the removal of backups past retention.
 - **restore_drill**: records successful restore drills, and shows "never" until one runs.
+- **expire_export_archives**: removes an export archive past its seven days.
 
 These jobs never delete your layers, features or audit log. How often they run is set per deployment.
 
@@ -182,9 +206,11 @@ Saved maps keep their own basemap and view.
 
 The address-search locators everyone uses on the map. Order sets the fallback (top first), and disabled locators are hidden from the map's "Search in" picker. See `guide-geocoding.md`.
 
-## Database sources
+## Data sources
 
-An overview of every database connection and pull in the organization, with owners. Passwords are never shown. You can remove a connection or detach a pull; publishers manage their own on the **Databases** tab of the Catalog. See `guide-databases.md`.
+An overview of every database connection and pull in the organization, with owners. Passwords are never shown. You can remove a connection or detach a pull; publishers manage their own on the **Data sources** tab of the Catalog. See `guide-databases.md`.
+
+**Web addresses** lists every layer that is kept up to date from a web address, with its owner, schedule and last refresh. You can detach any of them; only the owner can refresh or reschedule one. **The switch** turns the feature off or on for everyone: while it is off, nobody can add a source and nothing refreshes. **Approved inside hosts**: the server fetches public addresses without asking, and fetches an address inside your network only if you have approved that host and port here. Approve only hosts your organization runs. You can allow plain `http` for a host or paste your own certificate authority. The Talus server's own services and its loopback address can never be approved.
 
 ## Talus+ additions
 
@@ -244,4 +270,4 @@ Still stuck: `install-runbook.md` §8 says where to get help.
 
 ## Related guides
 
-`install-runbook.md`, `upgrade-runbook.md`, `dr-restore-runbook.md`, `dr-hardening.md`, `security-overview.md`, `sso-runbook.md`, `basemap-provisioning-runbook.md`, `api-guide.md`, `connect-desktop.md`, `talus-plus-runbook.md`, `guide-imagery.md`, `guide-geocoding.md`, `guide-databases.md`, `guide-reports.md`, `guide-helper.md`.
+`guide-layers.md`, `install-runbook.md`, `upgrade-runbook.md`, `dr-restore-runbook.md`, `dr-hardening.md`, `security-overview.md`, `sso-runbook.md`, `basemap-provisioning-runbook.md`, `api-guide.md`, `connect-desktop.md`, `talus-plus-runbook.md`, `guide-imagery.md`, `guide-geocoding.md`, `guide-databases.md`, `guide-reports.md`, `guide-helper.md`.

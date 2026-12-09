@@ -249,12 +249,27 @@ export interface FormTemplate {
   defaults: Record<string, unknown>
 }
 
+/** A condition in an inbox: the four form operators, or `me` (the field holds the signed-in person's
+ *  username). `me` stores no value; the phone supplies the name when it draws the list. */
+export type InboxCondition = FormCondition | { field: string; me: true }
+
+/** A list of records for a crew to work through in the field app. Every condition must hold. A
+ *  convenience, not a permission: anyone who can read the layer can read every row. */
+export interface FormInbox {
+  id: string
+  name: string
+  where: InboxCondition[]
+  sort?: { field: string; dir?: 'asc' | 'desc' }
+  subtitle?: string
+}
+
 export interface FormConfig {
   version?: 1
   groups?: FormGroup[]
   fields?: Record<string, FormFieldRules>
   templates?: FormTemplate[]
   photo?: { prompt: boolean }
+  inboxes?: FormInbox[]
 }
 
 /** GET /me/layers — only layers the caller can view are present. */
@@ -388,15 +403,18 @@ export interface RelatePatch {
 
 // --- owner-defined custom fields (data-owner-independence arc; /layers/{id}/custom-fields) --------
 
-export type FieldDataType = 'text' | 'number' | 'date' | 'boolean' | 'coded'
+/** 'date' is a calendar day (`YYYY-MM-DD`); 'datetime' is an instant, stored as `YYYY-MM-DDTHH:MM:SSZ` (UTC,
+ *  to the second) and shown and typed in the viewer's own zone (lib/localTime.ts). */
+export type FieldDataType = 'text' | 'number' | 'date' | 'datetime' | 'boolean' | 'coded'
 
 /** Refines a `number` field (decision-create-wizard.md §4): integer kinds enforce whole-number + bit-range;
  * float/double differ only in export column type. Null/absent = a generic number. */
 export type NumericSubtype = 'short_integer' | 'long_integer' | 'float' | 'double'
 
 /** 'today' resolves to the current date on write (date fields only); 'constant' uses defaultValue. */
-/** 'now' (ISO-8601 UTC timestamp) and 'current_user' (the acting user's display name) are text-only tokens
- *  (V104, decision-talus-field-f2.md fork 2); like 'today' they resolve on write, server-side. */
+/** 'now' (the time of the write, in the stored UTC spelling) may sit on a text or a date-and-time field;
+ *  'current_user' (the acting user's display name) on a text field only. Like 'today' they resolve on
+ *  write, server-side, for a key the write leaves out. */
 export type DefaultKind = 'constant' | 'today' | 'now' | 'current_user'
 
 /**
@@ -435,6 +453,10 @@ export interface CustomField {
   numericSubtype: NumericSubtype | null // refines a number field; null otherwise
   parentFieldKey: string | null // contingency (V077): the coded sibling this field depends on
   contingentValues: ContingentValues | null // set iff parentFieldKey is
+  /** V124: the field's calculation (one named operation over fields of the same record), or null */
+  calc?: import('@/features/map/calcModel').Calc | null
+  /** 'always' = the server's value on every save (read-only); 'on_create' = filled once, then editable */
+  calcMode?: import('@/features/map/calcModel').CalcMode | null
   createdAt: string
   updatedAt: string
 }
@@ -593,6 +615,8 @@ export interface PreviewImportResult {
   columns?: string[]
   xColumn?: string | null
   yColumn?: string | null
+  /** GeoJSON and csv-data: the columns of dates and times whose times carry no time zone. */
+  zonelessTimes?: string[]
 }
 
 /** One feature class/table offered by the Esri XML picker (a GDB is multi-table). */

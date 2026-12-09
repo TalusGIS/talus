@@ -991,6 +991,23 @@ async def is_shared(user: User, layer_id: str) -> bool:
     return await _openfga_check(user.id, _VIEW, layer_id)
 
 
+async def raster_view_allowed(user: User, raster_id: str) -> bool:
+    """Whether a signed-in caller may view a raster. An administrator may view every raster, as with
+    layers and web maps; anyone else needs the raster to be theirs or shared with them. The raster's
+    own routes, its metadata read and adding it as a favourite ask here; the WMTS, WCS and where-used
+    routes apply the same rule in place.
+
+    User.is_admin comes from a sign-in token that carries the administrator role and is never set
+    for a personal access token, so a leaked token does not read every raster. The check fails
+    closed (503) for everyone else when the authorization service cannot answer. Stub mode
+    authorizes everything (dev only)."""
+    if settings.auth_mode == "stub":
+        return True
+    if user.is_admin:
+        return True
+    return await _openfga_check(user.id, _VIEW, raster_id, object_type="raster")
+
+
 async def edit_allowed(
     conn: AsyncConnection,
     claims: dict[str, Any] | None,

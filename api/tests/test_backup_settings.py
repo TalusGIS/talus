@@ -8,7 +8,11 @@ Pure units (no DB):
 Opt-in integration (live DB; skips without one):
   - get_effective_backup_settings honors COALESCE(db_override, env): an all-NULL singleton yields the env
     defaults (no overrides flagged); a set column wins and is flagged; a partial override mixes correctly.
-    Each integration case restores the singleton to all-NULL (env-driven) so it leaves no state behind.
+    Each integration case works inside ONE transaction that is never committed and is rolled back at the
+    end. These columns are an administrator's saved schedule, retention and encryption recipients; a test
+    that committed its own values, or left them all-NULL, would silently hand the server back to its
+    environment defaults. Uncommitted, no other connection ever sees a change, and a killed test changes
+    nothing.
 
 Mirrors api/tests/test_backup.py's asyncio.run(case()) idiom (no pytest-asyncio).
 """
@@ -84,21 +88,24 @@ async def _open_or_skip() -> psycopg.AsyncConnection:
         pytest.skip(f"no DB at {_DSN}: {exc.__class__.__name__}")
 
 
-async def _set_singleton(conn, iv, rd, rmk, ar, se) -> None:
+async def _set_singleton_uncommitted(conn, iv, rd, rmk, ar, se) -> None:
+    """Write the case's values WITHOUT committing: only this connection sees them, and the caller rolls
+    back. The write holds the row's lock until then; lock_timeout makes a case that finds the row locked
+    by someone else fail instead of hang."""
     async with conn.cursor() as cur:
+        await cur.execute("SET LOCAL lock_timeout = '5s'")
         await cur.execute(
             "UPDATE platform.backup_settings SET interval_seconds = %s, retention_days = %s, "
             "retention_min_keep = %s, age_recipients = %s, scheduled_enabled = %s WHERE id = true",
             (iv, rd, rmk, ar, se),
         )
-    await conn.commit()
 
 
 def test_effective_all_null_uses_env():
     async def case() -> None:
         conn = await _open_or_skip()
         try:
-            await _set_singleton(conn, None, None, None, None, None)
+            await _set_singleton_uncommitted(conn, None, None, None, None, None)
             eff = await get_effective_backup_settings(conn)
             assert eff.interval_seconds == settings.backup_interval_seconds
             assert eff.retention_days == settings.backup_retention_days
@@ -107,6 +114,7 @@ def test_effective_all_null_uses_env():
             assert eff.age_recipients == tuple(settings.backup_age_recipients_list)
             assert eff.overrides == frozenset()      # nothing overridden => env drives everything
         finally:
+            await conn.rollback()                    # nothing was committed; the row is as found
             await conn.close()
 
     asyncio.run(case())
@@ -116,7 +124,7 @@ def test_effective_overrides_win_and_are_flagged():
     async def case() -> None:
         conn = await _open_or_skip()
         try:
-            await _set_singleton(conn, 111, 222, 5, GOOD, False)
+            await _set_singleton_uncommitted(conn, 111, 222, 5, GOOD, False)
             eff = await get_effective_backup_settings(conn)
             assert eff.interval_seconds == 111
             assert eff.retention_days == 222
@@ -128,7 +136,7 @@ def test_effective_overrides_win_and_are_flagged():
                 {"interval_seconds", "retention_days", "retention_min_keep", "age_recipients", "scheduled_enabled"}
             )
         finally:
-            await _set_singleton(conn, None, None, None, None, None)   # leave it env-driven
+            await conn.rollback()                    # nothing was committed; the row is as found
             await conn.close()
 
     asyncio.run(case())
@@ -138,14 +146,14 @@ def test_effective_partial_override_mixes():
     async def case() -> None:
         conn = await _open_or_skip()
         try:
-            await _set_singleton(conn, None, 99, None, None, None)     # ONLY retention_days overridden
+            await _set_singleton_uncommitted(conn, None, 99, None, None, None)   # ONLY retention_days overridden
             eff = await get_effective_backup_settings(conn)
             assert eff.retention_days == 99                            # the override wins
             assert eff.interval_seconds == settings.backup_interval_seconds  # the rest fall back to env
             assert eff.scheduled_enabled == settings.backup_enabled
             assert eff.overrides == frozenset({"retention_days"})      # only that knob flagged custom
         finally:
-            await _set_singleton(conn, None, None, None, None, None)
+            await conn.rollback()                    # nothing was committed; the row is as found
             await conn.close()
 
     asyncio.run(case())

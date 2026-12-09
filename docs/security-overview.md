@@ -313,6 +313,13 @@ change**:
     a person typed. On PostgreSQL, MySQL and MariaDB the session is also set read-only, so the database refuses
     a write. On SQL Server the connection only declares read-only intent, which a single server does not
     enforce, so give Talus a login that can only read;
+  - layers kept up to date from a web address: a publisher or administrator can give Talus the address of a
+    public ArcGIS feature layer or GeoJSON file; the server then fetches that address on the schedule they set,
+    and when they check the address or refresh by hand. Talus sends no credential. A public address must use
+    HTTPS with a valid certificate. An address inside your network is refused unless an administrator has
+    approved that host and port; loopback and link-local addresses and the deployment's own services are
+    refused always, and the address is checked again at every fetch and every redirect. An administrator can
+    switch the feature off (**Admin → Data sources**), and a deployment can remove it;
   - an off-host backup target and any report-delivery destinations an administrator configures. A webhook
     address on a private range is refused unless an administrator has listed its host name and switched private
     addresses on; loopback and link-local addresses are refused always, and the address is checked again at

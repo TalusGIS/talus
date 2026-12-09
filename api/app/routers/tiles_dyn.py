@@ -41,6 +41,7 @@ from .layer_query import (
     _props_fields,
     _require_registered,
     _where,
+    filter_value_errors,
 )
 
 # Single source of truth for both caps (no drift with the persisted web-map validators):
@@ -202,10 +203,11 @@ async def dynamic_tile(
         where=where_sql,
     )
     async with conn.cursor() as cur:
-        await cur.execute(
-            q,
-            {**params, **attr_params, "_name": layer_id, "_z": z, "_x": x, "_y": y, "_srid": srid},
-        )
+        with filter_value_errors():
+            await cur.execute(
+                q,
+                {**params, **attr_params, "_name": layer_id, "_z": z, "_x": x, "_y": y, "_srid": srid},
+            )
         row = await cur.fetchone()
 
     # NEVER cached (decision-dynamic-mvt.md #5): a predicate must not live in any shared cache

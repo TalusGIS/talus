@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
+from .. import calc_config
 from ..auth import _validated_claims, get_current_user
 from ..authz import view_allowed
 from ..db import get_db
@@ -33,18 +34,26 @@ async def _field_facts(conn: AsyncConnection, layer_id: str) -> dict[str, LayerF
     async with conn.cursor() as cur:
         await cur.execute(
             "SELECT f.field_key, f.data_type, f.constraints, f.domain_id, f.required, "
-            "       (SELECT array_agg(dv.code) FROM platform.domain_values dv WHERE dv.domain_id = f.domain_id) "
+            "       (SELECT array_agg(dv.code) FROM platform.domain_values dv WHERE dv.domain_id = f.domain_id), "
+            "       f.calc "
             "FROM platform.layer_fields f WHERE f.layer_id = %s AND f.active",
             (layer_id,),
         )
         rows = await cur.fetchall()
+    # What the form cannot know while it is filled in: a value only the server works out, and anything calculated
+    # from one. Active fields are enough here: a calculation reads only active fields, and a field that is read
+    # cannot be retired.
+    cannot_know = calc_config.form_cannot_know({r[0]: r[6] for r in rows})
     out: dict[str, LayerFieldFacts] = {}
-    for key, dtype, constraints, domain_id, required, codes in rows:
+    for key, dtype, constraints, domain_id, required, codes, calc in rows:
+        server_only = isinstance(calc, dict) and calc.get("op") in calc_config.SERVER_ONLY_OPS
         out[key] = LayerFieldFacts(
             data_type=dtype,
             constraints=constraints,
             domain_codes=set(codes or []) if domain_id else None,
             required=bool(required),
+            server_only=server_only,
+            server_derived=key in cannot_know and not server_only,
         )
     return out
 
@@ -79,6 +88,11 @@ async def set_layer_form(
 ) -> dict[str, Any]:
     await _require_registered(conn, layer_id)
     auth_path = await _require_manage(claims, user, layer_id)
+    async with conn.cursor() as cur:
+        # Hold the layer's row until this save ends, before the fields are read. The door that saves a field's
+        # calculation holds it too, so a form and a calculation saved at the same moment are checked one after
+        # the other, and the second sees what the first stored. It is the lock the UPDATE below takes anyway.
+        await cur.execute("SELECT 1 FROM platform.layers WHERE layer_id = %s FOR NO KEY UPDATE", (layer_id,))
     facts = await _field_facts(conn, layer_id)
     try:
         cfg = validate_form_config(payload, facts)

@@ -131,7 +131,9 @@ is why some comments say geometry arrives in s4.
 - **Where the page sits.** It was first built under Admin. On 1 October 2026 the project lead moved it to the
   Catalog as a tab of its own, **Databases**, beside References, with **Database pull** in the **New** menu. A
   reference is an address each viewer's browser fetches and a database source is a login the server uses, so the
-  two stay apart. **Admin → Database sources** became the administrator's overview.
+  two stay apart. **Admin → Database sources** became the administrator's overview. Since the release that follows
+  v1.2.0 both pages are called **Data sources**, because they also list layers kept up to date from a web address
+  ([`decision-scheduled-url-pull.md`](decision-scheduled-url-pull.md)).
 - **A connection's name** has to be unique among its owner's connections only. Two people may use the same name.
 
 ## §11 Refresh, schedule and the lock
@@ -166,7 +168,7 @@ was turned down, because it would put a network call in a background loop.
 | L3 | The role is set below publisher | As L1, naming the new role. The publisher role is the right to run pulls. |
 | L4 | The copy goes to a new owner, or the owner is deleted | On transfer the pull is detached and the new owner gets an ordinary, editable table: a personal connection does not follow a layer to another person. A deleted user's connections go with the account. |
 | L5 | A scheduled time arrives | From Talus's own records, the scheduler skips a pull whose owner is disabled or removed. |
-| L6 | Who is told | The owner's Databases tab and the administrator's overview show the schedule as manual with the reason, and the change is in the administrative audit log. |
+| L6 | Who is told | The owner's Data sources tab and the administrator's overview show the schedule as manual with the reason, and the change is in the administrative audit log. |
 
 ## §14 MySQL and MariaDB
 

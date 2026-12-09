@@ -5,6 +5,7 @@ import type { CalcOp, DomainValue, FeatureCalcPayload, LayerColumn, MyLayer, Spa
 
 import { colLabel } from './format'
 import CloseButton from '@/components/CloseButton'
+import { formTimeToSend } from '@/lib/localTime'
 
 /**
  * Calculate — the Pro "Calculate Geometry Attributes" analog (decision-geometry-calc.md), fenced
@@ -103,6 +104,8 @@ export default function CalculateDialog({
     if (!target) return valueText
     if (target.type === 'numeric') return Number(valueText)
     if (target.type === 'boolean') return valueText === 'true'
+    // A date-and-time field: typed in the viewer's zone, sent in UTC.
+    if (target.type.startsWith('timestamp')) return formTimeToSend(valueText)
     return valueText
   }
 
@@ -181,7 +184,14 @@ export default function CalculateDialog({
         </select>
       )
     }
-    const inputType = target.type === 'numeric' ? 'number' : target.type === 'date' ? 'date' : 'text'
+    const inputType =
+      target.type === 'numeric'
+        ? 'number'
+        : target.type === 'date'
+          ? 'date'
+          : target.type.startsWith('timestamp')
+            ? 'datetime-local'
+            : 'text'
     return (
       <input
         type={inputType}

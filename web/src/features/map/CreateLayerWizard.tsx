@@ -20,6 +20,9 @@ import { GNSS_FIELD_KEYS, gnssBundleDrafts } from '@/lib/gnssBundle'
 import { AddFieldForm } from '@/features/catalog/CustomFieldsSection'
 import type { AddFieldFormHandle } from '@/features/catalog/CustomFieldsSection'
 import type { SeedIngestContext, WizardFileSeed } from '@/features/map/addFromFile'
+import { browserTimeZone } from '@/features/admin/webSourceText'
+import TimeZoneChoice from '@/features/catalog/TimeZoneChoice'
+import { isZoneName } from '@/features/catalog/importTimeZone'
 import SharingSection from '@/features/catalog/SharingSection'
 import CloseButton from '@/components/CloseButton'
 
@@ -49,6 +52,7 @@ const TABLE_STEPS = ['Define', 'Fields', 'Sharing']
 function fieldTypeLabel(f: CustomFieldCreate): string {
   if (f.dataType === 'coded') return 'picklist'
   if (f.dataType === 'boolean') return 'yes / no'
+  if (f.dataType === 'datetime') return 'date and time'
   if (f.dataType === 'number' && f.numericSubtype) return f.numericSubtype.replace('_', ' ')
   return f.dataType
 }
@@ -101,6 +105,9 @@ export default function CreateLayerWizard({
   // Add-from-file CSV seeds only: which columns hold the coordinates (pre-picked by the preview's
   // auto-detect, user-overridable — decision-add-from-file.md §2.3).
   const [xCol, setXCol] = useState('')
+  // The zone a file's zoneless times are in, asked only when the preview found some; it goes with
+  // this import's rows and nowhere else.
+  const [timeZone, setTimeZone] = useState('UTC')
   const [yCol, setYCol] = useState('')
   // Advanced: store geometry natively in the picked CRS (byte-exact for survey/high-accuracy). Only offered
   // for a projected CRS (working_srid <> 4326); decision-crs-native-slice1.md.
@@ -159,6 +166,7 @@ export default function CreateLayerWizard({
     setGnssChecked(false)
     setXCol(seed?.xColumn ?? '')
     setYCol(seed?.yColumn ?? '')
+    setTimeZone(browserTimeZone())
     setLevel('owner')
     setSelectedGroups(new Set())
     setBusy(false)
@@ -352,6 +360,7 @@ export default function CreateLayerWizard({
             sourceSrid: seed.format === 'csv-data' || seed.detectedSrid === null ? workingSrid : undefined,
             xColumn: seed.format === 'csv-data' && xCol !== '' ? xCol : undefined,
             yColumn: seed.format === 'csv-data' && yCol !== '' ? yCol : undefined,
+            timeZone: seed.zonelessTimes?.length ? timeZone : undefined,
           }
         : undefined
       onCreated(created.layer_id, ingest)
@@ -372,6 +381,9 @@ export default function CreateLayerWizard({
   const canAdvance = !titleMissing && !(steps[step] === 'Spatial Reference' && crsUndeclared)
   // A csv seed must have a distinct coordinate pair before Finish (the ingest can't run without one).
   const csvColsBad = seed?.format === 'csv-data' && (xCol === '' || yCol === '' || xCol === yCol)
+  // Columns whose times name no zone: the file cannot say which instant it means, so the wizard asks.
+  const zonelessCols = seed?.zonelessTimes ?? []
+  const zoneBad = zonelessCols.length > 0 && !isZoneName(timeZone)
   // Seeded geometry is the FILE's geometry — changing it would make the ingest skip every row.
   const geometryLocked = seed !== null && (seed.format === 'csv-data' || seed.geometry !== null)
 
@@ -586,6 +598,11 @@ export default function CreateLayerWizard({
             state on Next/Back (B5b 2026-08-11 — picklist values vanished), and the mounted ref
             is what lets Next/Finish auto-commit a filled form from any step. */}
         <div style={{ display: steps[step] === 'Fields' ? undefined : 'none' }}>
+            {zonelessCols.length > 0 && (
+              <section className="modal__section">
+                <TimeZoneChoice columns={zonelessCols} value={timeZone} onChange={setTimeZone} browserZone={browserTimeZone()} disabled={busy} />
+              </section>
+            )}
             <section className="modal__section">
               <div className="cf-fields__head">
                 <h3 className="modal__section-title">Fields</h3>
@@ -746,7 +763,7 @@ export default function CreateLayerWizard({
             className="btn btn--sm"
             style={{ background: 'var(--success-600)', color: 'var(--text-inverse)', borderColor: 'var(--success-600)' }}
             onClick={() => void finish()}
-            disabled={busy || titleMissing || csvColsBad || crsUndeclared}
+            disabled={busy || titleMissing || csvColsBad || crsUndeclared || zoneBad}
           >
             {busy ? 'Creating…' : 'Finish'}
           </button>

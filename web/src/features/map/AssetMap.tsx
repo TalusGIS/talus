@@ -138,7 +138,7 @@ import {
 } from '@/features/map/basemapNames'
 import BasemapSwitcher from '@/features/map/BasemapSwitcher'
 import MapHeaderBar from '@/features/map/MapHeaderBar'
-import { FieldPacksAction, PopupSheetAction } from '@paid'
+import { FieldPacksAction, MakeTasksAction, PopupSheetAction } from '@paid'
 import LayerPane from '@/features/map/LayerPane'
 import LayerContextMenu from '@/features/map/LayerContextMenu'
 import { type TocItem } from '@/features/map/LayerToggle'
@@ -6543,6 +6543,8 @@ export default function AssetMap({
               onZoomToSelected={
                 caps[openTableId].geomType !== 'none' ? () => zoomToSelected(openTableId) : undefined
               }
+              // forms-and-tasks ft5: Make tasks for the selected records (a Talus+ action; nothing in a public build)
+              selectionActions={(ids) => <MakeTasksAction assetLayerId={openTableId} assetIds={ids} />}
               onDeleteSelected={
                 editMode && editTarget?.id === openTableId && caps[openTableId].canEdit &&
                 editOpsOf(caps[openTableId]).delete

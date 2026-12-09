@@ -28,6 +28,7 @@ import re
 import sqlite3
 import struct
 import zipfile
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from typing import Any
 from uuid import UUID
@@ -37,7 +38,7 @@ from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
-from psycopg import AsyncConnection, sql
+from psycopg import AsyncConnection, errors as pg_errors, sql
 from psycopg.rows import dict_row
 
 from .. import last_accessed
@@ -63,6 +64,66 @@ router = APIRouter(tags=["layer-query"])
 # fetch via `OBJECTID NOT IN(…)` — found live on the Pro rig). Supersets only — every existing
 # filter string parses unchanged.
 _VALID_OPS = frozenset({"in", "notin", "eq", "ne", "gt", "lt", "gte", "lte", "ilike", "like"})
+
+# The database errors a filter value that does not read as its field's type raises. A range op
+# compares in the field's own type (a date, a time, a number), so a
+# value such as `not-a-date` reaches the database as the wrong type and fails there. Stored values
+# never raise these here: real columns are compared as they are, and a props field's value is proven
+# to cast by the validation trigger before it is stored. So inside a filtered query these come from
+# the caller's value, and are the caller's to fix: 422, not 500.
+_FILTER_VALUE_ERRORS = (
+    pg_errors.InvalidDatetimeFormat,
+    pg_errors.DatetimeFieldOverflow,
+    pg_errors.InvalidTextRepresentation,
+    pg_errors.NumericValueOutOfRange,
+)
+
+_TYPE_WORDS = {
+    "date": "a date, such as 2026-12-07",
+    "timestamp with time zone": "a date and time, such as 2026-12-07T14:30:00Z",
+    "timestamp without time zone": "a date and time, such as 2026-12-07T14:30:00",
+    "numeric": "a number",
+    "integer": "a whole number",
+    "bigint": "a whole number",
+    "smallint": "a whole number",
+    "double precision": "a number",
+    "real": "a number",
+}
+
+
+def filter_value_message(err: Exception) -> str:
+    """The database's complaint about a filter value, as a sentence a caller can act on: the type the
+    value had to be. The value itself is not repeated. The caller knows what it sent, and a database
+    message can in rare cases quote a stored value rather than the caller's (a view's cast can run on
+    rows the view hides), so nothing from the message but the type name is passed on."""
+    msg = getattr(getattr(err, "diag", None), "message_primary", None) or str(err).splitlines()[0]
+    m = re.match(r"invalid input syntax for type ([a-z ]+):", msg)
+    if m and m.group(1) in _TYPE_WORDS:
+        return f"A filter value is not {_TYPE_WORDS[m.group(1)]}."
+    if msg.startswith("value ") and "out of range" in msg:
+        return "A filter value is out of range for its field."
+    if msg.startswith("date/time field value out of range"):
+        return "A filter value is not a real date or time."
+    return "A filter value could not be read as its field's type."
+
+
+class FilterValueError(HTTPException):
+    """A 422 for a filter value the database could not read as its field's type. Its own class so a
+    door that reports errors in another shape (the ArcGIS door) can recognise it."""
+
+    def __init__(self, detail: str):
+        super().__init__(status_code=422, detail=detail)
+
+
+@contextmanager
+def filter_value_errors():
+    """Wrap the execution of a filtered query: a filter value that is not its field's type answers
+    422 with a sentence naming the type it had to be. Only for queries whose typed inputs are the
+    filter's."""
+    try:
+        yield
+    except _FILTER_VALUE_ERRORS as e:
+        raise FilterValueError(filter_value_message(e)) from None
 
 _DEFAULT_LIMIT = 50
 _MAX_LIMIT = 5000
@@ -132,7 +193,10 @@ async def _props_fields(conn: AsyncConnection, layer_id: str) -> dict[str, tuple
 # layer_fields.data_type -> the information_schema-style type name /columns emits for a virtual
 # props column, so the client's existing type→control mapping (friendlyType/filterKind) works
 # unchanged. 'coded' stays text-typed on the wire; its custom domain rides the customDomain marker.
-_PROPS_TYPE_NAME = {"number": "numeric", "text": "text", "date": "date", "boolean": "boolean", "coded": "text"}
+# A date-and-time field (V123) is named as the server's own created_at/updated_at are, so a client
+# that already knows how to filter and show those does the same for it.
+_PROPS_TYPE_NAME = {"number": "numeric", "text": "text", "date": "date",
+                    "datetime": "timestamp with time zone", "boolean": "boolean", "coded": "text"}
 
 
 async def _view_source_fields(
@@ -162,11 +226,16 @@ async def _view_source_fields(
 
 def _props_cast(data_type: str) -> sql.SQL:
     """The range-op cast for a props extraction, from the FIXED declared-type map (never user
-    input): number compares ::numeric, date ::date, everything else as the extracted text."""
+    input): number compares ::numeric, date ::date, date-and-time ::timestamptz, everything else as
+    the extracted text. A date-and-time value is stored in one UTC spelling the trigger proves casts
+    (V123), so the cast cannot fail on a stored value. A filter value that is not a time, a day or a
+    number fails in the database, and `filter_value_errors` turns that into a 422."""
     if data_type == "number":
         return sql.SQL("::numeric")
     if data_type == "date":
         return sql.SQL("::date")
+    if data_type == "datetime":
+        return sql.SQL("::timestamptz")
     return sql.SQL("")
 
 
@@ -192,7 +261,8 @@ def _parse_filters(
     virtual columns) and every op against the whitelist BEFORE it reaches SQL; a real column
     becomes an Identifier, a props field's KEY binds as a param (`t.props ->> %s` — never an
     identifier); values are always bound. Text-typed ops (in/eq/ne/ilike) compare the raw
-    extraction, matching the real-column ::text posture; range ops cast by the field's declared
+    extraction, matching the real-column ::text posture (except on an owner-defined date-and-time
+    field, where in/notin/eq/ne compare as times); range ops cast by the field's declared
     type (decision-geometry-calc.md §3.4)."""
     props_fields = props_fields or {}
     clauses: list[sql.Composed] = []
@@ -215,6 +285,7 @@ def _parse_filters(
             col = _col(field)
             lhs_text = sql.SQL("{c}::text").format(c=col)
             lhs_ranged = sql.SQL("{c}").format(c=col)
+            lhs_same, ph_list = lhs_text, ph
         else:  # owner-defined props field — key bound, cast from the fixed declared-type map
             kp = sql.Placeholder(f"pk{i}")
             params[f"pk{i}"] = field
@@ -222,20 +293,29 @@ def _parse_filters(
             lhs_ranged = sql.SQL("((t.props ->> {k}){cast})").format(
                 k=kp, cast=_props_cast(props_fields[field][0])
             )
+            lhs_same, ph_list = lhs_text, ph
+            if props_fields[field][0] == "datetime":
+                # One instant can be written many ways (another offset, a space for the T, no zone),
+                # and only one of them is the stored text. So "the same as" is asked of the times, as
+                # the range ops ask it: both sides are cast, and a value that is not a time fails in
+                # the database and answers 422 through `filter_value_errors`, as a range value does.
+                # The list is still one bound parameter, cast as a whole.
+                lhs_same = lhs_ranged
+                ph_list = sql.SQL("{p}::timestamptz[]").format(p=ph)
         if op == "in":
-            clauses.append(sql.SQL("{l} = ANY({p})").format(l=lhs_text, p=ph))
+            clauses.append(sql.SQL("{l} = ANY({p})").format(l=lhs_same, p=ph_list))
             params[key] = value.split(",")
         elif op == "notin":
             # NOT(=ANY): matches SQL NOT IN semantics exactly, incl. a NULL field being excluded.
-            clauses.append(sql.SQL("NOT ({l} = ANY({p}))").format(l=lhs_text, p=ph))
+            clauses.append(sql.SQL("NOT ({l} = ANY({p}))").format(l=lhs_same, p=ph_list))
             params[key] = value.split(",")
         elif op == "eq":
-            clauses.append(sql.SQL("{l} = {p}").format(l=lhs_text, p=ph))
+            clauses.append(sql.SQL("{l} = {p}").format(l=lhs_same, p=ph))
             params[key] = value
         elif op == "ne":
             # "is not": SQL <> is NULL (not TRUE) for null-valued rows, so a null field is NOT
             # returned by an ne filter — matches AGO's "is not" (decision-feature-filter.md §4a.4).
-            clauses.append(sql.SQL("{l} <> {p}").format(l=lhs_text, p=ph))
+            clauses.append(sql.SQL("{l} <> {p}").format(l=lhs_same, p=ph))
             params[key] = value
         elif op == "gte":
             clauses.append(sql.SQL("{l} >= {p}").format(l=lhs_ranged, p=ph))
@@ -611,10 +691,11 @@ async def feature_page(
     )
 
     async with conn.cursor(row_factory=dict_row) as cur:
-        await cur.execute(count_q, params)
-        total = (await cur.fetchone())["count"]
-        await cur.execute(data_q, {**params, **order_params, "_lim": limit, "_off": offset})
-        rows = await cur.fetchall()
+        with filter_value_errors():
+            await cur.execute(count_q, params)
+            total = (await cur.fetchone())["count"]
+            await cur.execute(data_q, {**params, **order_params, "_lim": limit, "_off": offset})
+            rows = await cur.fetchall()
 
     features: list[dict[str, Any]] = []
     for row in rows:
@@ -663,11 +744,10 @@ async def _fetch_export_rows(conn: AsyncConnection, q, params: dict[str, Any], *
     rows: list[dict[str, Any]] = []
     held = 0
     async with conn.cursor(name="talus_export", row_factory=dict_row) as cur:
-        await cur.execute(q, params)
-        while True:
+        with filter_value_errors():  # a server-side cursor may raise at execute or at the first fetch
+            await cur.execute(q, params)
             batch = await cur.fetchmany(_EXPORT_BATCH)
-            if not batch:
-                break
+        while batch:
             held += sum(_row_bytes(r) for r in batch)
             rows.extend(batch)
             if held > ceiling:
@@ -675,6 +755,7 @@ async def _fetch_export_rows(conn: AsyncConnection, q, params: dict[str, Any], *
                             held_bytes=held, ceiling=ceiling)
                 raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
                                     detail=_EXPORT_TOO_LARGE)
+            batch = await cur.fetchmany(_EXPORT_BATCH)
     return rows
 
 
@@ -842,7 +923,8 @@ async def layer_stats(
     if group_sql is None:
         q = sql.SQL("SELECT {a} FROM {tbl} AS t WHERE {w}").format(a=agg_sql, tbl=tbl, w=where_sql)
         async with conn.cursor() as cur:
-            await cur.execute(q, params)
+            with filter_value_errors():
+                await cur.execute(q, params)
             row = await cur.fetchone()
         rows = [{"group": None, "value": _stats_value(row[0] if row else None)}]
         truncated = False
@@ -855,7 +937,8 @@ async def layer_stats(
         ).format(g=group_sql, a=agg_sql, tbl=tbl, w=where_sql,
                  lim=sql.Literal(_STATS_MAX_GROUPS + 1))
         async with conn.cursor() as cur:
-            await cur.execute(q, params)
+            with filter_value_errors():
+                await cur.execute(q, params)
             fetched = await cur.fetchall()
         truncated = len(fetched) > _STATS_MAX_GROUPS
         rows = [

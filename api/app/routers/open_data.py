@@ -46,6 +46,7 @@ from ..authz import (
 from ..config import settings
 from ..geom_meta import geom_meta
 from ..db import get_db
+from ..item_ids import path_id, raster_path_id
 from ..models.user import User
 from ..public_sharing import public_sharing_enabled
 from .metadata import metadata_complete
@@ -286,10 +287,10 @@ async def _raster_status(
     summary="A raster's Open Data curation state + what it would take to curate it (owner/admin)",
 )
 async def get_raster_curation(
-    raster_id: str,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    raster_id: str = Depends(raster_path_id),
 ) -> CurationStatus:
     await _require_raster(conn, raster_id)
     if not await _raster_manage(claims, user, raster_id):
@@ -303,10 +304,10 @@ async def get_raster_curation(
     summary="Curate a raster into Open Data: metadata-gate -> make public (audited) -> share to group",
 )
 async def curate_raster(
-    raster_id: str,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    raster_id: str = Depends(raster_path_id),
 ) -> CurationStatus:
     await _require_raster(conn, raster_id)
     if not await _raster_manage(claims, user, raster_id):
@@ -347,10 +348,10 @@ async def curate_raster(
     summary="Un-curate a raster from Open Data (drops it from the catalog; does NOT un-publish)",
 )
 async def uncurate_raster(
-    raster_id: str,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    raster_id: str = Depends(raster_path_id),
 ) -> CurationStatus:
     await _require_raster(conn, raster_id)
     if not await _raster_manage(claims, user, raster_id):
@@ -736,15 +737,19 @@ async def get_dataset(
                      gmeta.get(layer_id, (None, None)))
 
 
+# The public page answers every refusal with the same words, an id that is not one included.
+_public_raster_id = path_id("raster_id", "not found")
+
+
 @router.get(
     "/open-data/rasters/{raster_id}",
     summary="One curated public raster's detail (metadata, formats, preview + connect URLs)",
 )
 async def get_raster_dataset(
-    raster_id: str,
     request: Request,
     conn: AsyncConnection = Depends(get_db),
     principal: User | None = Depends(get_optional_user),
+    raster_id: str = Depends(_public_raster_id),
 ) -> OpenRasterDataset:
     # Existence-hiding for anon: anything not curated-AND-visible is a flat 404; F6-gated like the
     # list. (Separate route from the layer detail — raster ids are uuids, layer ids tal_ slugs.)

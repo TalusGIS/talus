@@ -137,3 +137,18 @@ async def dependent_counts_by_layer(conn: AsyncConnection) -> tuple[dict[str, in
         )
         geocoders = {r[0]: int(r[1]) for r in await cur.fetchall()}
     return views, geocoders
+
+
+async def calculations_reading(conn: AsyncConnection, layer_id: str) -> list[dict[str, Any]]:
+    """Calculated fields on OTHER layers that read `layer_id` (forms-and-tasks ft4: a lookup, a polygon value, a
+    nearest feature). They HARD-block delete, like views. Each hit names the layer the calculation is on, a
+    layer-typed object, so the router applies the same viewer filter. UNFILTERED here."""
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "SELECT f.layer_id, COALESCE(l.display_name, f.layer_id), f.field_key, COALESCE(f.label, f.field_key) "
+            "FROM platform.layer_fields f JOIN platform.layers l ON l.layer_id = f.layer_id "
+            "WHERE f.calc ->> 'layer' = %s AND f.calc ->> 'op' IN ('lookup', 'in_polygon', 'nearest') "
+            "AND f.layer_id <> %s ORDER BY 2, 4",
+            (layer_id, layer_id),
+        )
+        return [{"id": r[0], "title": r[1], "fieldKey": r[2], "fieldLabel": r[3]} for r in await cur.fetchall()]

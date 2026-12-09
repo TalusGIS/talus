@@ -28,7 +28,7 @@ from datetime import timezone
 from email.utils import format_datetime, parsedate_to_datetime
 from typing import Any
 from urllib.parse import urlparse
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -61,6 +61,7 @@ from ..authz import (
 )
 from ..config import settings
 from ..db import get_db
+from ..item_ids import field_project_path_id, require_uuid, web_map_path_id
 from ..field_eligibility import (
     WARN_FILTERS, WARN_SKIPPED, WARN_TOKEN_DENIED, WARN_VIEW, collectable_layers,
 )
@@ -121,15 +122,6 @@ def _clean_description(v: str | None) -> str | None:
             detail=f"description must be at most {_MAX_DESCRIPTION_LEN} characters",
         )
     return v or None
-
-
-def _as_uuid(project_id: str) -> str:
-    """Reject a non-UUID id with 404 (existence-hiding) before it reaches a uuid column or OpenFGA."""
-    try:
-        UUID(project_id)
-    except (ValueError, AttributeError):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="field project not found")
-    return project_id
 
 
 async def _require_publisher(
@@ -215,7 +207,6 @@ async def _load_for_manage(
 ) -> str:
     """Authorize manage (replace/rename/share/delete): 404 if absent, else owner-OR-admin (403).
     Admin is role-only, checked FIRST so it short-circuits the OpenFGA call (rasters/web_maps)."""
-    project_id = _as_uuid(project_id)
     async with conn.cursor() as cur:
         await cur.execute("SELECT 1 FROM platform.field_projects WHERE id = %s", (project_id,))
         if await cur.fetchone() is None:
@@ -362,10 +353,10 @@ async def create_field_project(
             summary="Replace the artifact in place (owner or admin)")
 async def replace_field_project(
     request: Request,
-    project_id: str,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    project_id: str = Depends(field_project_path_id),
 ) -> dict[str, Any]:
     """Replace-in-place (F4): validate fully, THEN overwrite the one object key — a rejected
     replace never touches the served artifact. Row update rides uncommitted ahead of the object
@@ -413,11 +404,11 @@ class FieldProjectPatch(BaseModel):
 
 @router.patch("/field-projects/{project_id}", summary="Rename / re-describe (owner or admin)")
 async def patch_field_project(
-    project_id: str,
     payload: FieldProjectPatch,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    project_id: str = Depends(field_project_path_id),
 ) -> dict[str, Any]:
     project_id = await _load_for_manage(conn, claims, user, project_id)
     sets: list[str] = []
@@ -449,10 +440,10 @@ async def patch_field_project(
 @router.delete("/field-projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT,
                summary="Delete a field project (owner or admin)")
 async def delete_field_project(
-    project_id: str,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    project_id: str = Depends(field_project_path_id),
 ) -> None:
     project_id = await _load_for_manage(conn, claims, user, project_id)
     # The T24 padlock — ABSOLUTE, blocks owner AND admin (the deliberate two-step, V050 tone).
@@ -540,12 +531,9 @@ async def _advertised_base(conn: AsyncConnection) -> str | None:
 async def _load_map_for_view(
     conn: AsyncConnection, user: User, map_id: str
 ) -> tuple[str, str, dict[str, Any]]:
-    """Load (id, title, definition) with the get_web_map view gate: 404 on absent/malformed
-    id, admin short-circuit, else can_view on the web_map object (403)."""
-    try:
-        UUID(map_id)
-    except (ValueError, AttributeError):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="web map not found")
+    """Load (id, title, definition) with the get_web_map view gate: 404 when there is no such map,
+    admin short-circuit, else can_view on the web_map object (403). `map_id` is in its standard
+    spelling: the route's path, or the id stored with a project."""
     async with conn.cursor() as cur:
         await cur.execute(
             "SELECT id, title, definition FROM platform.web_maps WHERE id = %s", (map_id,)
@@ -629,8 +617,13 @@ async def _walk_web_map(
         if icon_dropped:
             warn(_GEN_WARN_ICON_DROPPED)
         chute = _chute_ok(cl.layer_id, {"attachments_enabled": cl.attachments_enabled, "editable": cl.editable})
-        fields, _lookup = await _esri_fields(conn, cl.layer_id, is_anon=False, chute=chute)
+        fields, lookup = await _esri_fields(conn, cl.layer_id, is_anon=False, chute=chute)
         names = [f["name"] for f in fields]
+        # The door serves a date and a date-and-time alike, so the project is told which fields hold
+        # a time (by the name the door advertises) and which of those default to the time of saving.
+        dt_names = {n: spec["source"] for n, spec in lookup.items()
+                    if spec.get("kind") == "props" and spec.get("dtype") == "datetime"}
+        now_keys = await _now_default_keys(conn, cl.layer_id) if dt_names else set()
         specs.append(LayerSpec(
             layer_id=cl.layer_id,
             name=cl.title,
@@ -639,9 +632,24 @@ async def _walk_web_map(
             editable=cl.editable,
             attachments=chute and "_talus_attach" in names,
             color=color,
+            datetime_fields=frozenset(dt_names),
+            now_fields=frozenset(n for n, key in dt_names.items() if key in now_keys),
+            readonly_fields=frozenset(f["name"] for f in fields
+                                      if lookup.get(f["name"], {}).get("kind") == "props" and not f.get("editable", True)),
             **style,
         ))
     return specs, warnings
+
+
+async def _now_default_keys(conn: AsyncConnection, layer_id: str) -> set[str]:
+    """The keys of a layer's active date-and-time fields whose default is the time of saving."""
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "SELECT field_key FROM platform.layer_fields "
+            "WHERE layer_id = %s AND active AND data_type = 'datetime' AND default_kind = 'now'",
+            (layer_id,),
+        )
+        return {r[0] for r in await cur.fetchall()}
 
 
 async def _compile_and_validate(
@@ -691,10 +699,10 @@ def _merged_warnings(*lists: list[str]) -> list[str]:
     summary="Generate a field project from a web map (publisher only)",
 )
 async def generate_field_project(
-    map_id: str,
     payload: GenerateFieldProjectBody,
     conn: AsyncConnection = Depends(get_db),
     user: User = Depends(_require_publisher),
+    map_id: str = Depends(web_map_path_id),
 ) -> dict[str, Any]:
     """Walk -> mint (uncommitted!) -> compile -> self-check -> FGA owner tuple -> object ->
     row -> commit. The mint rides the same transaction as the row, so ANY failure rolls the
@@ -809,10 +817,10 @@ async def generate_field_project(
     summary="Recompile from the source web map (owner or admin)",
 )
 async def regenerate_field_project(
-    project_id: str,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    project_id: str = Depends(field_project_path_id),
 ) -> dict[str, Any]:
     """F6: owner-or-admin AND can_view on the source map; recompiles from the CURRENT map +
     registry with the SAME embedded token (deliberate reuse — crews' imported copies keep
@@ -936,11 +944,10 @@ async def regenerate_field_project(
 
 @router.get("/field-projects/{project_id}", summary="Field-project detail (can_view)")
 async def get_field_project(
-    project_id: str,
     conn: AsyncConnection = Depends(get_db),
     user: User = Depends(get_current_user),
+    project_id: str = Depends(field_project_path_id),
 ) -> dict[str, Any]:
-    project_id = _as_uuid(project_id)
     if not await _openfga_check(user.id, "can_view", project_id, object_type="field_project"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not authorized to view this field project")
     async with conn.cursor() as cur:
@@ -1094,7 +1101,8 @@ async def serve_field_project(
             detail="sign in with an access token to fetch this field project",
             headers={"WWW-Authenticate": BASIC_CHALLENGE},
         )
-    project_id = _as_uuid(project_id)
+    # Only now the id: in its standard spelling, which the stored file's name is built from.
+    project_id = require_uuid(project_id, "field project not found")
     async with conn.cursor() as cur:
         await cur.execute(
             "SELECT title, object_key, size_bytes, content_sha256, updated_at "
@@ -1208,10 +1216,10 @@ async def _shares_response(conn: AsyncConnection, project_id: str) -> FieldProje
 
 @router.get("/field-projects/{project_id}/shares", summary="Current share state (owner or admin)")
 async def get_field_project_shares(
-    project_id: str,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    project_id: str = Depends(field_project_path_id),
 ) -> FieldProjectShares:
     project_id = await _load_for_manage(conn, claims, user, project_id)
     return await _shares_response(conn, project_id)
@@ -1219,11 +1227,11 @@ async def get_field_project_shares(
 
 @router.put("/field-projects/{project_id}/shares", summary="Set/replace share state (owner or admin)")
 async def set_field_project_shares(
-    project_id: str,
     payload: FieldProjectShareUpdate,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    project_id: str = Depends(field_project_path_id),
 ) -> FieldProjectShares:
     project_id = await _load_for_manage(conn, claims, user, project_id)
     # No public tier in v1 (F3): the artifact may embed per-crew credentials, and the serving
@@ -1266,10 +1274,10 @@ async def set_field_project_shares(
 @router.get("/field-projects/{project_id}/delete-protection",
             summary="Delete-protection flag (owner or admin)")
 async def get_field_project_delete_protection(
-    project_id: str,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    project_id: str = Depends(field_project_path_id),
 ) -> FieldProjectDeleteProtection:
     project_id = await _load_for_manage(conn, claims, user, project_id)
     async with conn.cursor() as cur:
@@ -1281,11 +1289,11 @@ async def get_field_project_delete_protection(
 @router.put("/field-projects/{project_id}/delete-protection",
             summary="Set delete-protection (owner or admin)")
 async def set_field_project_delete_protection(
-    project_id: str,
     payload: FieldProjectDeleteProtection,
     conn: AsyncConnection = Depends(get_db),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
+    project_id: str = Depends(field_project_path_id),
 ) -> FieldProjectDeleteProtection:
     project_id = await _load_for_manage(conn, claims, user, project_id)
     # Flag flip only — does NOT bump updated_at (it is the artifact's Last-Modified; see PATCH).

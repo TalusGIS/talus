@@ -163,6 +163,30 @@ def test_default_resolver_uses_getaddrinfo_seam():
 # ---------------------------------------------------------------------------------------------
 # 3. The module is a leaf — stdlib only.
 # ---------------------------------------------------------------------------------------------
+def test_resolve_addresses_returns_every_address_unjudged():
+    """For a caller that classifies each address itself: all of them come back, a literal never
+    touches DNS, and a name that does not resolve is refused as in `resolve_host`."""
+    assert _run(netguard.resolve_addresses("gis.city.local", 443, resolver=_resolver(PUBLIC, "10.0.0.5"))) == [PUBLIC, "10.0.0.5"]
+    assert _run(netguard.resolve_addresses("127.0.0.1", 443, resolver=_resolver(PUBLIC))) == ["127.0.0.1"]
+    with pytest.raises(netguard.EgressRefused) as exc:
+        _run(netguard.resolve_addresses("gis.city.local", 443, resolver=_resolver()))
+    assert exc.value.reason == "dns_failed"
+
+
+@pytest.mark.parametrize("ip,forms", [
+    ("172.18.0.5", {"172.18.0.5"}),
+    ("::ffff:172.18.0.5", {"::ffff:172.18.0.5", "172.18.0.5"}),
+    ("::FFFF:AC12:5", {"::ffff:172.18.0.5", "172.18.0.5"}),
+    ("64:ff9b::ac12:5", {"64:ff9b::ac12:5", "172.18.0.5"}),
+    ("2002:ac12:5::", {"2002:ac12:5::", "172.18.0.5"}),
+    ("2606:2800:220:1:0:0:0:1", {"2606:2800:220:1::1"}),
+    ("not-an-ip", set()),
+])
+def test_address_forms(ip, forms):
+    """Two spellings of one machine share a form, including a v6 address that wraps a v4 one."""
+    assert netguard.address_forms(ip) == forms
+
+
 def test_netguard_is_a_stdlib_leaf():
     tree = ast.parse(_NETGUARD.read_text())
     allowed = {"__future__", "asyncio", "ipaddress", "socket", "typing"}

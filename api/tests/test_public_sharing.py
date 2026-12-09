@@ -1,5 +1,4 @@
-"""Public-sharing master switch — the resolver's full F2 truth table + live COALESCE integration
-(decision-public-sharing-reachable.md).
+"""Public-sharing master switch — the resolver's full F2 truth table + live COALESCE integration.
 
 Pure units (no DB): every row of the F2 resolution table against fake connections — INCLUDING the
 one row a live box cannot prove without recreating a container: column NULL + env FALSE resolves
@@ -9,9 +8,11 @@ Plus fail-closed: a connection that cannot answer resolves False (deny) even whe
 says open, and source() reports 'default'.
 
 Opt-in integration (live DB; skips without one): the same table against the REAL schema — a fake
-cannot prove the SELECT matches V092's actual column name. Captures the singleton's original value
-first and restores it in `finally` (the running api serves off this row live, the same brief-flip
-contract inv29 uses).
+cannot prove the SELECT matches V092's actual column name. It works inside ONE transaction that is
+never committed and is rolled back at the end: the running api serves off this row live, and a test
+that committed the switch ON, even for a moment, would publish whatever is marked public on a server
+whose administrator turned public sharing off. Uncommitted, no other connection ever sees a change,
+and a killed test changes nothing.
 
 Mirrors api/tests/test_backup_settings.py — the same COALESCE-over-env pattern (Talus 43, V042) —
 and its asyncio.run(case()) idiom (no pytest-asyncio).
@@ -135,13 +136,16 @@ async def _open_or_skip() -> psycopg.AsyncConnection:
         pytest.skip(f"no DB at {_DSN}: {exc.__class__.__name__}")
 
 
-async def _set_column(conn: psycopg.AsyncConnection, value: bool | None) -> None:
+async def _set_column_uncommitted(conn: psycopg.AsyncConnection, value: bool | None) -> None:
+    """Write the switch WITHOUT committing: only this connection sees it, and the caller rolls back.
+    The write holds the row's lock until then; lock_timeout makes a case that finds the row locked by
+    someone else fail instead of hang."""
     async with conn.cursor() as cur:
+        await cur.execute("SET LOCAL lock_timeout = '5s'")
         await cur.execute(
             "UPDATE platform.org_settings SET public_sharing_enabled = %s WHERE id = true",
             (value,),
         )
-    await conn.commit()
 
 
 def test_live_coalesce_all_rows(monkeypatch):
@@ -152,29 +156,21 @@ def test_live_coalesce_all_rows(monkeypatch):
     async def case():
         conn = await _open_or_skip()
         try:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    "SELECT public_sharing_enabled FROM platform.org_settings WHERE id = true"
-                )
-                row = await cur.fetchone()
-            original = None if row is None else row[0]
-            try:
-                for column, env, want in [
-                    (True, False, True),   # admin ON wins over env off
-                    (False, True, False),  # admin OFF wins over env on
-                    (None, True, True),    # the upgrade row
-                    (None, False, False),  # ROW D — the fresh install, closed
-                ]:
-                    await _set_column(conn, column)
-                    monkeypatch.setattr(settings, "public_anon_access_enabled", env)
-                    got = await public_sharing_enabled(conn)
-                    assert got is want, f"column={column} env={env}: got {got}, want {want}"
-                    src = await public_sharing_source(conn)
-                    want_src = "default" if column is None else "override"
-                    assert src == want_src, f"column={column}: source {src}, want {want_src}"
-            finally:
-                await _set_column(conn, original)  # the api serves off this row live — put it back
+            for column, env, want in [
+                (True, False, True),   # admin ON wins over env off
+                (False, True, False),  # admin OFF wins over env on
+                (None, True, True),    # the upgrade row
+                (None, False, False),  # ROW D — the fresh install, closed
+            ]:
+                await _set_column_uncommitted(conn, column)
+                monkeypatch.setattr(settings, "public_anon_access_enabled", env)
+                got = await public_sharing_enabled(conn)
+                assert got is want, f"column={column} env={env}: got {got}, want {want}"
+                src = await public_sharing_source(conn)
+                want_src = "default" if column is None else "override"
+                assert src == want_src, f"column={column}: source {src}, want {want_src}"
         finally:
+            await conn.rollback()  # nothing was committed — the api never saw the switch move
             await conn.close()
 
     asyncio.run(case())

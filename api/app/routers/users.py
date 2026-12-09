@@ -36,6 +36,7 @@ from pydantic import BaseModel, field_validator
 
 from .. import admin_audit, keycloak_admin
 from ..sqlsource import service as sql_pulls
+from ..websource import service as web_sources
 from ..authz import (
     _ORG_OBJECT,
     _openfga_delete,
@@ -46,6 +47,7 @@ from ..authz import (
 )
 from ..config import settings
 from ..db import get_db
+from ..item_ids import UuidText, path_id
 from ..deps import _require_admin
 from ..models.user import User
 
@@ -691,7 +693,7 @@ class OwnedContent(BaseModel):
 
 
 class ReassignRequest(BaseModel):
-    successor_id: str
+    successor_id: UuidText  # an account's id, kept in its standard spelling
 
 
 class ReassignResult(BaseModel):
@@ -704,9 +706,15 @@ class ReassignResult(BaseModel):
     failed: list[dict[str, str]]
 
 
+# The account's id in its standard spelling. The identity provider and the authorization service
+# both compare an account's id as text, so every route below is handed the one spelling they hold.
+_account_id = path_id("user_id", "invalid user id", status_code=status.HTTP_400_BAD_REQUEST)
+
+
 async def _require_human(conn: AsyncConnection, user_id: str) -> str:
-    """400 for a malformed id, 404 if no such principal, 400 if it's a service account, 409 if the
-    account was REMOVED. Returns the target's display label (for messages/audit). Every mutating
+    """404 if no such principal, 400 if it's a service account, 409 if the account was REMOVED.
+    (`user_id` arrives in its standard spelling; an id that is not one was refused with 400 before
+    this.) Returns the target's display label (for messages/audit). Every mutating
     endpoint passes through this so a user-admin action can never touch a service account, a
     phantom id, or a tombstone.
 
@@ -715,10 +723,6 @@ async def _require_human(conn: AsyncConnection, user_id: str) -> str:
     `enable_user` would clear `disabled_at` on a tombstone — leaving removed_at set and disabled_at
     NULL, an incoherent state for an account whose identity no longer exists. One gate, not six
     checks that could drift apart."""
-    try:
-        UUID(user_id)
-    except (ValueError, AttributeError):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="invalid user id")
     async with conn.cursor() as cur:
         await cur.execute(
             "SELECT principal_type, COALESCE(display_name, username, email), removed_at "
@@ -763,9 +767,9 @@ async def _assert_not_last_admin(conn: AsyncConnection, target_sub: str) -> None
 
 @router.post("/admin/users/{user_id}/disable", summary="Disable (offboard) a user")
 async def disable_user(
-    user_id: str,
     conn: AsyncConnection = Depends(get_db),
     _admin: User = Depends(_require_admin),
+    user_id: str = Depends(_account_id),
 ) -> StatusResult:
     await _require_human(conn, user_id)
     await _assert_not_last_admin(conn, user_id)
@@ -788,6 +792,8 @@ async def disable_user(
     # decision-sql-source-pull.md §11.2 L1: the user's SQL-source pulls go manual + stale (live runs canceled)
     # in the same transaction — a disabled person keeps no background write channel. Commits.
     await sql_pulls.deactivate_owner_pulls(conn, user_id, event="disabled", actor=_admin.id)
+    # The same for the person's web sources: paused, by hand only, with the reason shown.
+    await web_sources.pause_owner_sources(conn, user_id, event="disabled", actor=_admin.id)
     await conn.commit()
     log.info("user_disabled", sub=user_id, actor=str(_admin.id))
     await admin_audit.record(
@@ -798,9 +804,9 @@ async def disable_user(
 
 @router.post("/admin/users/{user_id}/enable", summary="Re-enable a disabled user")
 async def enable_user(
-    user_id: str,
     conn: AsyncConnection = Depends(get_db),
     _admin: User = Depends(_require_admin),
+    user_id: str = Depends(_account_id),
 ) -> StatusResult:
     await _require_human(conn, user_id)
     await keycloak_admin.set_user_enabled(user_id, True)
@@ -821,9 +827,9 @@ async def enable_user(
     summary="Reset a user's password (new temporary password shown once)",
 )
 async def reset_password(
-    user_id: str,
     conn: AsyncConnection = Depends(get_db),
     _admin: User = Depends(_require_admin),
+    user_id: str = Depends(_account_id),
 ) -> PasswordReset:
     await _require_human(conn, user_id)
     temp_password = _gen_temp_password()
@@ -834,10 +840,10 @@ async def reset_password(
 
 @router.put("/admin/users/{user_id}/role", summary="Set a user's role (single tier)")
 async def update_role(
-    user_id: str,
     payload: RoleUpdate,
     conn: AsyncConnection = Depends(get_db),
     _admin: User = Depends(_require_admin),
+    user_id: str = Depends(_account_id),
 ) -> dict[str, str]:
     await _require_human(conn, user_id)
     # Demotion lockout: only when moving AWAY from admin (promoting/keeping admin is always safe).
@@ -848,6 +854,8 @@ async def update_role(
         # §11.2 L3: the role IS the right to run pulls — a viewer/editor's pulls go manual + stale. Promotion
         # back resumes nothing (L2). Admin ↔ publisher is not a demotion for pulls.
         await sql_pulls.deactivate_owner_pulls(conn, user_id, event="role_changed", actor=_admin.id, role=payload.role)
+        # A web source is kept by a publisher or an administrator too: paused on the same change.
+        await web_sources.pause_owner_sources(conn, user_id, event="role_changed", actor=_admin.id, role=payload.role)
     log.info("user_role_changed", sub=user_id, role=payload.role, actor=str(_admin.id))
     await admin_audit.record(
         conn, actor_id=_admin.id, action="user_role_changed",
@@ -858,10 +866,10 @@ async def update_role(
 
 @router.put("/admin/users/{user_id}/groups", summary="Set a user's group memberships")
 async def update_groups(
-    user_id: str,
     payload: GroupsUpdate,
     conn: AsyncConnection = Depends(get_db),
     _admin: User = Depends(_require_admin),
+    user_id: str = Depends(_account_id),
 ) -> dict[str, Any]:
     await _require_human(conn, user_id)
     desired = set(payload.groups)
@@ -897,9 +905,9 @@ async def update_groups(
     summary="Count the maps + layers a user owns (for the reassign dialog)",
 )
 async def owned_content(
-    user_id: str,
     conn: AsyncConnection = Depends(get_db),
     _admin: User = Depends(_require_admin),
+    user_id: str = Depends(_account_id),
 ) -> OwnedContent:
     await _require_human(conn, user_id)
     async with conn.cursor() as cur:
@@ -926,9 +934,9 @@ class DeleteResult(BaseModel):
     summary="Delete a departed user (disabled + owns nothing); hard-deletes or tombstones",
 )
 async def delete_user(
-    user_id: str,
     conn: AsyncConnection = Depends(get_db),
     _admin: User = Depends(_require_admin),
+    user_id: str = Depends(_account_id),
 ) -> DeleteResult:
     """Remove a departed person from the directory.
 
@@ -1038,10 +1046,10 @@ async def delete_user(
     summary="Reassign ALL of a user's owned content to one successor (offboarding)",
 )
 async def reassign_content(
-    user_id: str,
     payload: ReassignRequest,
     conn: AsyncConnection = Depends(get_db),
     _admin: User = Depends(_require_admin),
+    user_id: str = Depends(_account_id),
 ) -> ReassignResult:
     await _require_human(conn, user_id)
     successor = payload.successor_id
@@ -1103,6 +1111,8 @@ async def reassign_content(
             await transfer_object_owner(f"layer:{lid}", successor)
             # §11.2 L4: a pulled layer is detached at transfer time — the successor gets an editable copy.
             await sql_pulls.detach_layer_pull(conn, lid, actor=_admin.id, previous_owner=user_id, new_owner=successor)
+            # A web source holds no credential, so it stays on the layer: paused, and the successor's.
+            await web_sources.follow_layer_owner(conn, lid, actor=_admin.id, previous_owner=user_id, new_owner=successor)
             moved_layers.append(lid)
         except Exception as exc:  # noqa: BLE001
             failed.append({"type": "layer", "id": lid, "error": str(exc)})

@@ -74,7 +74,7 @@ async def _require_registered(conn: AsyncConnection, layer_id: str) -> None:
 
 @router.get(
     "/layers/{layer_id}/public-share",
-    summary="A layer's Public Access state + whether the caller may change it",
+    summary="A layer's Public Access state + whether the caller may change it (view-gated)",
 )
 async def get_layer_public_share(
     layer_id: str,
@@ -82,10 +82,20 @@ async def get_layer_public_share(
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> LayerPublicShare:
-    # Public status isn't secret — and the cascade review (c3) must list a map's layers including
-    # ones the caller may NOT manage — so this is open to any authenticated caller; `canManage`
-    # tells the UI whether to offer the toggle. The real gate is on PUT.
+    # Any caller who may VIEW the layer may read whether it is public, and learns from canManage
+    # whether they may change that. A caller who cannot see the layer is refused, as on every
+    # other read of the layer; the view check is the one the display-field read uses. The review
+    # shown before a map is made public gathers these facts on the server and does not use this
+    # route. 404 for a layer that does not exist comes first, then 403.
     await _require_registered(conn, layer_id)
+    if not await view_allowed(user, layer_id):
+        log.info(
+            "authz_rejected", capability=f"{layer_id}:view",
+            reason="no_view_access", user_id=str(user.id),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail=f"not authorized to view {layer_id}"
+        )
     shares = await get_object_shares(f"layer:{layer_id}")
     can_manage = await manage_allowed(claims, user, layer_id)
     return LayerPublicShare(publicAccess=shares["publicAccess"], canManage=can_manage)
@@ -196,8 +206,8 @@ async def get_layer_shares(
     user: User = Depends(get_current_user),
 ) -> LayerShares:
     # Owner-or-admin: only someone who may MANAGE the layer needs its share config (recipients
-    # don't). Mirrors the web-map GET /shares gate. The separate GET /public-share stays OPEN for
-    # the make-public cascade; this unified read is management-scoped. 404 absent, 403 if not owner/admin.
+    # don't). Mirrors the web-map GET /shares gate. The separate GET /public-share answers anyone
+    # who may view the layer; this unified read is management-scoped. 404 absent, 403 if not owner/admin.
     await _require_registered(conn, layer_id)
     if not await manage_allowed(claims, user, layer_id):
         raise HTTPException(
@@ -482,6 +492,12 @@ async def set_layer_editing(
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="this table is kept up to date from a database; detach the pull under Catalog → Databases to edit it",
+            )
+        if (getattr(getattr(exc, "diag", None), "message_hint", "") or "") == "web_source_locked":
+            # The same lock for a layer kept up to date from a web address.
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="this layer is kept up to date from a web address; detach the source to edit it",
             )
         raise
     log.info(

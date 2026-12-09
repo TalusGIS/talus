@@ -14,9 +14,13 @@ feature, see the guides in [`docs/`](../).
 | Note | What it covers |
 |---|---|
 | [decision-add-from-url.md](decision-add-from-url.md) | Adding a layer to a map from a web address, fetched by the viewer's browser |
+| [decision-export-everything.md](decision-export-everything.md) | One export of everything: every layer, table and attachment in one archive of files that open without Talus |
 | [decision-external-catalog-items.md](decision-external-catalog-items.md) | References: outside services listed once in the catalog and shared like a layer |
+| [decision-forms-ft2-calculations.md](decision-forms-ft2-calculations.md) | Calculated fields: one named operation over a record's own fields, worked out by the server on every save |
+| [decision-forms-ft4-cross-layer-calculations.md](decision-forms-ft4-cross-layer-calculations.md) | Calculations the server alone can make: a value from another layer by key, from the polygon a record sits in or the nearest feature, a running number, a completion stamp |
 | [decision-layer-zoom-range.md](decision-layer-zoom-range.md) | The zooms a layer is drawn at: a layer default and a map's own range |
 | [decision-retire-builtins.md](decision-retire-builtins.md) | Removing the pilot's three built-in layers, so every layer is a hosted layer or a view |
+| [decision-scheduled-url-pull.md](decision-scheduled-url-pull.md) | Layers kept up to date from a web address: the server fetches a public source on a schedule |
 | [decision-sql-source-pull.md](decision-sql-source-pull.md) | Read-only copies of tables from a SQL database, refreshed on a schedule |
 | [decision-streamed-basemap.md](decision-streamed-basemap.md) | Streamed basemaps: map backgrounds fetched from their publisher, and the choice to download instead |
 

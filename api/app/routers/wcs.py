@@ -36,6 +36,7 @@ from ..auth import BASIC_CHALLENGE, get_optional_user
 from ..authz import _openfga_check, _openfga_list_objects, public_object_allowed
 from ..config import settings
 from ..db import get_db
+from ..item_ids import require_uuid, standard_uuid
 from ..media import MediaObjectMissing, MediaStoreUnavailable
 from ..models.user import User
 from ..raster_export import ExportEmpty, ExportTooLarge, coverage_to_geotiff
@@ -338,7 +339,8 @@ def _build_wcs_router(mount: str, *, challenge: bool) -> APIRouter:
         raw = _qp(request, "COVERAGE") or _qp(request, "COVERAGES")
         scoped = await _coverage_rasters(conn, principal)
         if raw:
-            wanted = {c.strip() for c in raw.split(",") if c.strip()}
+            # a coverage is named by a raster's id; however it is typed, it is looked up in one spelling
+            wanted = {standard_uuid(c.strip()) or c.strip() for c in raw.split(",") if c.strip()}
             by_id = {rid: (rid, title, key) for rid, title, key in scoped}
             missing = wanted - by_id.keys()
             if missing:
@@ -367,6 +369,7 @@ def _build_wcs_router(mount: str, *, challenge: bool) -> APIRouter:
         if not rid:
             return _exception("GetCoverage requires COVERAGE", status.HTTP_400_BAD_REQUEST,
                               code="MissingParameterValue")
+        rid = require_uuid(rid, "not found")  # one spelling, and what is not an id names no coverage
         rec = await _gated_coverage(conn, principal, rid)
         meta = await _meta_or_none(rec["object_key"], rid)
         if meta is None:

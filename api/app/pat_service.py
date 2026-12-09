@@ -20,8 +20,15 @@ import hashlib
 import secrets
 
 # A sane per-user ceiling — enough for every device + a script or two, small enough that a
-# runaway minter is obvious. Revoked tokens don't count against it.
+# runaway minter is obvious. Only tokens that can still be used count against it.
 MAX_LIVE_TOKENS = 25
+
+# A token that can still be used: not revoked and not past its expiry, on the database clock. The
+# sign-in path refuses a token on exactly the opposite of this (revoked, or `expires_at < now()`), so
+# the ceiling counts what would be let in and nothing else. A phone's device token is replaced by
+# giving the old one a short expiry instead of revoking it; counted while expired, those leftovers
+# would fill the ceiling with tokens nobody can use and refuse the next renewal.
+USABLE_TOKEN_SQL = "revoked_at IS NULL AND (expires_at IS NULL OR expires_at >= now())"
 
 SUMMARY_COLS = "id, label, scope, created_at, expires_at, last_used_at, revoked_at"
 
@@ -44,7 +51,7 @@ async def mint_pat(
         raise ValueError(f"bad PAT scope {scope!r}")
     await cur.execute(
         "SELECT count(*) FROM platform.personal_access_tokens "
-        "WHERE owner_id = %s AND revoked_at IS NULL",
+        f"WHERE owner_id = %s AND {USABLE_TOKEN_SQL}",
         (owner_id,),
     )
     live = (await cur.fetchone())[0]

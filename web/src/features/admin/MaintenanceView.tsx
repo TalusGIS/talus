@@ -13,6 +13,7 @@ import { ApiError, fetchMaintenanceRuns, type MaintenanceRuns } from '@/lib/api'
 const JOB_LABELS: Record<string, string> = {
   prune_applied_op_keys: 'Prune idempotency keys',
   cleanup_orphaned_media: 'Clean orphaned media',
+  expire_export_archives: 'Remove export archives past their time',
 }
 
 function jobLabel(name: string): string {

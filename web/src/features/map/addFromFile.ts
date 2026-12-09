@@ -37,6 +37,8 @@ export interface WizardFileSeed {
   columns?: string[]
   xColumn?: string | null
   yColumn?: string | null
+  /** Columns of dates and times whose times carry no time zone: the wizard asks which zone. */
+  zonelessTimes?: string[]
 }
 
 /** What the wizard's Finish hands back so the ingest matches the user's choices. */
@@ -44,6 +46,8 @@ export interface SeedIngestContext {
   sourceSrid?: number
   xColumn?: string
   yColumn?: string
+  /** The zone the file's zoneless times are in, as chosen in the wizard, for this import only. */
+  timeZone?: string
 }
 
 /** A picked file, previewed and held for ingest. Exactly one of the retained fields is set, by format. */
@@ -171,6 +175,7 @@ export function seedFromPrepared(prep: PreparedFile): WizardFileSeed {
     columns: prep.preview.columns,
     xColumn: prep.preview.xColumn,
     yColumn: prep.preview.yColumn,
+    zonelessTimes: prep.preview.zonelessTimes ?? [],
   }
 }
 
@@ -189,7 +194,7 @@ export function buildIngestPayloads(prep: PreparedFile, ctx?: SeedIngestContext)
     const feats = prep.geojsonFeatures ?? []
     const out: FeatureImportPayload[] = []
     for (let i = 0; i < feats.length; i += INGEST_CHUNK) {
-      out.push({ format: 'geojson', geojson_text: JSON.stringify({ type: 'FeatureCollection', features: feats.slice(i, i + INGEST_CHUNK) }) })
+      out.push({ format: 'geojson', geojson_text: JSON.stringify({ type: 'FeatureCollection', features: feats.slice(i, i + INGEST_CHUNK) }), time_zone: ctx?.timeZone })
     }
     return out
   }
@@ -202,6 +207,7 @@ export function buildIngestPayloads(prep: PreparedFile, ctx?: SeedIngestContext)
       source_srid: ctx?.sourceSrid,
       csv_x_column: ctx?.xColumn,
       csv_y_column: ctx?.yColumn,
+      time_zone: ctx?.timeZone,
     })
   }
   return out

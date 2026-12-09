@@ -60,12 +60,23 @@ backups, which is what carries your data between machines.
 
 ## 2. Get the release
 
-In the terminal, download the release tarball from the Releases page (or clone the repository
-at a version tag), then — these commands run verbatim for any version:
+In the terminal, download the release tarball, `talus-X.Y.Z.tar.gz`, from the files listed on the
+release's page (or clone the repository at a version tag). Take the file with that name, not the
+"Source code" links GitHub adds to every release. The page shows the file's SHA-256 beside it;
+compare it with what you downloaded:
+
+```
+sha256sum talus-[0-9v]*.tar.gz
+```
+
+Then — these commands run verbatim for any version:
 
 ```
 mkdir talus && tar xzf talus-[0-9v]*.tar.gz -C talus --strip-components 1 && cd talus
 ```
+
+(Releases up to v1.2.0 list no such file. For those, the "Source code (tar.gz)" link is the
+release tarball, and it has no published checksum.)
 
 (The pattern picks the release tarball and nothing else — a Talus+ bundle saved in the same
 folder is left alone; §3 says what happens to it.)

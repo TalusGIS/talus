@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, Minus, Star } from 'lucide-react'
 import { useAuth } from 'react-oidc-context'
 
@@ -21,7 +21,8 @@ import ImportFeaturesDialog from '@/features/catalog/ImportFeaturesDialog'
 import RowFormDialog from '@/features/catalog/RowFormDialog'
 import Badge from '@/components/Badge'
 
-import { cell, cellTitle, colLabel, columnKind, displayName, filterKind, HIDDEN_COLUMNS, isBlank } from './format'
+import { cell, cellTitle, colLabel, columnKind, displayName, filterKind, HIDDEN_COLUMNS, isBlank, isTimeColumn } from './format'
+import { dayRange, lastDayBefore, localDayOf } from '@/lib/localTime'
 
 const DEFAULT_PAGE = 50
 const MAX_PAGE = 5000 // matches the api's per-request cap (GET /layers/{id}/features le=5000)
@@ -42,7 +43,9 @@ const STAR_SKIP = new Set([
 type FieldFilter =
   | { kind: 'in'; codes: string[] } // coded + boolean (checkbox option list)
   | { kind: 'text'; val: string } // text contains -> ilike
-  | { kind: 'range'; from: string; to: string } // date or number
+  // date or number. `time` marks a column holding instants (a date-and-time field, created_at, updated_at):
+  // from/to are still the viewer's DAYS, sent as the range of instants those days cover (lib/localTime.ts).
+  | { kind: 'range'; from: string; to: string; time?: boolean }
 
 // Column-list ordering in the Columns panel (also applied to the table + filter columns):
 // 'db' = the table's native column sequence; 'name' = by field name; 'alias' = by Display Name.
@@ -75,6 +78,7 @@ export default function TableView({
   onSelectionChange,
   onZoomToSelected,
   onDeleteSelected,
+  selectionActions,
 }: {
   layer: MyLayer
   scopeBbox?: string
@@ -96,6 +100,9 @@ export default function TableView({
    *  the map highlight read it, and it survives closing the panel). Omitted (the Catalog), the
    *  grid keeps its own internal selection exactly as before. */
   selection?: Set<string>
+  /** Actions the host adds to the selection bar for the selected records (a Talus+ action through the @paid seam,
+   *  e.g. Make tasks; nothing in a public build). Spatial layers only. */
+  selectionActions?: (ids: string[]) => ReactNode
   onSelectionChange?: (next: Set<string>) => void
   /** Selection actions the HOST already owns (handoff-record-table-3 §4.3). The grid re-homes them
    *  into the selection bar; it does not implement them. Absent in the Catalog, which has no map to
@@ -785,6 +792,7 @@ export default function TableView({
                 Calculate field
               </button>
             )}
+            {selectionActions && !isTable && selectionActions(Array.from(selected))}
             <button type="button" className="btn btn--sm" onClick={() => setSelected(new Set())}>
               Clear
             </button>
@@ -1078,6 +1086,16 @@ function seedFromConditions(
       else rest.push(c)
     } else if (kind === 'text' && c.op === 'ilike' && !cur) {
       cards[c.field] = { kind: 'text', val: c.value }
+    } else if (kind === 'date' && col && isTimeColumn(col) && (c.op === 'gte' || c.op === 'lt' || c.op === 'lte')) {
+      // A time column's bounds read back as the viewer's days: `gte` the midnight a day starts, `lt` the
+      // midnight after the last day. A bare day saved before (an inclusive `lte`) reads back as itself and
+      // is sent as the full day from then on.
+      const range = cur?.kind === 'range' ? cur : { kind: 'range' as const, from: '', to: '', time: true }
+      const day = c.op === 'lt' ? lastDayBefore(c.value) : localDayOf(c.value)
+      if (day === null) rest.push(c)
+      else if (c.op === 'gte' && !range.from) cards[c.field] = { ...range, from: day }
+      else if (c.op !== 'gte' && !range.to) cards[c.field] = { ...range, to: day }
+      else rest.push(c)
     } else if ((kind === 'date' || kind === 'number') && (c.op === 'gte' || c.op === 'lte')) {
       const range = cur?.kind === 'range' ? cur : { kind: 'range' as const, from: '', to: '' }
       if (c.op === 'gte' && !range.from) cards[c.field] = { ...range, from: c.value }
@@ -1097,7 +1115,11 @@ function buildFilterConditions(filters: Record<string, FieldFilter>): FilterCond
   for (const [field, f] of Object.entries(filters)) {
     if (f.kind === 'in' && f.codes.length) out.push({ field, op: 'in', value: f.codes.join(',') })
     else if (f.kind === 'text' && f.val.trim()) out.push({ field, op: 'ilike', value: f.val.trim() })
-    else if (f.kind === 'range') {
+    else if (f.kind === 'range' && f.time) {
+      const r = dayRange(f.from, f.to)
+      if (r.gte) out.push({ field, op: 'gte', value: r.gte })
+      if (r.lt) out.push({ field, op: 'lt', value: r.lt })
+    } else if (f.kind === 'range') {
       if (f.from) out.push({ field, op: 'gte', value: f.from })
       if (f.to) out.push({ field, op: 'lte', value: f.to })
     }
@@ -1110,7 +1132,11 @@ function buildFilterStrings(filters: Record<string, FieldFilter>): string[] {
   for (const [field, f] of Object.entries(filters)) {
     if (f.kind === 'in' && f.codes.length) out.push(`${field}:in:${f.codes.join(',')}`)
     else if (f.kind === 'text' && f.val.trim()) out.push(`${field}:ilike:${f.val.trim()}`)
-    else if (f.kind === 'range') {
+    else if (f.kind === 'range' && f.time) {
+      const r = dayRange(f.from, f.to)
+      if (r.gte) out.push(`${field}:gte:${r.gte}`)
+      if (r.lt) out.push(`${field}:lt:${r.lt}`)
+    } else if (f.kind === 'range') {
       if (f.from) out.push(`${field}:gte:${f.from}`)
       if (f.to) out.push(`${field}:lte:${f.to}`)
     }
@@ -1215,7 +1241,7 @@ function FilterColumn({
   const range = value?.kind === 'range' ? value : { from: '', to: '' }
   const inputType = kind === 'date' ? 'date' : 'number'
   const setRange = (next: { from: string; to: string }) =>
-    onChange(next.from || next.to ? { kind: 'range', ...next } : null)
+    onChange(next.from || next.to ? { kind: 'range', ...next, ...(isTimeColumn(col) ? { time: true } : {}) } : null)
   return (
     <div className="dtable__fcol">
       {header}

@@ -45,7 +45,7 @@ columns in a view. Binary and geometry columns are skipped, and the column list 
 
 ## Add a connection
 
-1. Open the **Catalog** and choose the **Databases** tab, or open **New** in the top bar and choose **Database pull**. Both open the same page.
+1. Open the **Catalog** and choose the **Data sources** tab, or open **New** in the top bar and choose **Database pull**. Both open the same page.
 2. Choose **+ Add connection**.
 3. Fill in **Name**, **Database type**, **Server (host name or IP address)**, **Port**, **Database**, **User name**, and
    **Password**.

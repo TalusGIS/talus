@@ -25,9 +25,11 @@ from ..authz import (
     is_owner,
     is_shared,
     manage_allowed,
+    raster_view_allowed,
     view_allowed,
 )
 from ..db import get_db
+from ..item_ids import kind_path_id, require_uuid
 from .. import keycloak_admin
 from ..models.edit_ops import EditOps
 from ..models.user import User
@@ -335,16 +337,31 @@ async def my_layers(
 # A favorite is a personal UI preference: "star this item in the Catalog." Generic over
 # item_type ('layer' | 'web_map'). The ADD write is VIEW-GATED — you may only favorite an item
 # you can view (rejects an unknown/unviewable id with 403; fails CLOSED 503 if OpenFGA is down).
+# A raster's star is also checked against the rasters table: an administrator passes the view check
+# for every raster id, so for an administrator the view check alone does not say the raster exists.
 # REMOVAL is ungated so you can always clean up a star (incl. one to an item you've since lost
 # access to). Both are IDEMPOTENT, 204: PUT-twice stays favorited (ON CONFLICT DO NOTHING),
 # DELETE-twice stays gone.
 
 _FAVORITABLE_ITEM_TYPES = frozenset({"layer", "web_map", "raster", "external", "field_project"})
 
+# A star is stored under the id as the catalog lists it: the one standard spelling. An id that is
+# not one names nothing; adding it is refused below like any item the caller cannot view, and
+# removing it removes nothing.
+_star_id = kind_path_id(not_found=None)
+
+
+def _raster_star_id(item_id: str) -> str:
+    """A raster id in its one standard spelling, so a star is stored under the id the catalog lists
+    and a deleted raster's stars are found. An id that is not a UUID names no raster: refused like
+    any raster the caller cannot view."""
+    return require_uuid(item_id, "not authorized to view this item", status_code=status.HTTP_403_FORBIDDEN)
+
 
 async def _assert_can_view_item(user: User, item_type: str, item_id: str, op: str) -> None:
     """View-gate a favorite ADD: 400 for an unknown item_type, else 403 unless the caller can view
-    the item (layer: can_view on the layer; web_map: can_view on the web_map). Fails closed (503)."""
+    the item. An administrator may view every layer, raster and web map, so may star any of them; a
+    field project is view-gated for everyone. Fails closed (503) when the check cannot be made."""
     if item_type not in _FAVORITABLE_ITEM_TYPES:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=f"unknown item type {item_type!r}"
@@ -353,7 +370,14 @@ async def _assert_can_view_item(user: User, item_type: str, item_id: str, op: st
         # An external ref's OpenFGA object rides the `layer` type (decision-external-catalog-
         # items.md §3.4), so view_allowed (default object_type "layer") answers for both.
         allowed = await view_allowed(user, item_id)
-    else:  # web_map / raster / field_project — generic OpenFGA can_view (object_type == item_type)
+    elif item_type == "raster":
+        allowed = await raster_view_allowed(user, item_id)  # an administrator may view every raster
+    elif item_type == "web_map":
+        # An administrator may open every web map, so may star one; anyone else needs can_view.
+        allowed = user.is_admin or await _openfga_check(
+            user.id, "can_view", item_id, object_type="web_map"
+        )
+    else:  # field_project: can_view only. An administrator is not let in to another person's project.
         allowed = await _openfga_check(user.id, "can_view", item_id, object_type=item_type)
     if not allowed:
         log.info(
@@ -372,11 +396,29 @@ async def _assert_can_view_item(user: User, item_type: str, item_id: str, op: st
 )
 async def add_favorite(
     item_type: str,
-    item_id: str,
     conn: AsyncConnection = Depends(get_db),
     user: User = Depends(get_current_user),
+    item_id: str = Depends(_star_id),
 ) -> None:
+    if item_type == "raster":
+        item_id = _raster_star_id(item_id)
     await _assert_can_view_item(user, item_type, item_id, "add")
+    if item_type == "raster":
+        async with conn.cursor() as cur:
+            await cur.execute("SELECT 1 FROM platform.rasters WHERE id = %s", (item_id,))
+            if await cur.fetchone() is None:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN, detail="not authorized to view this item"
+                )
+    if item_type == "web_map":
+        # An administrator passes the view check for any id, so the star must name a map that exists.
+        # Compared as text, against the standard spelling the id was put into above.
+        async with conn.cursor() as cur:
+            await cur.execute("SELECT 1 FROM platform.web_maps WHERE id::text = %s", (item_id,))
+            if await cur.fetchone() is None:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN, detail="not authorized to view this item"
+                )
     async with conn.cursor() as cur:
         await cur.execute(
             "INSERT INTO platform.user_favorites (user_id, item_type, item_id) VALUES (%s, %s, %s) "
@@ -393,9 +435,9 @@ async def add_favorite(
 )
 async def remove_favorite(
     item_type: str,
-    item_id: str,
     conn: AsyncConnection = Depends(get_db),
     user: User = Depends(get_current_user),
+    item_id: str = Depends(_star_id),
 ) -> None:
     # Ungated: unstarring is always safe and lets you clear an orphaned star.
     async with conn.cursor() as cur:

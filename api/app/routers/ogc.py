@@ -54,7 +54,7 @@ from ..auth import BASIC_CHALLENGE, BASIC_CHALLENGE_NO_VIEW, get_optional_user
 from ..authz import is_shared, public_object_allowed
 from ..db import get_db
 from ..models.user import User
-from .layer_query import _authorize_read, _require_registered, feature_page
+from .layer_query import _authorize_read, _props_fields, _require_registered, feature_page
 
 log = structlog.get_logger(__name__)
 
@@ -79,6 +79,38 @@ def _base(request: Request, mount: str) -> str:
     on whichever interface / caddy edge hostname served them (the multi-homed-rig lesson)."""
     u = request.url
     return f"{u.scheme}://{u.netloc}/api/v1{mount}"
+
+
+# Names the feature reader works out itself for a signed-in caller (the editors' names). A field key may
+# be spelled the same way, so a field never takes one of these names here: it would replace the real name,
+# or pass a stored value off as the server's own attribution to an anonymous caller.
+_READER_NAMES = frozenset({"created_by_name", "updated_by_name"})
+
+
+def _unpack_fields(features: list[dict[str, Any]], field_keys: list[str]) -> list[dict[str, Any]]:
+    """Serve each field the layer's owner defined as a property of its own.
+
+    The shared feature reader keeps those values in one `props` object, which is the shape the
+    portal reads. A desktop GIS reading this door would see that object as a single column of JSON
+    and could not style, label, filter or animate by any of the fields in it. So here each ACTIVE
+    field becomes its own property under its field key, in the layer's field order, as null where
+    the row has no value (a client that works out its columns from the features it reads then sees
+    every field), and `props` itself is not served. A field the owner deactivated is not served, as
+    on the ArcGIS door. A field never replaces a property the reader set, and never takes a name the
+    reader may set (_READER_NAMES): such a field is not served at this door. The table's own column
+    names are refused as field keys by the database, so no field can bring back a column the reader
+    left out for an anonymous caller.
+    A view layer has no `props`: its fields are already columns, and it passes through unchanged."""
+    for feature in features:
+        properties = feature["properties"]
+        if "props" not in properties:
+            continue
+        stored = properties.pop("props") or {}
+        taken = set(properties) | _READER_NAMES
+        for key in field_keys:
+            if key not in taken:
+                properties[key] = stored.get(key)
+    return features
 
 
 def _json(payload: dict[str, Any], media_type: str = "application/json") -> Response:
@@ -320,6 +352,7 @@ def _build_ogc_router(mount: str, *, challenge: bool) -> APIRouter:
             conn, layer_id, is_anon,
             filters=[], bbox=bbox, feature_ids=None, sort=None, limit=limit, offset=offset,
         )
+        features = _unpack_fields(features, list(await _props_fields(conn, layer_id)))
         base = _base(request, mount)
         self_qs = f"limit={limit}&offset={offset}" + (f"&bbox={bbox}" if bbox else "")
         links = [
@@ -358,6 +391,7 @@ def _build_ogc_router(mount: str, *, challenge: bool) -> APIRouter:
             conn, layer_id, is_anon,
             filters=[], bbox=None, feature_ids=[feature_id], sort=None, limit=1, offset=0,
         )
+        features = _unpack_fields(features, list(await _props_fields(conn, layer_id)))
         if not features:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="feature not found")
         base = _base(request, mount)

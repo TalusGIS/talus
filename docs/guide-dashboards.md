@@ -4,7 +4,7 @@ A dashboard is a single page of live widgets (numbers, charts, gauges, tables, f
 
 ## Before you start
 
-- **The data must be a Talus layer**: an upload, a database pull or a view. A **Reference** to an outside service never passes through Talus, so it is not offered. To chart one, import a copy (**Catalog → Import data → ArcGIS feature layer URL**).
+- **The data must be a Talus layer**: an upload, a database pull, a layer kept up to date from a web address, or a view. A **Reference** to an outside service never passes through Talus, so it is not offered. To chart one, import a copy (**Catalog → Import data → Web address**).
 - **Share the layers first.** A dashboard grants no access of its own. Each person sees only the layers and web maps already shared with them.
 - **Creating needs the publisher or admin role.** Viewers and editors can open dashboards shared with them.
 - **Save a web map first if you want a map.** Once a dashboard has a map widget, every other widget's layer picker starts with that map's layers.

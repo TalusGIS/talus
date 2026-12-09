@@ -40,6 +40,7 @@ from ..authz import (
 from ..db import get_db, get_owner_db
 from ..geocoders import locator_names_for_layer
 from ..layer_views import count_dependent_views
+from .. import usage
 from ..models.user import User
 
 log = structlog.get_logger(__name__)
@@ -522,6 +523,22 @@ async def release_layer(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Locator(s) {', '.join(repr(n) for n in locators)} search this layer's "
             "addresses. Remove them in Admin → Geocoders first, then delete this layer.",
+        )
+
+    # Calculation guard (forms-and-tasks ft4): a calculated field on another layer reads this one (a lookup, a
+    # polygon value, a nearest feature). Deleting it would empty those fields on every later save without a word,
+    # so it is refused like a view, by count (the layers named may be ones the deleter cannot see; Usage lists
+    # those they can).
+    calc_readers = await usage.calculations_reading(conn, layer_id)
+    if calc_readers:
+        log.info(
+            "layer_release_blocked", layer_id=layer_id, actor=str(actor),
+            reason="calculation_dependents", dependents=len(calc_readers),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"{len(calc_readers)} calculated field(s) on other layers read this layer. Remove those "
+            "calculations first, then delete this layer.",
         )
 
     # OpenFGA FIRST, then Postgres — deliberately inverts the claim's Postgres-first order

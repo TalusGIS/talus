@@ -72,6 +72,7 @@ def test_token_caller_without_view_is_refused_metadata_download(item_type, monke
 
     monkeypatch.setattr(metadata, "_openfga_check", _deny)
     monkeypatch.setattr(metadata, "view_allowed", _no_view)
+    monkeypatch.setattr(metadata, "raster_view_allowed", _no_view)
     monkeypatch.setattr(authz, "is_owner", _not_owner)
     with pytest.raises(HTTPException) as exc:
         asyncio.run(metadata._authorize_metadata_read(_NoConn(), None, _viewer(), item_type, str(uuid.uuid4())))
@@ -86,6 +87,7 @@ def test_token_caller_who_can_view_still_downloads(monkeypatch):
         return relation == "can_view"
 
     monkeypatch.setattr(metadata, "_openfga_check", _allow_view_only)
+    monkeypatch.setattr(authz, "_openfga_check", _allow_view_only)  # a raster's view check is made in authz
     asyncio.run(metadata._authorize_metadata_read(_NoConn(), None, _viewer(), "raster", str(uuid.uuid4())))
 
 

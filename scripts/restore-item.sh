@@ -15,7 +15,8 @@
 # WHAT A RECOVERED LAYER GETS BACK: its rows; its field definitions (and any value list those fields use
 # that no longer exists); every registry setting the backup and the live database both have (name, style,
 # form configuration, display field, the editing switches, attachments on/off); its metadata record; its
-# sharing.
+# sharing. Running numbers and completion stamps come back as the backup holds them, and a running number's
+# counter never goes back to a number already given.
 # WHAT IT DOES NOT GET BACK (said in the output too, never silent): feature attachments (rows + files —
 # a full restore includes them); relates to other tables; the layer's change history.
 #
@@ -293,6 +294,13 @@ CREATE TEMP TABLE _lf ($LF_COLDEFS) ON COMMIT DROP;
 $(merge_sql _lf platform.layer_fields)"
     fi
     PG -d "$REC_DB" -c "\copy (SELECT item_type,item_id,doc,updated_at,updated_by FROM platform.item_metadata WHERE item_type='layer' AND item_id='$ITEM') TO '/tmp/t47_meta.csv' CSV" >/dev/null
+    # The backup's running-number counters (none in a backup from before running numbers existed): a
+    # restored counter never goes below what the layer had reached, so a number is never given twice.
+    if [ "$(REC "SELECT to_regclass('platform.layer_field_counters') IS NOT NULL")" = t ]; then
+      PG -d "$REC_DB" -c "\copy (SELECT field_key, next_value FROM platform.layer_field_counters WHERE layer_id='$ITEM') TO '/tmp/t47_ctr.csv' CSV" >/dev/null
+    else
+      PG -d "$REC_DB" -c "\copy (SELECT ''::text, 0::bigint WHERE false) TO '/tmp/t47_ctr.csv' CSV" >/dev/null
+    fi
     # dropped-layer (post-V061): the physical table + registry row are GONE — recovery re-provisions
     # via the template functions then merges. The feature merge is SCHEMA-DRIFT TOLERANT (V064): the
     # backup rows stage at the BACKUP's own shape, and only the columns live also has are inserted —
@@ -330,11 +338,20 @@ $LF_SQL
 -- theirs through verbatim.
 CREATE TEMP TABLE _feat ($FEAT_COLDEFS) ON COMMIT DROP;
 \copy _feat FROM '/tmp/t47_feat.csv' CSV
+CREATE TEMP TABLE _ctr (field_key text, next_value bigint) ON COMMIT DROP;
+\copy _ctr FROM '/tmp/t47_ctr.csv' CSV
+-- the live counters as they stand before any row goes in (a layer that was deleted has none)
+CREATE TEMP TABLE _ctr_before ON COMMIT DROP AS
+  SELECT field_key, next_value FROM platform.layer_field_counters WHERE layer_id = '$ITEM';
 DO \$\$
 DECLARE
   v_cols text;
   v_seq  text;
   v_last bigint;
+  v_next bigint;
+  v_ids  uuid[];
+  v_keys text[];
+  f      record;
 BEGIN
   SELECT string_agg(quote_ident(s.attname), ',' ORDER BY s.attnum) INTO v_cols
   FROM pg_attribute s
@@ -345,8 +362,42 @@ BEGIN
   IF v_cols IS NULL THEN
     RAISE EXCEPTION 't47: no shared columns between the backup and live $FEAT_TABLE';
   END IF;
-  EXECUTE format('INSERT INTO $FEAT_TABLE (%s) SELECT %s FROM _feat ON CONFLICT (id) DO NOTHING',
-                 v_cols, v_cols);
+  EXECUTE format('WITH ins AS (INSERT INTO $FEAT_TABLE (%s) SELECT %s FROM _feat ON CONFLICT (id) DO NOTHING '
+                 'RETURNING id) SELECT array_agg(id) FROM ins', v_cols, v_cols) INTO v_ids;
+  -- Running numbers and completion stamps. The INSERT above went through the layer's checks, and those
+  -- two kinds of calculation decide by "the record as it was", which a restored row does not have: each
+  -- row was given a new number and a stamp of this moment. For exactly those fields and exactly the rows
+  -- this restore put in, the values the backup holds are put back, with the check switched off for that
+  -- one write (the rows have just passed it). The switch-off is part of this transaction.
+  SELECT array_agg(field_key) INTO v_keys FROM platform.layer_fields
+   WHERE layer_id = '$ITEM' AND active AND calc ->> 'op' IN ('number', 'stamp');
+  IF v_keys IS NOT NULL AND v_ids IS NOT NULL THEN
+    EXECUTE format('ALTER TABLE $FEAT_TABLE DISABLE TRIGGER %I', '${ITEM}_props_validate_trigger');
+    EXECUTE 'UPDATE $FEAT_TABLE t SET props = (COALESCE(t.props, ''{}''::jsonb) - \$1)'
+            ' || COALESCE((SELECT jsonb_object_agg(k, b.props -> k) FROM unnest(\$1) k WHERE b.props ? k), ''{}''::jsonb)'
+            ' FROM _feat b WHERE t.id = b.id AND t.id = ANY(\$2)' USING v_keys, v_ids;
+    EXECUTE format('ALTER TABLE $FEAT_TABLE ENABLE TRIGGER %I', '${ITEM}_props_validate_trigger');
+    RAISE NOTICE 't47: running numbers and stamps put back as the backup holds them: % field(s), % row(s)',
+      cardinality(v_keys), cardinality(v_ids);
+  END IF;
+  -- Each running number's counter: one past the highest number now in the layer, and never below what
+  -- the backup's counter or the live one had reached before this restore, so no number is given twice.
+  -- The numbers the INSERT took were never seen outside this transaction.
+  FOR f IN SELECT field_key, COALESCE(calc ->> 'prefix', '') AS prefix FROM platform.layer_fields
+            WHERE layer_id = '$ITEM' AND active AND calc ->> 'op' = 'number' LOOP
+    EXECUTE format('SELECT max(substr(assets.calc_text(props -> %L), length(%L) + 1)::bigint) FROM $FEAT_TABLE '
+                   'WHERE starts_with(assets.calc_text(props -> %L), %L) '
+                   'AND substr(assets.calc_text(props -> %L), length(%L) + 1) ~ ''^[0-9]{1,18}\$''',
+                   f.field_key, f.prefix, f.field_key, f.prefix, f.field_key, f.prefix) INTO v_last;
+    v_next := GREATEST(COALESCE(v_last + 1, 0),
+                       COALESCE((SELECT next_value FROM _ctr WHERE field_key = f.field_key), 0),
+                       COALESCE((SELECT next_value FROM _ctr_before WHERE field_key = f.field_key), 0));
+    IF v_next > 0 THEN
+      INSERT INTO platform.layer_field_counters AS c (layer_id, field_key, next_value)
+      VALUES ('$ITEM', f.field_key, v_next)
+      ON CONFLICT (layer_id, field_key) DO UPDATE SET next_value = EXCLUDED.next_value;
+    END IF;
+  END LOOP;
   -- V064: restored rows may carry explicit objectids — resync the identity sequence so future
   -- inserts can't collide. GREATEST so a feature-restore into a table whose sequence is already
   -- ahead never REWINDS it.

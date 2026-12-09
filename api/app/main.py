@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 
 import structlog
 from fastapi import APIRouter, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,15 +20,19 @@ from .logging_config import RequestIDMiddleware, configure_logging
 from .maintenance import run_scheduler_loop
 from .geocode_batch_worker import run_geocode_worker_loop
 from .import_batch_worker import run_import_worker_loop
+from .exportall.worker import run_export_worker_loop
 from .sqlsource.worker import run_sql_pull_worker_loop
+from .websource.worker import run_web_source_worker_loop
 from .recent_warnings_store import run_recent_warnings_flush_loop
 from .raster_cog import StoredRasterRefused
+from .refused_request import request_refused
 from .ratelimit import AnonRateLimitMiddleware
 from .security_headers import SecurityHeadersMiddleware
 from .storage import get_media_storage, get_raster_storage
 from .routers import (
     attachments,
     backups,
+    export_jobs,
     basemap,
     custom_domains,
     entitlement_admin,
@@ -56,6 +61,8 @@ from .routers import (
     ownership,
     pats,
     publisher,
+    task_layers,
+    form_import,
     rasters,
     relates,
     release_check,
@@ -71,6 +78,7 @@ from .routers import (
     users,
     wcs,
     web_maps,
+    web_sources,
     wmts,
 )
 
@@ -130,11 +138,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         import_worker_task: asyncio.Task[None] | None = None
         if settings.import_worker_enabled:
             import_worker_task = asyncio.create_task(run_import_worker_loop())
+        # Export worker: writes the archive of an export of everything. Its own advisory lock, one
+        # job at a time. It reads the data and writes only its own job rows and its own folder.
+        export_worker_task: asyncio.Task[None] | None = None
+        if settings.export_worker_enabled:
+            export_worker_task = asyncio.create_task(run_export_worker_loop())
         # SQL-source pull worker (decision-sql-source-pull.md §3) — the fourth job class, its own
         # advisory lock; writes pulled copies, so outside the cruft fence like the other two.
         sql_pull_worker_task: asyncio.Task[None] | None = None
         if settings.sql_pull_worker_enabled:
             sql_pull_worker_task = asyncio.create_task(run_sql_pull_worker_loop())
+        # Web-source worker: refreshes layers kept up to date from a web address. Its own advisory
+        # lock, so the server makes one such fetch at a time and a slow web server holds up nothing else.
+        web_source_worker_task: asyncio.Task[None] | None = None
+        if settings.web_source_worker_enabled and settings.web_sources_available:
+            web_source_worker_task = asyncio.create_task(run_web_source_worker_loop())
         # The recent-warnings persister (V114): copies the WARNING+ ring to platform.recent_warnings so
         # the box that crashed is still the box that can be asked about. No lock — each replica flushes
         # its own ring under its own boot id. Best effort by design (see recent_warnings_store.py).
@@ -147,8 +165,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         try:
             yield
         finally:
-            for task in (scheduler_task, geocode_worker_task, import_worker_task, sql_pull_worker_task,
-                         warnings_flush_task, *extension_tasks):
+            for task in (scheduler_task, geocode_worker_task, import_worker_task, export_worker_task,
+                         sql_pull_worker_task,
+                         web_source_worker_task, warnings_flush_task, *extension_tasks):
                 if task is not None:
                     task.cancel()
                     try:
@@ -235,6 +254,13 @@ async def _stored_raster_refused(_request: Request, exc: StoredRasterRefused) ->
     return JSONResponse(status_code=409, content={"detail": str(exc)})
 
 
+# A request refused for its shape, before any handler runs, is answered without repeating what was
+# sent: the framework's own answer would send back the refused value, or the whole body, and a
+# request can carry a password or a file (refused_request.py). Registered here, once, so it holds for
+# every route, the extension modules' included.
+app.add_exception_handler(RequestValidationError, request_refused)
+
+
 # /health is unversioned — it's liveness, not part of the product contract, and the
 # compose healthcheck hits http://localhost:8000/health.
 app.include_router(health.router)
@@ -250,6 +276,8 @@ _PRODUCT_ROUTERS = (
     home.router,
     groups.router,
     publisher.router,
+    task_layers.router,  # the task layer template, one step (forms-and-tasks ft5)
+    form_import.router,  # a layer from an XLSForm (forms-and-tasks ft6)
     service_accounts.router,
     org_settings.router,
     basemap.router,  # anon status/archive + admin fetch/upload (decision-basemap-provisioning.md)
@@ -259,6 +287,7 @@ _PRODUCT_ROUTERS = (
     search.router,
     maintenance.router,
     backups.router,
+    export_jobs.router,
     web_maps.router,
     rasters.router,
     layer_features.router,
@@ -292,6 +321,7 @@ _PRODUCT_ROUTERS = (
     wcs.auth_router,     # /api/v1/wcs-auth — WCS live raster values, challenges unauthenticated
     pats.router,
     sql_sources.router,  # SQL-source pull (decision-sql-source-pull.md s1) — admin-only doors
+    web_sources.router,  # Scheduled web sources: the administrator's switch and approved inside hosts
 )
 # Optional extension modules (decision-story-maps.md §4 / decision-paid-module-home-entitlement.md
 # Part A — the ruled mounting seam). TALUS_EXTRA_MODULES names import paths; each exposes a

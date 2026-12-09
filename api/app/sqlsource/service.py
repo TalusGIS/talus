@@ -1152,10 +1152,19 @@ async def process_run(conn: AsyncConnection, run: dict[str, Any]) -> None:
                 if src_counts.total > cap:
                     raise _RunAbort(f"the source has {src_counts.total} rows, above the per-run cap ({cap})")
                 async with get_pool().connection() as pconn:
+                    # A second connection that saves each statement as it runs, for progress and the
+                    # cancel check. It is put back as it was found before it returns to the pool,
+                    # where every request shares it.
                     await pconn.set_autocommit(True)
-                    await _replace_copy(conn, pconn, session, run_id, layer_id, schema, table, plan, names,
-                                        field_defs, actor, zone, src_counts, validate_props, PropsError,
-                                        geom=geom, storage_srid=storage_srid, pull_id=str(run["pullId"]), key_column=_key)
+                    try:
+                        await _replace_copy(conn, pconn, session, run_id, layer_id, schema, table, plan, names,
+                                            field_defs, actor, zone, src_counts, validate_props, PropsError,
+                                            geom=geom, storage_srid=storage_srid, pull_id=str(run["pullId"]), key_column=_key)
+                    finally:
+                        try:
+                            await pconn.set_autocommit(False)
+                        except Exception:  # noqa: BLE001 — a connection that cannot be put back is not reused
+                            await pconn.close()
             except SourceError as exc:
                 raise _RunAbort(f"{exc.reason}: {exc}") from None
         finally:

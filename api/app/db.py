@@ -1,9 +1,12 @@
 from collections.abc import AsyncIterator
 
+import structlog
 from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 
 from .config import settings
+
+log = structlog.get_logger(__name__)
 
 
 # Lifespan-managed singletons. Opened in main.py's lifespan; closed at shutdown.
@@ -16,26 +19,64 @@ pool: AsyncConnectionPool | None = None
 owner_pool: AsyncConnectionPool | None = None
 
 
-async def open_pool() -> None:
-    global pool, owner_pool
+async def restore_connection(conn: AsyncConnection) -> None:
+    """Run by the pool each time a connection comes back, after it has ended any open transaction.
+
+    A pooled connection is shared by every request and every background job, and each of them
+    assumes it behaves as a new one does: nothing is saved until commit, and a setting made for one
+    transaction ends with it. So a caller that changed how the connection handles transactions
+    (autocommit, isolation level, read-only, deferrable) and did not put it back does not pass that
+    on to the next caller: it is put back here, and a warning names what was changed. The warning
+    cannot say which caller it was; the caller is expected to put the connection back itself, and
+    the warning means one did not. These four are held by the driver, so the check asks the server
+    nothing. It does not look at anything set on the server for the whole session; nothing in the
+    product sets such a thing on a pooled connection. If the connection cannot be put back the
+    error is raised, and the pool then closes it and opens another in its place.
+    """
+    if conn.closed:
+        return
+    changed: list[str] = []
+    try:
+        if conn.autocommit:
+            changed.append("autocommit")
+            await conn.set_autocommit(False)
+        if conn.isolation_level is not None:
+            changed.append("isolation_level")
+            await conn.set_isolation_level(None)
+        if conn.read_only is not None:
+            changed.append("read_only")
+            await conn.set_read_only(None)
+        if conn.deferrable is not None:
+            changed.append("deferrable")
+            await conn.set_deferrable(None)
+    except Exception:
+        log.warning("db_connection_not_restored_discarded", changed=changed, exc_info=True)
+        raise
+    if changed:
+        log.warning("db_connection_returned_changed", changed=changed)
+
+
+def _new_pool(conninfo: str, max_size: int) -> AsyncConnectionPool:
+    """Every pool is built here, so every pool restores a connection when it comes back."""
     # `open=False` then `await open()` is the psycopg3 3.2+ pattern; it avoids
     # the deprecated implicit open during __init__.
-    pool = AsyncConnectionPool(
-        conninfo=settings.database_url,
+    return AsyncConnectionPool(
+        conninfo=conninfo,
         min_size=1,
-        max_size=10,
+        max_size=max_size,
         open=False,
+        reset=restore_connection,
     )
+
+
+async def open_pool() -> None:
+    global pool, owner_pool
+    pool = _new_pool(settings.database_url, 10)
     await pool.open()
     await pool.wait()
     # Owner pool: small (DDL is rare). Falls back to database_url when no separate owner DSN is
     # configured (pre-cutover both are the owner role, so behaviour is unchanged).
-    owner_pool = AsyncConnectionPool(
-        conninfo=settings.owner_database_url or settings.database_url,
-        min_size=1,
-        max_size=4,
-        open=False,
-    )
+    owner_pool = _new_pool(settings.owner_database_url or settings.database_url, 4)
     await owner_pool.open()
     await owner_pool.wait()
 

@@ -57,12 +57,38 @@ In **Add a field**:
   numbers, **Picklist (coded values)** or **Yes / No**.
 - **Required**, a **Default Value**, and **Rules**: a **Minimum**/**Maximum** for numbers and dates, **Min length**/**Max
   length** for text. Date fields have **Default new features to today’s date**, ticked by default.
+  A today or now default fills in on a new record. When an existing record is opened in a form, an empty field with
+  that default stays empty, unless the field is required and the form makes it read-only; then it is filled with the
+  current date or time, so the record can be saved. Calculate, and an edit from another program that leaves the field
+  out, still fill an empty today or now field on existing records with the date or time of that change.
 
 Click **+ Field** to add it. Values are checked whenever a record is saved.
 
 On an existing field, use the arrows to reorder, **Rules** to change its rules (**Check impact** first shows how many
 rows already break the new rule; those rows keep their values until next edited), **Retire** to hide it from forms
 while keeping its values, and **Delete** to remove a field that holds no data. There is no rename control.
+
+**Calculated** fills a field from others of the same record, with one operation picked from a list: copy a field; join
+text fields with a separator; look up a value in a table; sort a number into ranges; add up fields, subtract one from
+another, multiply two, or multiply a field by a number; round a number; a point's X or Y; the days between two dates;
+or a date plus a number of days. Choose **On every save** to have the server fill the field whenever a record is saved,
+from any app, and keep it read-only in every form, or **When a record is created** to fill it once if it is empty and
+leave it editable after. A set of calculations that would read itself in a loop is refused. Forms show the result as
+you type; the value the server saves is the one kept. After you set a calculation on a layer that already has records,
+choose **Recalculate now** to fill them: each record's version changes, so a field crew with an unsynced edit to one of
+them is asked which version to keep.
+
+Five more are worked out by the server alone, so a form shows them read-only with **Filled in when saved** (in Talus
+Field without signal, **Filled in when synced**): a value from another layer or table, matched on a key; a value from
+the polygon the record sits in; a value from the nearest feature of another layer, up to a mile away (pointed at your
+address points, this fills in an address); a running number with a prefix and a number of digits, such as HYD-00042;
+and the date and time a field became a value, such as when Status became Completed. Only an administrator or someone
+who owns both layers can set up one that reads another layer. Its value is as of the record's last save; recalculate
+the layer to bring every record up to date. Anyone who can add or edit records in your layer can read the copied field
+of any record in the other layer, by typing its key or placing a feature, even if they can't see that layer, so choose
+the copied field with that in mind. A running number fills new records as they are saved and, when you recalculate, any
+existing record without one, oldest first; a number is never changed or given again. A form can't show or require a
+field depending on one of these values.
 
 To reuse a schema, use **Export CSV** or **Export GeoPackage**, and **Import from CSV**, which also accepts a single-table
 GeoPackage or an Esri XML Workspace. You review a preview before **Import … fields**. Picklist fields in an imported
@@ -100,12 +126,142 @@ Both live in **Manage** → **Settings**.
   may do, administrators included.
 - **Protect this layer from deletion**: while on, nobody can delete it, administrators included.
 
+## Track tasks for a crew
+
+Talus can hold a list of tasks for a crew to work through. A task layer is an ordinary point layer: who sees and edits
+its tasks is its sharing, as for any layer.
+
+1. In the **Catalog**, choose **+ New task layer** (publishers) and name it. Talus makes the layer with its fields:
+   **Task**, **Status** (Unassigned, Assigned, In progress, Paused, Completed, Declined, Cancelled), **Assigned to**,
+   **Due date**, **Priority**, **Notes**, **Reason** (shown and required only when a task is declined), **Asset layer**
+   and **Asset ID** (the asset a task is for), and **Assigned at** and **Completed at**, which the server fills when the
+   status becomes Assigned or Completed. **Assigned to** is a picklist of your organization's people, made with the
+   layer; add people who join later on the **Domains** page, with their Talus username as the code and their name as
+   the label. Picklists can be seen by everyone signed in to your portal, so these names and usernames can too. If
+   you share a task layer with the public, visitors who are not signed in do not see this list, but each task still
+   shows the username of the person it is assigned to. The layer's form has two inboxes for Talus Field:
+   **Assigned to me** and **Unassigned**.
+2. Share the layer with the crew's group (`guide-portal.md`); crew members need the Editor role. Editing is on.
+3. Put the layer on a Field-ready map (`talus-field-runbook.md`).
+
+You can relabel the statuses or add one on the **Domains** page. Keep the codes `assigned` and `completed`: the two
+times are set from them, and Talus recognises a task layer by them.
+
+With Talus+:
+
+- **Tasks**, in the top bar, lists a task layer's tasks and shows them on a map, filtered by person, status and due
+  date. Select tasks to assign them to someone (an unassigned task becomes Assigned) or to change their status.
+- To make tasks for assets, open the asset layer's table in a map, select the records, and choose **Make tasks**: one
+  task per record, at its location and linked to it, with a due date, a priority and, if you choose, the person it is
+  assigned to. Everyone who can see the task layer sees where each asset is and its ID.
+- In Talus Field, a crew member opens their list from **Inbox**; a task that has arrived since they last opened it is
+  marked **New**. A task's sheet has **Start**, **Pause**, **Complete** and **Decline** (which asks for the reason), and
+  **Start inspection**, which marks the task In progress and opens the asset's sheet, with its related records and
+  **Add**.
+
+**What a task records.** Every change to a task, like every change to any record, is kept in its **History**: who made
+it, when, from which app, and each field's value before and after. **Assigned at** and **Completed at** hold the times
+the status became Assigned and Completed. Where a crew member captured features is recorded only on layers that carry
+the GNSS fields. Talus keeps no record of where a crew is between edits and has no report of time per person.
+
+This is task assignment, not a work-order or asset-management system. Talus does not track costs, labour or materials,
+schedule maintenance, take requests from the public, measure service levels, route crews or track where crews are, and
+it sends no alert when a task is assigned. Neither a filter nor an inbox is a permission: anyone who can see the layer
+can see every task on it.
+
+## Make a layer from an XLSForm
+
+An XLSForm is a form written as a spreadsheet: a **survey** sheet with one row per question, a **choices** sheet with
+the answers a question offers, and a **settings** sheet. Several field data apps use the format. Talus can read one and
+make, in one step, the layer you would otherwise set up by hand.
+
+1. In the **Catalog**, choose **New** → **Layer from an XLSForm** (publishers) and pick the `.xlsx` file, up to 5 MB.
+2. Talus shows what it will make and a report of every row: converted, changed on the way, or not converted. A row that
+   changed or did not convert says why, what to do in Talus instead, and links to the part of this section that
+   explains it. Nothing has been made yet.
+3. Change the layer's name if you like and choose **Make the layer**. You can save the report as a CSV file.
+
+What Talus makes:
+
+- a point, line or polygon layer from the form's first location question, or a table if the form has none;
+- a field for each question, with its label; a required question is required;
+- a picklist for each list a single-choice question uses, named "Form list" with the list's name and the layer's ID.
+  Picklists can be seen by everyone signed in to your portal, so their names and choices can too;
+- the form's groups, its read-only questions, and its "show when" and "required when" rules where each is one
+  condition on a picklist, yes/no or text field;
+- limits on a field where a constraint is a plain range of numbers or dates, a length, or a pattern;
+- a calculation where the form's calculation is one of the operations under **Design fields**; a calculation wrapped
+  in `once()` becomes **When a record is created**;
+- for each repeat, a table related to the layer by the parent record's ID, so Talus Field can add related rows offline.
+
+Everything belongs to you and is shared with no one until you share it. Each import makes a new layer; it never changes
+one you made before. Talus reads the file's values only: it never works out a spreadsheet formula, never runs the
+form's expressions, and never fetches anything the form points to (pictures, CSV files for lookups, web addresses).
+Hints, appearances and messages have no place in a Talus form; the report lists which of those columns your form used.
+
+### Questions Talus does not keep
+
+Notes (Talus forms have no text-only items; put the words in a group's title or a field's label); details of the
+device or session, such as a device ID or an email address (Talus records who made and changed each record, and when);
+sound, video and other files (turn on attachments, and the crew attaches files to the record); ranking questions;
+choices read from a file; question types Talus does not know; rows with no name; and questions the form keeps out of
+its data (`bind::esri:fieldType` set to `null`). A layer or table takes at most 200 fields from one import.
+
+### Location questions
+
+A record in Talus has one location. The first location question outside a repeat becomes the layer's. A second one,
+or one inside a repeat, is not kept; for a second place, use another layer.
+
+### Expressions that do not convert
+
+Talus stores no expressions and runs none. The import reads each expression once and keeps it only when it matches one
+of the operations or conditions above; otherwise the field is made without it and the report says so. The usual cases:
+
+- A "show when" rule that compares a number, joins two conditions with `and`, or reads two questions: the field is
+  always shown. A required field whose rule did not convert is made not required, so it never blocks a save the form
+  would have allowed.
+- A calculation that is not one operation, or that looks a value up in a CSV file: the field is made and left empty.
+  For a lookup, load the CSV as a table and set up a lookup calculation (**Design fields**).
+- A default worked out from other answers: a Talus default is a fixed value, today, now or the person's name. Use a
+  calculation instead.
+- A record name built from several answers: choose the layer's display field, or add a calculation that joins text.
+
+Set up what you need by hand in **Manage** → **Fields** and in the map's **Form** tab.
+
+### Repeats
+
+Each repeat becomes a table with a **Parent record** field, and a relate from the layer keyed on the parent record's
+ID. A repeat inside a repeat is not converted, and neither is any repeat in a form with no location question, because a
+relate goes one level deep, from a layer with locations to a table. A repeat's count and its "show when" rule are not
+kept: the crew adds as many related rows as they need. Rules and calculations in a repeat can read only the repeat's
+own questions.
+
+### Choices and cascading lists
+
+A list on the choices sheet becomes a picklist when a single-choice question uses it. A choice filter of the
+cascading kind, where a column of the choices sheet must equal an earlier picklist answer (`district=${district}`),
+becomes dependent choices. A code that appears twice in one list is kept once. A picklist made by an import holds at
+most 2,000 choices.
+
+### Changed on the way
+
+- A multiple-choice question becomes a text field holding the chosen codes, separated by spaces.
+- A time question becomes a text field (HH:MM).
+- Start and end times are filled with the time the record is first saved. Talus also records when each record was made
+  and changed.
+- A username question is filled with the person's name as Talus shows it.
+- A photo question turns on attachments and the form's photo prompt; the crew attaches photos to the record.
+- A group inside a group joins the outer group, and a group's "show when" rule is copied onto each of its questions.
+- A name Talus keeps for its own columns (such as `notes` or `id`), or one already taken, gets another key; the label
+  is unchanged.
+- A single-choice question with an Other choice gets Other in its list, without the box to type what Other is.
+
 ## Import data
 
 There are two import paths:
 
 - **Catalog → Layers → Import data** (publishers): built for large files, in three steps. **Source**: choose **File**
-  or **ArcGIS feature layer URL**. **Target**: **New layer**, or **Existing layer** to add the features to a layer of
+  or **Web address**. **Target**: **New layer**, or **Existing layer** to add the features to a layer of
   the same geometry type. **Options**: read the summary and click **Import**. The upload runs as a background job,
   and the dialog shows rows processed, inserted and refused. Closing the dialog does not stop the job, but progress
   is only shown in the dialog. **Cancel import** stops it at the next batch, and rows already imported stay. Rows that
@@ -115,6 +271,18 @@ There are two import paths:
   are ready, which rows will be skipped and why, and which columns match no field. Click **Import … features** to
   insert the valid rows. Geometry is reprojected to the layer's coordinate system, and columns are matched to fields by
   name.
+
+**Keep a layer up to date from a web address.** On the **Web address** tab, paste the address of a public ArcGIS
+feature layer or a GeoJSON file and click **Check**. **Copy once** imports the layer as before, and the copy doesn't
+change afterwards. **Keep up to date** has the Talus server read the address on a schedule: nightly at an hour, every so
+many hours (one hour is the shortest), or only when you click **Refresh now**. The schedule keeps a time zone, your
+browser's when you set the source up; a time in the source that carries no time zone of its own is read in that zone
+too. A layer kept up to date is always a new
+layer, and it can't be edited in Talus while its source is attached. Your sources are listed under **Catalog → Data
+sources → Web addresses**, where you can change the schedule, refresh, or **Detach**. Detaching ends the refresh and
+leaves an ordinary layer you can edit. Only public sources work: no sign-in, and no key in the address. If the address
+is inside your organization's network, an administrator must approve that host first. If a refresh fails, the layer
+keeps its last good copy and the list says why.
 
 | Format | Import data | Import (data table) | Needs |
 |---|---|---|---|
@@ -187,10 +355,14 @@ sharing; its attachments and its change history do not come back (`dr-restore-ru
   Shapefile or GeoPackage. A zipped Shapefile may unpack to at most 256 MB, and a GeoPackage's layer must be an
   ordinary table, not a view or a table with computed columns. It sends GeoJSON and CSV in batches.
 - Exports stop at 250,000 features, and an export too large to build at once is refused with a request to
-  filter it. **Calculate** works on up to 50,000 rows and has no formulas or expressions.
+  filter it. **Calculate** works on up to 50,000 rows and has no formulas or expressions. It can't write a field that is
+  calculated on every save.
 - Geometry is two-dimensional point, line or polygon. Rasters are a separate item type (`guide-imagery.md`).
 - No versioning (no branches, reconcile or post) and no topology rules.
 - Field names and types are permanent. Relates create no database constraints.
+- A calculation reads at most one field of one record of another layer, as of the record's last save; it can't count
+  or total across a layer. A layer or field a calculation reads can't be deleted or retired, and a calculated field
+  can't have a default value.
 - Views are read-only and can't be edited after creation.
 - Deleting is permanent inside the portal.
 

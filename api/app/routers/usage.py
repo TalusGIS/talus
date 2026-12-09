@@ -26,6 +26,7 @@ from ..authz import (
 )
 from ..auth import get_current_user
 from ..db import get_db
+from ..item_ids import raster_path_id
 from ..deps import _require_admin
 from ..models.user import User
 from .reports import _csv_response
@@ -90,12 +91,15 @@ async def layer_usage(
     # Relates touching this item, either end (V078) — each hit names the OTHER end, which is a
     # layer-typed object, so the same §3.1 viewer filter applies (omit, never count).
     relates = await _visible_layers(user, await usage.relates_touching(conn, layer_id))
+    # ft4: calculated fields on other layers that read this one (each names its own layer: same filter)
+    calculations = await _visible_layers(user, await usage.calculations_reading(conn, layer_id))
     return {
         "item": {"id": layer_id, "type": "layer", "title": title},
         "webMaps": maps,
         "viewLayers": views,
         "geocoders": geocoders,
         "relates": relates,
+        "calculations": calculations,
         "openData": layer_id in await _objects_shared_with_group("open_data", "layer"),
         "homeFeatured": layer_id in await _objects_shared_with_group("home", "layer"),
     }
@@ -106,9 +110,9 @@ async def layer_usage(
     summary="Where a raster is used — viewer-filtered (decision-where-used.md)",
 )
 async def raster_usage(
-    raster_id: str,
     conn: AsyncConnection = Depends(get_db),
     user: User = Depends(get_current_user),
+    raster_id: str = Depends(raster_path_id),
 ) -> dict[str, Any]:
     async with conn.cursor() as cur:
         await cur.execute("SELECT title FROM platform.rasters WHERE id::text = %s", (raster_id,))

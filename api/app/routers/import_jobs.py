@@ -19,7 +19,6 @@ from uuid import UUID, uuid4
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from fastapi.concurrency import run_in_threadpool
 from psycopg import AsyncConnection
 
 from ..auth import _validated_claims, get_current_user
@@ -28,12 +27,17 @@ from ..config import settings
 from ..db import get_owner_db
 from ..models.user import User
 from .. import import_jobs_service as svc
-from .layer_features import _layer_storage, _require_edit, _validate_slot
-from .layer_fields import _run_field_import
+from ..layer_props import active_field_defs
+from .layer_features import _layer_storage, _require_edit, _validate_slot, import_zone
+from .layer_fields import _run_field_import, _sanitize_key
 from .publisher import _create_spatial_layer
 
 log = structlog.get_logger()
 router = APIRouter(tags=["import-jobs"])
+
+# The refusal that asks which zone a file's zoneless times are in. The dialog matches its words, so
+# change both together.
+ZONE_NEEDED = "the file's times have no time zone — choose the zone they are in (time_zone) and import again"
 
 # The staged filename per format is the service's ONE mapping (svc.STAGED_EXT) — the worker reads
 # the file back by the same table, so the two can never drift. 'kml' covers .kml AND .kmz: staged as
@@ -53,6 +57,14 @@ async def _require_publisher(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="not authorized to import data")
     return user
+
+
+def _ask_zone(columns: list[str]) -> None:
+    if columns:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"{ZONE_NEEDED} ({', '.join(c[:60] for c in columns[:10])})",
+        )
 
 
 def _job_uuid_or_404(job_id: str) -> str:
@@ -94,6 +106,7 @@ async def create_import_job(
     layer_id: str | None = None,
     source_srid: int | None = None,
     filename: str | None = None,
+    time_zone: str | None = None,
     conn: AsyncConnection = Depends(get_owner_db),  # target=new provisions a layer (runtime DDL)
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(_require_publisher),
@@ -104,11 +117,16 @@ async def create_import_job(
     if (name is None) == (layer_id is None):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                             detail="exactly one of name (new layer) or layer_id (append) is required")
+    import_zone(time_zone)  # checked before a byte is staged; 422 for a name not in the server's list
 
     job_id = uuid4()
     jail = svc.job_dir(str(job_id))
     os.makedirs(jail, exist_ok=False)
     field_summary: dict[str, int] | None = None
+    zoneless: list[str] = []  # columns of dates and times with no zone (GeoJSON and CSV)
+    # Columns of the file that no field is made for, each with the reason, said back to the
+    # uploader in this answer. Not stored with the job: the status read does not carry it.
+    left_out: list[dict[str, str]] = []
     try:
         upload = os.path.join(jail, "upload" + _EXT[format])
         staged_bytes = await _spool_to(request, upload)
@@ -118,17 +136,24 @@ async def create_import_job(
             svc.validate_and_extract_zip(upload, jail)
             drafts, family, detected, _shp = svc.sniff_shp(jail)
         elif format == "gpkg":
-            drafts, family, detected, _table = await run_in_threadpool(svc.sniff_gpkg, upload)  # off the loop (K1)
+            drafts, family, detected, _table, left_out = await svc.sniff_gpkg_columns(upload)  # own process
         elif format == "csv":
             # Points only; detected is 4326 for a lat/lon-named pair and None for a projected
             # x/y pair — None falls through to the existing "supply source_srid" 422 below, so
             # the dialog's EPSG override (built for .prj-less shapefiles) covers CSV for free.
-            drafts, family, detected = svc.sniff_csv(upload)
+            drafts, family, detected, zoneless = svc.sniff_csv_columns(upload)
         elif format == "kml":
             # WGS-84 by the KML spec — no CRS picker; a KMZ is unpacked into the jail here.
             drafts, family, detected = svc.sniff_kml(upload, jail)
         else:
-            drafts, family, detected = svc.sniff_geojson(upload)
+            drafts, family, detected, zoneless = svc.sniff_geojson_columns(upload)
+
+        # A column of times with no zone of their own, bound for a date-and-time field, cannot be
+        # read without knowing which zone they are in. There is no preview at this door, so the
+        # question is asked the way the coordinate system is: refused with a sentence the dialog
+        # recognises, it shows the zone choice and sends the file again with the answer.
+        if time_zone is not None or format not in svc.ZONE_FORMATS:
+            zoneless = []
 
         srid = source_srid or detected
         if srid is None:
@@ -150,8 +175,18 @@ async def create_import_job(
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                     detail=f"source geometry is {family}; the target layer is {geom_type}",
                 )
+            if zoneless:
+                # Asked only for the columns that land in one of the layer's date-and-time fields,
+                # matched as the worker matches them.
+                defs = await active_field_defs(conn, layer_id)
+                by_lower = {k.lower(): k for k in defs}
+                zoneless = [c for c in zoneless
+                            if getattr(defs.get(by_lower.get(c.lower()) or by_lower.get(_sanitize_key(c)) or ""),
+                                       "data_type", None) == "datetime"]
+                _ask_zone(zoneless)
             target, created_new = layer_id, False
         else:
+            _ask_zone(zoneless)  # before the layer is made, so a refusal leaves nothing behind
             # new layer: canonical 4326 storage (the house default; the worker reprojects in),
             # fields from the sniff via the shared validate->commit core (never diverges from
             # the single-field path).
@@ -182,6 +217,9 @@ async def create_import_job(
                     log.info("import_job_fields_partial", layer_id=target, summary=summary)
                 field_summary = summary
 
+        if time_zone is not None and format in svc.ZONE_FORMATS:
+            svc.write_job_zone(jail, time_zone)
+
         job = await svc.create_job(
             conn, job_id=job_id, fmt=format, original_name=(filename or "upload")[:200],
             staged_bytes=staged_bytes, target_layer_id=target, created_new=created_new,
@@ -193,7 +231,9 @@ async def create_import_job(
     log.info("import_job_staged", job_id=str(job_id), format=format,
              staged_bytes=staged_bytes, target_layer_id=target, created_new=created_new,
              fields=field_summary, actor=str(user.id))
-    return {**job, "fields": field_summary}
+    # Only a new layer takes its fields from the file; rows added to an existing layer go to
+    # the fields that layer already has, so nothing was "left out" by this door.
+    return {**job, "fields": field_summary, "columns_left_out": left_out if created_new else []}
 
 
 @router.get("/import-jobs/{job_id}", summary="Import job status (owner only)")
