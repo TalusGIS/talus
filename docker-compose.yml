@@ -121,7 +121,7 @@ services:
 
   api:
     logging: *default-logging
-    image: ghcr.io/talusgis/talus-api:v1.3.0
+    image: ghcr.io/talusgis/talus-api@sha256:bed65d186b3a76f69306271f7c43161b51998d9d05784f94e21ae4655760eacc
     container_name: talusgis-api
     depends_on:
       postgres:
