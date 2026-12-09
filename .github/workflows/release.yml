@@ -9,8 +9,9 @@
 #     emits CycloneDX SBOMs (source + image, via Trivy — the house scanner), publishes the
 #     image's open-source notices and the exact source of its GPL/LGPL/MPL components and its
 #     Debian packages (fetched and verified from the image's own NOTICES.json), and creates
-#     the GitHub Release with all of it attached. GitHub's own source tarball is the
-#     artifact; web/dist is committed, so it is self-contained (no node, no build tools).
+#     the GitHub Release with all of it attached. The release tarball is built here from the
+#     tag and attached too, so its bytes are fixed and the Release page shows its checksum;
+#     web/dist is committed, so it is self-contained (no node, no build tools).
 #
 # Open-source compliance: the image build runs with TALUS_RELEASE=1, so a third-party change
 # nobody reviewed (a new bundled library, a changed copyleft one, an unaudited architecture)
@@ -143,7 +144,28 @@ jobs:
           mv NOTICES-api.txt "talus-api-${IMGVER}-NOTICES.txt"
           ( cd api && python3 -m third_party_notices sources --notices ../NOTICES.json --out ../release-sources )
           ls -la release-sources/*.tar
-      - name: Create the GitHub Release with SBOMs, notices and third-party source attached
+      - name: The release tarball, built from the tag
+        # The file people install and upgrade from. It is built here, from the tagged tree, so that
+        # its bytes never change and the Release page shows its SHA-256 beside it. The "Source code"
+        # archives the page adds by itself are made on request and carry no checksum.
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]] \
+            || { echo "FAIL: the tag '$GITHUB_REF_NAME' is not vX.Y.Z[-pre]"; exit 1; }
+          REL="talus-${GITHUB_REF_NAME#v}"
+          git archive --format=tar.gz --prefix="$REL/" -o "$REL.tar.gz" HEAD
+          # It must unpack to a release: one top folder, the installer, the built web app.
+          CHECK="$(mktemp -d)"
+          tar -xzf "$REL.tar.gz" -C "$CHECK"
+          [ "$(ls "$CHECK")" = "$REL" ] && [ -f "$CHECK/$REL/install.sh" ] \
+            && [ -f "$CHECK/$REL/web/dist/index.html" ] \
+            || { echo "FAIL: $REL.tar.gz does not unpack to the release"; exit 1; }
+          {
+            echo "RELTAR=$REL.tar.gz"
+            echo "RELSUM=$(sha256sum "$REL.tar.gz" | cut -d' ' -f1)"
+            echo "RELCOMMIT=$(git rev-parse HEAD)"
+          } >> "$GITHUB_ENV"
+          ls -la "$REL.tar.gz"
+      - name: Create the GitHub Release with the tarball, SBOMs, notices and third-party source attached
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -172,11 +194,14 @@ jobs:
 
           ---
 
-          The full history is in CHANGELOG.md. The source archive is self-contained (built web/dist committed; the api image is pulled from ghcr, digest-pinned in docker-compose.yml). SBOMs (CycloneDX, source + image) attached.
+          Install and upgrade from ${RELTAR} below, not from the "Source code" links, which GitHub adds by itself and shows no checksum for. Its SHA-256 is ${RELSUM}, the value GitHub shows beside the file; the tag is commit ${RELCOMMIT}. The upgrade command asks you to compare one of these.
+
+          The full history is in CHANGELOG.md. The tarball is self-contained (built web/dist included; the api image is pulled from ghcr, digest-pinned in docker-compose.yml). SBOMs (CycloneDX, source + image) attached.
 
           Third-party source: the api image includes components licensed under the GPL, LGPL and MPL. Their complete corresponding source is attached below: talus-api-${IMGVER}-third-party-source.tar (the components in section 2 of the image's notices) and talus-api-${IMGVER}-debian-source.tar (its Debian packages). Notices: NOTICES at the root of this release, talus-api-${IMGVER}-NOTICES.txt below, and /usr/share/doc/talus/NOTICES inside the image.
           NOTES
           gh release create "$GITHUB_REF_NAME" \
+            "$RELTAR" \
             talus-sbom-source.cdx.json talus-sbom-image.cdx.json \
             "talus-api-${IMGVER}-NOTICES.txt" release-sources/*.tar \
             --title "Talus GIS $GITHUB_REF_NAME" \
