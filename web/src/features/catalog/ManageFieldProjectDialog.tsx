@@ -1,4 +1,4 @@
-import { type ChangeEvent, useEffect, useState } from 'react'
+import { type ChangeEvent, useEffect, useRef, useState } from 'react'
 
 import {
   ApiError,
@@ -65,7 +65,9 @@ export default function ManageFieldProjectDialog({
   const [shareError, setShareError] = useState<string | null>(null)
   const [shareSaving, setShareSaving] = useState(false)
 
+  const loadedFor = useRef<string | null>(null)
   useEffect(() => {
+    if (loadedFor.current === project.id) return // a renewed sign-in must not undo a choice not yet saved
     let active = true
     Promise.all([
       fetchFieldProjectShares(project.id, accessToken),
@@ -74,6 +76,7 @@ export default function ManageFieldProjectDialog({
     ])
       .then(([shares, available, org]) => {
         if (!active) return
+        loadedFor.current = project.id
         setLevel(shares.organizationOnly ? 'org' : 'owner')
         setSelected(new Set(shares.groups.map((g) => g.group_id)))
         setGroups(available)

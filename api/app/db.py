@@ -100,10 +100,10 @@ def get_pool() -> AsyncConnectionPool:
     anonymous burst it LEAKED the entire pool: psycopg_pool 3.3.1 logged 13 connections given and
     only 3 returned per burst — the other 10 stayed checked out with no holding task, no exception
     and no cancellation ever observed, freezing every later acquire into 30s PoolTimeouts. The same
-    endpoints through `Depends(get_db)` were clean at the same concurrency, repeatedly. Standalone
+    endpoints through `Depends(get_db, scope="function")` were clean at the same concurrency, repeatedly. Standalone
     reconstructions (plain asyncio, uvloop, anyio task groups) do NOT reproduce it — the trigger
     needs the live uvicorn/starlette middleware stack, so no unit test will save you. Request code
-    takes `Depends(get_db)`, full stop."""
+    takes `Depends(get_db, scope="function")`, full stop."""
     if pool is None:
         raise RuntimeError("DB pool not initialized — call open_pool() in app lifespan")
     return pool
@@ -116,6 +116,13 @@ def get_owner_pool() -> AsyncConnectionPool:
     return owner_pool
 
 
+# ★ Both of these are ALWAYS asked for as `Depends(get_db, scope="function")`. Without the scope the
+# framework gives the connection back only when the whole answer has been sent, so a door that streams
+# a file (a Talus Field pack, an imagery export, the export archive) holds one of the pool's ten for as
+# long as the slowest phone takes to download it, and ten of those stop the server. With it, the
+# connection goes back when the door's own code has finished. It is on every door and not on the
+# streaming ones alone, because a request whose sign-in check and door ask in two different ways is
+# given two connections. tests/test_db_released_before_sending.py holds every door to it.
 async def get_db() -> AsyncIterator[AsyncConnection]:
     """FastAPI dependency. Yields a MAIN-pool (least-privilege) connection; returns it on exit."""
     if pool is None:

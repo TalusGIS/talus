@@ -78,7 +78,7 @@ async def _require_registered(conn: AsyncConnection, layer_id: str) -> None:
 )
 async def get_layer_public_share(
     layer_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> LayerPublicShare:
@@ -108,7 +108,7 @@ async def get_layer_public_share(
 async def set_layer_public_share(
     layer_id: str,
     payload: LayerPublicShareUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> LayerPublicShare:
@@ -201,7 +201,7 @@ async def _layer_shares_response(conn: AsyncConnection, layer_id: str) -> LayerS
 )
 async def get_layer_shares(
     layer_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> LayerShares:
@@ -224,7 +224,7 @@ async def get_layer_shares(
 async def set_layer_shares(
     layer_id: str,
     payload: LayerShareUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> LayerShares:
@@ -339,7 +339,7 @@ class LayerDeleteProtection(BaseModel):
 )
 async def get_layer_delete_protection(
     layer_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> LayerDeleteProtection:
@@ -364,7 +364,7 @@ async def get_layer_delete_protection(
 async def set_layer_delete_protection(
     layer_id: str,
     payload: LayerDeleteProtection,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> LayerDeleteProtection:
@@ -432,7 +432,7 @@ async def _layer_editing(conn: AsyncConnection, layer_id: str) -> LayerEditing:
 )
 async def get_layer_editing(
     layer_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> LayerEditing:
@@ -452,7 +452,7 @@ async def get_layer_editing(
 async def set_layer_editing(
     layer_id: str,
     payload: LayerEditing,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> LayerEditing:
@@ -528,7 +528,7 @@ class LayerAttachments(BaseModel):
 )
 async def get_layer_attachments_enabled(
     layer_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> LayerAttachments:
@@ -553,7 +553,7 @@ async def get_layer_attachments_enabled(
 async def set_layer_attachments_enabled(
     layer_id: str,
     payload: LayerAttachments,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> LayerAttachments:
@@ -633,7 +633,7 @@ async def _is_real_layer_field(conn: AsyncConnection, layer_id: str, field: str)
 )
 async def get_layer_display_field(
     layer_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> LayerDisplayField:
@@ -667,7 +667,7 @@ async def get_layer_display_field(
 async def set_layer_display_field(
     layer_id: str,
     payload: LayerDisplayFieldUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> LayerDisplayField:

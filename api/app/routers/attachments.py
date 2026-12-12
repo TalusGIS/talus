@@ -155,7 +155,7 @@ def _thumbnail_bytes(data: bytes) -> bytes:
 async def list_attachments(
     layer_id: str,
     feature_id: UUID,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     principal: User | None = Depends(get_optional_user),
 ) -> dict[str, Any]:
     await _gate_read(principal, conn, layer_id)
@@ -173,7 +173,7 @@ async def list_attachments(
 )
 async def has_attachments(
     layer_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     principal: User | None = Depends(get_optional_user),
 ) -> dict[str, Any]:
     """One EXISTS per layer per map session (client promise-caches it) so attachment-less layers never
@@ -200,7 +200,7 @@ async def list_layer_attachments(
     offset: int = Query(0, ge=0),
     kind: str | None = Query(None, description="Optional content-type family filter; only 'image' is accepted"),
     feature_id: list[UUID] = Query(default=[], description="Optional, repeatable: restrict to these features"),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """The ONE new core read the story-maps attachment picker needs (decision-story-maps-attachment-picker.md
@@ -237,7 +237,7 @@ async def upload_attachment(
     layer_id: str,
     feature_id: UUID,
     file: UploadFile = File(...),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     # Talus Field f4 (decision-talus-field-f4.md §4.2 / §4.4): Bearer, or a read_write field-sync
     # PAT scoped to this layer; and an OPTIONAL Idempotency-Key so a replayed photo upload (a drain
     # that crashed between the upload and its local mark) returns the attachment it already stored
@@ -292,7 +292,7 @@ async def upload_attachment(
 async def download_attachment(
     layer_id: str,
     attachment_id: UUID,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     principal: User | None = Depends(get_optional_user),
 ) -> Response:
     await _gate_read(principal, conn, layer_id)
@@ -320,7 +320,7 @@ async def download_attachment(
 async def attachment_thumbnail(
     layer_id: str,
     attachment_id: UUID,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     principal: User | None = Depends(get_optional_user),
 ) -> Response:
     """On-the-fly Pillow resize for the popup strip (decision-attachments-a4.md §3.3) — no stored
@@ -356,7 +356,7 @@ async def attachment_thumbnail(
 async def delete_attachment(
     layer_id: str,
     attachment_id: UUID,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:

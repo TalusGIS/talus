@@ -111,7 +111,7 @@ async def _public_sharing_state(conn: AsyncConnection) -> PublicSharingState:
 
 @router.get("/org-settings", summary="Org-wide settings (banner) — any authenticated caller")
 async def get_org_settings(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _user: User = Depends(get_current_user),
 ) -> OrgSettingsPublic:
     # Open to any authenticated user — the shell renders the banner for everyone. Only the curated
@@ -122,7 +122,7 @@ async def get_org_settings(
 @router.put("/org-settings", summary="Update org-wide settings (admin only)")
 async def update_org_settings(
     payload: OrgSettingsUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     admin: User = Depends(_require_admin),
 ) -> OrgSettingsPublic:
     # Singleton: UPDATE the one row (id = true), never INSERT a second. Pydantic has already
@@ -155,7 +155,7 @@ async def update_org_settings(
 @router.put("/org-settings/advertised-base-url", summary="Update the advertised base URL (admin only)")
 async def update_advertised_base_url(
     payload: AdvertisedBaseUrlUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     admin: User = Depends(_require_admin),
 ) -> OrgSettingsPublic:
     # Direct write (the home-PUT pattern): blank/None CLEARS back to unset. Its own PUT so the
@@ -179,7 +179,7 @@ async def update_advertised_base_url(
 @router.put("/org-settings/home", summary="Update the home-page text (admin only)")
 async def update_org_home(
     payload: OrgHomeUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     admin: User = Depends(_require_admin),
 ) -> OrgHome:
     # All three fields are written DIRECTLY (a blank/None clears the field → built-in default).
@@ -199,7 +199,7 @@ async def update_org_home(
 @router.put("/org-settings/default-extent", summary="Set the org default map extent (admin only)")
 async def update_default_extent(
     payload: DefaultExtentUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     admin: User = Depends(_require_admin),
 ) -> dict[str, object]:
     """Where a NEW map (/map) opens: beats the basemap coverage fit, loses to a saved map's own
@@ -221,7 +221,7 @@ async def update_default_extent(
 @router.put("/org-settings/default-units", summary="Set the org units default (admin only)")
 async def update_default_units(
     payload: DefaultUnitsUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     admin: User = Depends(_require_admin),
 ) -> dict[str, object]:
     """Units for the embed scale bar — today's single consumer (the main map shows a unitless
@@ -242,7 +242,7 @@ async def update_default_units(
     summary="The public-sharing master switch + how many items it currently serves (admin only)",
 )
 async def get_public_sharing(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
 ) -> PublicSharingState:
     # Admin-gated: the RESOLVED boolean is already public (/public/config tells any visitor whether
@@ -257,7 +257,7 @@ async def get_public_sharing(
 )
 async def update_public_sharing(
     payload: PublicSharingUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     admin: User = Depends(_require_admin),
 ) -> PublicSharingState:
     """The switch that makes public map sharing, the public map embed, and the Open Data / DCAT-US

@@ -223,7 +223,7 @@ def _build_wmts_router(mount: str, *, challenge: bool) -> APIRouter:
                 include_in_schema=in_schema)
     async def wmts_capabilities_rest(
         request: Request,
-        conn: AsyncConnection = Depends(get_db),
+        conn: AsyncConnection = Depends(get_db, scope="function"),
         principal: User | None = Depends(get_optional_user),
     ) -> Response:
         return await _capabilities(request, conn, principal)
@@ -233,7 +233,7 @@ def _build_wmts_router(mount: str, *, challenge: bool) -> APIRouter:
         request: Request,
         service: str | None = None,
         request_: str | None = None,
-        conn: AsyncConnection = Depends(get_db),
+        conn: AsyncConnection = Depends(get_db, scope="function"),
         principal: User | None = Depends(get_optional_user),
     ) -> Response:
         # KVP alias for GetCapabilities only (fork 2): some clients probe ?SERVICE=WMTS&REQUEST=
@@ -258,7 +258,7 @@ def _build_wmts_router(mount: str, *, challenge: bool) -> APIRouter:
         z: int,
         y: int,
         x: int,
-        conn: AsyncConnection = Depends(get_db),
+        conn: AsyncConnection = Depends(get_db, scope="function"),
         principal: User | None = Depends(get_optional_user),
     ) -> Response:
         guard(principal)

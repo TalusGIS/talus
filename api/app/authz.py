@@ -1146,7 +1146,7 @@ def require_view_or_public(layer: str):
     private layer exists). Authenticated behavior is unchanged from require_capability(view)."""
 
     async def _dependency(
-        conn: AsyncConnection = Depends(get_db),
+        conn: AsyncConnection = Depends(get_db, scope="function"),
         principal: User | None = Depends(get_optional_user),
     ) -> User | None:
         # `conn` rides in so the anon branch can resolve the public-sharing switch (V092). FastAPI
@@ -1187,7 +1187,7 @@ def require_capability(layer: str, action: str):
         raise ValueError(f"unknown action {action!r}")
 
     async def _dependency(
-        conn: AsyncConnection = Depends(get_db),
+        conn: AsyncConnection = Depends(get_db, scope="function"),
         claims: dict[str, Any] | None = Depends(_validated_claims),
         user: User = Depends(get_current_user),
     ) -> User:

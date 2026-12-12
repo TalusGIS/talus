@@ -180,7 +180,7 @@ async def _require_ref(conn: AsyncConnection, ref_id: str) -> tuple:
 )
 async def create_external_ref(
     payload: ExternalRefCreate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> ExternalRef:
@@ -236,7 +236,7 @@ async def create_external_ref(
     summary="References the caller may view, with per-item capabilities",
 )
 async def my_external_refs(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> MyExternalRefsResponse:
@@ -292,7 +292,7 @@ async def my_external_refs(
 )
 async def get_external_ref(
     ref_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(get_current_user),
 ) -> ExternalRef:
     # THE map-resolution endpoint (decision §2.2): a readable item's CURRENT spec wins over the
@@ -316,7 +316,7 @@ async def get_external_ref(
 async def update_external_ref(
     ref_id: str,
     payload: ExternalRefUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> ExternalRef:
@@ -354,7 +354,7 @@ async def update_external_ref(
 )
 async def delete_external_ref(
     ref_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> None:
@@ -418,7 +418,7 @@ async def _ref_shares_response(conn: AsyncConnection, ref_id: str) -> LayerShare
 )
 async def get_external_ref_shares(
     ref_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> LayerShares:
@@ -438,7 +438,7 @@ async def get_external_ref_shares(
 async def set_external_ref_shares(
     ref_id: str,
     payload: LayerShareUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> LayerShares:

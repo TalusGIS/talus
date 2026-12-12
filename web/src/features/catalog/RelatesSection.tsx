@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 
 import {
@@ -84,14 +84,19 @@ export default function RelatesSection({
   }, [layer.id, accessToken])
 
   // Load the picked table's columns for the related-key picker (reset the key on table change).
+  const loadedFor = useRef<string | null>(null)
   useEffect(() => {
+    if (tableId && loadedFor.current === tableId) return // a renewed sign-in must not clear the key chosen
+    loadedFor.current = null
     setTableCols(null)
     setRelatedKey('')
     if (!tableId) return
     let active = true
     fetchLayerColumns(tableId, accessToken)
       .then((cols) => {
-        if (active) setTableCols(keyable(cols.columns))
+        if (!active) return
+        loadedFor.current = tableId
+        setTableCols(keyable(cols.columns))
       })
       .catch((e) => {
         if (active) setError(e instanceof ApiError ? e.message : String(e))

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import {
   ApiError,
@@ -87,7 +87,9 @@ export default function ManageMapDialog({
   const [copied, setCopied] = useState(false)
   const [tab, setTab] = useState<ManageTab>('sharing')
 
+  const loadedFor = useRef<string | null>(null)
   useEffect(() => {
+    if (loadedFor.current === map.id) return // a renewed sign-in must not undo a choice not yet saved
     let active = true
     Promise.all([
       fetchWebMapShares(map.id, accessToken),
@@ -96,6 +98,7 @@ export default function ManageMapDialog({
     ])
       .then(([shares, available, org]) => {
         if (!active) return
+        loadedFor.current = map.id
         // Broadest tier wins: public ⊃ organization ⊃ owner.
         setLevel(shares.publicAccess ? 'public' : shares.organizationOnly ? 'org' : 'owner')
         setSelected(new Set(shares.groups.map((g) => g.group_id)))

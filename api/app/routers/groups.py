@@ -195,7 +195,7 @@ async def _titles(conn: AsyncConnection, table: str, id_col: str, title_col: str
 
 @router.get("/me/groups", summary="Groups the caller owns/belongs to + org-discoverable groups")
 async def my_groups(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(get_current_user),
 ) -> MyGroups:
     """The browse surface. Reads every registry group and classifies each from its OpenFGA tuples
@@ -235,7 +235,7 @@ async def my_groups(
 @router.get("/groups/{group_id}", summary="Group detail: members + shared content (member/owner/admin only)")
 async def group_detail(
     group_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> GroupDetail:
@@ -418,7 +418,7 @@ async def _clear_leftover_group_shares(slug: str, *, actor: str) -> int:
              summary="Create a group the caller owns (publisher/admin only)")
 async def create_group(
     payload: GroupCreate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(_require_publisher),
 ) -> CreatedGroup:
     actor = str(user.id)
@@ -464,7 +464,7 @@ async def create_group(
 async def update_group(
     group_id: str,
     payload: GroupUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, str]:
@@ -499,7 +499,7 @@ async def update_group(
 @router.delete("/groups/{group_id}", summary="Delete a group (owner or admin; never a system group)")
 async def delete_group(
     group_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -564,7 +564,7 @@ class TransferOwner(_CamelModel):
 async def add_members(
     group_id: str,
     payload: MembersAdd,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -613,7 +613,7 @@ _member_id = path_id("user_id", None)
 @router.delete("/groups/{group_id}/members/{user_id}", summary="Remove a member (owner or admin)")
 async def remove_member(
     group_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     user_id: str = Depends(_member_id),
@@ -640,7 +640,7 @@ async def remove_member(
 async def transfer_group(
     group_id: str,
     payload: TransferOwner,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -709,7 +709,7 @@ async def _owns_item(user: User, claims: dict[str, Any] | None, item_type: str, 
 async def add_items(
     group_id: str,
     payload: ItemsAdd,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -762,7 +762,7 @@ _shared_item_id = kind_path_id(not_found=None, kind_annotation=ShareableType)
 async def remove_item(
     group_id: str,
     item_type: ShareableType,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     item_id: str = Depends(_shared_item_id),

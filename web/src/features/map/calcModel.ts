@@ -226,5 +226,28 @@ export const isAlwaysCalculated = (f: CalcField): boolean => !!f.calc && f.calcM
 /** Is this field's value one only the server can work out (shown as "Filled in when saved", never previewed)? */
 export const isServerOnly = (f: CalcField): boolean => !!f.calc && SERVER_ONLY_OPS.has(f.calc.op)
 
+/** The fields the form cannot fill in and the server will, on every save: what only the server can work out, a
+ *  location in the layer's own coordinate system, and whatever is calculated from one of those. Empty in the form,
+ *  such a field is not missing. The server still refuses the record if it comes out empty there. */
+export function filledInOnSave(fields: readonly CalcField[]): Set<string> {
+  const out = new Set<string>()
+  for (const f of calcOrder(fields)) {
+    if (!isAlwaysCalculated(f)) continue
+    const c = f.calc!
+    const ownCrs = (c.op === 'point_x' || c.op === 'point_y') && c.crs === 'layer'
+    if (isServerOnly(f) || ownCrs || inputsOf(c).some((k) => out.has(k))) out.add(f.fieldKey)
+  }
+  return out
+}
+
+/** The fields worked out from where the record is: its X or Y, and whatever is calculated from one of those. */
+export function readsLocation(fields: readonly CalcField[]): Set<string> {
+  const out = new Set<string>()
+  for (const f of calcOrder(fields)) {
+    if (f.calc?.op === 'point_x' || f.calc?.op === 'point_y' || inputsOf(f.calc).some((k) => out.has(k))) out.add(f.fieldKey)
+  }
+  return out
+}
+
 /** An empty value as a form holds it. */
 export const isBlank = (v: unknown): boolean => v === null || v === undefined || v === ''

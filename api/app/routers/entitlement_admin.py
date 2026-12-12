@@ -71,7 +71,7 @@ async def entitlement_status(user: User = Depends(_require_admin)) -> dict[str, 
 )
 async def upload_licence(
     body: dict[str, Any] = Body(..., description="The license file's JSON content, verbatim"),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(_require_admin),
 ) -> dict[str, Any]:
     # An activation file is accepted whole, but ONLY the signed licence's own fields are verified

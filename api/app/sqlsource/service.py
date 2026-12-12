@@ -1227,16 +1227,18 @@ async def _replace_copy(conn, pconn, session, run_id, layer_id, schema, table, p
     import math
     tbl = sql.SQL("assets.{}").format(sql.Identifier(layer_id))
     has_geom = geom is not None
+    # A changed row takes every column the source has (an empty one included), and a field the owner added beside
+    # them keeps what it holds: a value worked out once, when the record was made, is not worked out again.
     if not has_geom:
         insert = sql.SQL("INSERT INTO {tbl} (notes, props, created_by, updated_by) "
                          "VALUES (%(notes)s, %(props)s, %(actor)s, %(actor)s) RETURNING id").format(tbl=tbl)
-        update = sql.SQL("UPDATE {tbl} SET notes = %(notes)s, props = %(props)s, updated_by = %(actor)s, updated_at = now() "
+        update = sql.SQL("UPDATE {tbl} SET notes = %(notes)s, props = COALESCE(props, '{{}}'::jsonb) || %(props)s, updated_by = %(actor)s, updated_at = now() "
                          "WHERE id = %(id)s").format(tbl=tbl)
     else:
         geom_expr = sql.SQL("ST_Force2D(ST_Transform(ST_SetSRID(ST_MakePoint(%(x)s, %(y)s), %(src)s), %(storage)s))")
         insert = sql.SQL("INSERT INTO {tbl} (geom, notes, props, created_by, updated_by) VALUES ({g}, %(notes)s, %(props)s, "
                          "%(actor)s, %(actor)s) RETURNING id").format(tbl=tbl, g=geom_expr)
-        update = sql.SQL("UPDATE {tbl} SET geom = {g}, notes = %(notes)s, props = %(props)s, updated_by = %(actor)s, "
+        update = sql.SQL("UPDATE {tbl} SET geom = {g}, notes = %(notes)s, props = COALESCE(props, '{{}}'::jsonb) || %(props)s, updated_by = %(actor)s, "
                          "updated_at = now() WHERE id = %(id)s").format(tbl=tbl, g=geom_expr)
     xi = names.index(geom["x"]) if has_geom else -1
     yi = names.index(geom["y"]) if has_geom else -1

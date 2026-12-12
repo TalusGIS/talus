@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowRight } from 'lucide-react'
 
 import {
@@ -86,11 +86,15 @@ export default function MetadataSection({
   const [savedFlash, setSavedFlash] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const loadedFor = useRef<string | null>(null)
   useEffect(() => {
+    const item = `${itemType}:${itemId}`
+    if (loadedFor.current === item) return // a renewed sign-in must not undo unsaved changes
     let active = true
     fetchItemMetadata(itemType, itemId, accessToken)
       .then((m) => {
         if (!active) return
+        loadedFor.current = item
         setDoc(m.doc)
         setComplete(m.complete)
         setMissing(m.missing)

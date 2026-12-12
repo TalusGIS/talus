@@ -174,7 +174,7 @@ def _content_summary(rows: list[ContentRow]) -> ContentSummary:
 @router.get("/admin/reports/content", summary="Content inventory + sharing breakdown (JSON or CSV)")
 async def content_report(
     format: Format = Query("json"),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
 ) -> Any:
     rows = await _content_rows(conn)
@@ -304,7 +304,7 @@ def _public_summary(rows: list[PublicItemRow]) -> PublicContentSummary:
 )
 async def public_content_report(
     format: Format = Query("json"),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
 ) -> Any:
     rows = await _public_rows(conn)
@@ -448,7 +448,7 @@ async def activity_report(
     format: Format = Query("json"),
     since: datetime | None = Query(None, description="Only actions at/after this ISO timestamp"),
     limit: int = Query(_ACTIVITY_DEFAULT_LIMIT, ge=1, le=_ACTIVITY_MAX_LIMIT),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
 ) -> Any:
     rows = await _activity_rows(conn, since=since, limit=limit)
@@ -517,7 +517,7 @@ def _bucket_sizes() -> dict[str, int | None]:
 )
 async def storage_report(
     format: Format = Query("json"),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
 ) -> Any:
     from .me import _layer_feature_counts  # lazy: avoid a router import cycle
@@ -583,7 +583,7 @@ class GroupsReport(BaseModel):
 @router.get("/admin/reports/groups", summary="Groups inventory — members + shared-content counts (JSON or CSV)")
 async def groups_report(
     format: Format = Query("json"),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
 ) -> Any:
     async with conn.cursor() as cur:
@@ -668,7 +668,7 @@ class ServiceAccountReport(BaseModel):
 )
 async def service_accounts_report(
     format: Format = Query("json"),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
 ) -> Any:
     async with conn.cursor() as cur:
@@ -739,7 +739,7 @@ def _member_summary(rows: list[Any]) -> MemberSummary:
 @router.get("/admin/reports/members", summary="Member roster (JSON or CSV)")
 async def member_report(
     format: Format = Query("json"),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
 ) -> Any:
     rows = await gather_human_users(conn)

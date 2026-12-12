@@ -152,7 +152,7 @@ async def dynamic_tile(
     fields: str | None = Query(
         None, description="Comma-separated attribute names to include in the tile (labels/popups)"
     ),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     principal: User | None = Depends(get_optional_user),
 ) -> Response:
     await _require_registered(conn, layer_id)
@@ -168,7 +168,7 @@ async def dynamic_tile(
     props_fields = await _props_fields(conn, layer_id)
 
     # WHERE from the shared compiler — no bbox (the tile envelope IS the spatial bound), no ids.
-    where_sql, params = _where(filters, None, None, set(cols), props_fields)
+    where_sql, params = _where(filters, None, None, cols, props_fields)
     attr_items, attr_params = _parse_fields(fields, cols, props_fields, is_anon)
     srid = await _geom_srid(conn, layer_id)
 

@@ -75,7 +75,7 @@ async def _layer_row(conn: AsyncConnection, layer_id: str) -> tuple[str, str] | 
 )
 async def layer_usage(
     layer_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     row = await _layer_row(conn, layer_id)
@@ -110,7 +110,7 @@ async def layer_usage(
     summary="Where a raster is used — viewer-filtered (decision-where-used.md)",
 )
 async def raster_usage(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(get_current_user),
     raster_id: str = Depends(raster_path_id),
 ) -> dict[str, Any]:
@@ -134,7 +134,7 @@ async def raster_usage(
 )
 async def external_ref_usage(
     ref_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     async with conn.cursor() as cur:
@@ -159,7 +159,7 @@ async def external_ref_usage(
 )
 async def usage_report(
     format: str = Query("json", pattern="^(json|csv)$"),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
 ) -> Any:
     map_counts = await usage.map_reference_counts(conn)

@@ -107,7 +107,7 @@ async def create_import_job(
     source_srid: int | None = None,
     filename: str | None = None,
     time_zone: str | None = None,
-    conn: AsyncConnection = Depends(get_owner_db),  # target=new provisions a layer (runtime DDL)
+    conn: AsyncConnection = Depends(get_owner_db, scope="function"),  # target=new provisions a layer (runtime DDL)
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(_require_publisher),
 ) -> dict[str, Any]:
@@ -239,7 +239,7 @@ async def create_import_job(
 @router.get("/import-jobs/{job_id}", summary="Import job status (owner only)")
 async def get_import_job(
     job_id: str,
-    conn: AsyncConnection = Depends(get_owner_db),
+    conn: AsyncConnection = Depends(get_owner_db, scope="function"),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     job = await svc.get_job_owned(conn, _job_uuid_or_404(job_id), user.id)
@@ -251,7 +251,7 @@ async def get_import_job(
 @router.post("/import-jobs/{job_id}/cancel", summary="Cancel an import job (owner only)")
 async def cancel_import_job(
     job_id: str,
-    conn: AsyncConnection = Depends(get_owner_db),
+    conn: AsyncConnection = Depends(get_owner_db, scope="function"),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     job = await svc.cancel_job(conn, _job_uuid_or_404(job_id), user.id)

@@ -253,8 +253,20 @@ def _col(field: str) -> sql.Identifier:
 # --- filter parsing -------------------------------------------------------------
 
 
+# The server's own time columns, which every layer has. "The same as" on one of these compares its text.
+_SERVER_TIMES = frozenset({"created_at", "updated_at"})
+
+
+def is_owner_time_column(name: str, pg_type: str | None) -> bool:
+    """Whether a REAL column holds a date-and-time field its owner defined. A layer keeps such a field
+    inside `props`; a view gives it a column of its own, of the database's time type, and the rows of
+    the view must then answer "the same as" as the layer's do."""
+    return pg_type == "timestamp with time zone" and name not in _SERVER_TIMES
+
+
 def _parse_filters(
-    raw: list[str], valid: set[str], props_fields: dict[str, tuple[str, str | None]] | None = None
+    raw: list[str], valid: set[str] | dict[str, str],
+    props_fields: dict[str, tuple[str, str | None]] | None = None
 ) -> tuple[list[sql.Composed], dict[str, Any]]:
     """Turn `field:op:value` specs into validated WHERE fragments + bound params. Every field
     is checked against `valid` (the layer's real columns) or `props_fields` (its owner-defined
@@ -263,7 +275,10 @@ def _parse_filters(
     identifier); values are always bound. Text-typed ops (in/eq/ne/ilike) compare the raw
     extraction, matching the real-column ::text posture (except on an owner-defined date-and-time
     field, where in/notin/eq/ne compare as times); range ops cast by the field's declared
-    type (decision-geometry-calc.md §3.4)."""
+    type (decision-geometry-calc.md §3.4). `valid` is the layer's real columns: given with their
+    types (column -> data_type), a view's date-and-time column is recognised and compares as times
+    too."""
+    types = valid if isinstance(valid, dict) else {}
     props_fields = props_fields or {}
     clauses: list[sql.Composed] = []
     params: dict[str, Any] = {}
@@ -286,6 +301,9 @@ def _parse_filters(
             lhs_text = sql.SQL("{c}::text").format(c=col)
             lhs_ranged = sql.SQL("{c}").format(c=col)
             lhs_same, ph_list = lhs_text, ph
+            if is_owner_time_column(field, types.get(field)):  # a view's time column: as below
+                lhs_same = lhs_ranged
+                ph_list = sql.SQL("{p}::timestamptz[]").format(p=ph)
         else:  # owner-defined props field — key bound, cast from the fixed declared-type map
             kp = sql.Placeholder(f"pk{i}")
             params[f"pk{i}"] = field
@@ -387,7 +405,7 @@ def _where(
     filters: list[str],
     bbox: str | None,
     feature_ids: list[str] | None,
-    valid: set[str],
+    valid: set[str] | dict[str, str],
     props_fields: dict[str, tuple[str, str | None]] | None = None,
     geom_intersect: tuple[str, int] | None = None,
     storage_srid: int = 4326,
@@ -478,7 +496,7 @@ async def _authorize_read(
 )
 async def layer_columns(
     layer_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     # _OPTIONAL_claims, not _validated_claims: the latter raises a uniform 401 on a
     # missing-or-non-Bearer credential, which silently made this optional-auth route
     # authenticated-only (see the docstring's history note). _optional_claims returns None when
@@ -587,7 +605,7 @@ async def query_features(
     ),
     limit: int = Query(_DEFAULT_LIMIT, ge=1, le=_MAX_LIMIT),
     offset: int = Query(0, ge=0),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     principal: User | None = Depends(get_optional_user),
 ) -> dict[str, Any]:
     await _require_registered(conn, layer_id)
@@ -635,7 +653,7 @@ async def feature_page(
     props_fields = await _props_fields(conn, layer_id)
 
     where_sql, params = _where(
-        filters, bbox, feature_ids, valid, props_fields, geom_intersect,
+        filters, bbox, feature_ids, cols, props_fields, geom_intersect,
         storage_srid=(await _geom_srid(conn, layer_id) or 4326) if (bbox is not None or geom_intersect) else 4326,
     )
     tbl = _assets_table(layer_id)
@@ -845,7 +863,7 @@ async def layer_stats(
     filters: list[str] = Query(
         default=[], alias="filter", description="Repeatable 'field:op:value' — the /features grammar"
     ),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     principal: User | None = Depends(get_optional_user),
 ) -> dict[str, Any]:
     """Aggregate values for dashboard indicators/charts. Optional-auth exactly like /features:
@@ -914,7 +932,7 @@ async def layer_stats(
         group_sql = _target(group_by, numeric_required=False, pkey="_gbpk")
 
     where_sql, wparams = _where(
-        filters, bbox, None, valid, props_fields,
+        filters, bbox, None, cols, props_fields,
         storage_srid=(await _geom_srid(conn, layer_id) or 4326) if bbox is not None else 4326,
     )
     params |= wparams
@@ -972,7 +990,7 @@ async def export_features(
         None, description="Output CRS (EPSG) to reproject geometry into; default = the layer's storage CRS. "
                           "GeoJSON is always WGS-84 (4326). decision-working-crs-reproject.md E1."
     ),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     principal: User | None = Depends(get_optional_user),
 ) -> Response:
     """Export the **full filtered set** (no paging), honoring the same filters/sort as the
@@ -998,7 +1016,7 @@ async def export_features(
     valid = set(cols)
     props_fields = await _props_fields(conn, layer_id)
     where_sql, params = _where(
-        filters, bbox, feature_ids, valid, props_fields,
+        filters, bbox, feature_ids, cols, props_fields,
         storage_srid=(await _geom_srid(conn, layer_id) or 4326) if bbox is not None else 4326,
     )
     tbl = _assets_table(layer_id)
@@ -1499,7 +1517,7 @@ async def layer_extent(
     feature_ids: list[str] = Query(
         default=[], alias="id", description="Repeatable id to bound only selected rows (zoom-to-selected)"
     ),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     principal: User | None = Depends(get_optional_user),
 ) -> dict[str, Any]:
     """Zoom-to for a layer whose features aren't loaded client-side — the add-from-file flow zooms to a
@@ -1638,7 +1656,7 @@ async def _has_audit_shadow(conn: AsyncConnection, layer_id: str) -> bool:
 async def feature_history(
     layer_id: str,
     fid: UUID,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(get_current_user),
     limit: int = Query(_HISTORY_DEFAULT_LIMIT, ge=1, le=_HISTORY_MAX_LIMIT),
     cursor: str | None = Query(None, description="Return entries older than this ISO changed_at (keyset paging)"),
@@ -1745,7 +1763,7 @@ async def layer_changes(
     bbox: str | None = Query(None, description="EPSG:4326 bounds — rows now outside it are reported in `outside`"),
     limit: int = Query(_CHANGES_DEFAULT, ge=1, le=_CHANGES_MAX),
     count_only: bool = Query(False, alias="count", description="true = only how many rows changed since the watermark"),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     principal: User | None = Depends(get_optional_user),
 ) -> dict[str, Any]:
     await _require_registered(conn, layer_id)

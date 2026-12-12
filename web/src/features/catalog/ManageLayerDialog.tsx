@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import {
   ApiError,
@@ -98,7 +98,9 @@ export default function ManageLayerDialog({
   // initial value honors defaultTab without needing to react to later prop changes.
   const [tab, setTab] = useState<ManageTab>(defaultTab ?? 'sharing')
 
+  const loadedFor = useRef<string | null>(null)
   useEffect(() => {
+    if (loadedFor.current === layer.id) return // a renewed sign-in must not undo a choice not yet saved
     let active = true
     Promise.all([
       fetchLayerShares(layer.id, accessToken),
@@ -107,6 +109,7 @@ export default function ManageLayerDialog({
     ])
       .then(([shares, available, org]) => {
         if (!active) return
+        loadedFor.current = layer.id
         // Broadest tier wins: public ⊃ organization ⊃ owner.
         setLevel(shares.publicAccess ? 'public' : shares.organizationOnly ? 'org' : 'owner')
         setSelected(new Set(shares.groups.map((g) => g.group_id)))

@@ -439,7 +439,7 @@ def _build_wcs_router(mount: str, *, challenge: bool) -> APIRouter:
                 include_in_schema=in_schema)
     async def wcs_kvp(
         request: Request,
-        conn: AsyncConnection = Depends(get_db),
+        conn: AsyncConnection = Depends(get_db, scope="function"),
         principal: User | None = Depends(get_optional_user),
     ) -> Response:
         guard(principal)

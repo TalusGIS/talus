@@ -186,6 +186,19 @@ def conditions_a_calculation_would_break(doc: Any, cannot_know: set[str], calcul
     return out
 
 
+def required_by_the_form(doc: Any, key: str) -> str | None:
+    """Asked when field `key` is about to be retired or deleted: the field the STORED form requires it by, or None
+    when the form never makes it required by another field.
+
+    Why it matters: the database goes on requiring the field by that rule, while no form shows a field that is
+    retired. Every record the rule holds for would then be refused over a field nobody can see."""
+    fields = doc.get("fields") if isinstance(doc, dict) else None
+    rules = fields.get(key) if isinstance(fields, dict) else None
+    cond = rules.get("requiredIf") if isinstance(rules, dict) else None
+    on = cond.get("field") if isinstance(cond, dict) else None
+    return on if isinstance(on, str) else None
+
+
 def validate_form_config(doc: dict[str, Any], facts: dict[str, LayerFieldFacts]) -> FormConfig:
     """Shape-check the document (pydantic, unknown keys refused), then check every reference against
     the layer's ACTIVE fields: group members, rule targets, condition fields (and their types), `eq`/`in`

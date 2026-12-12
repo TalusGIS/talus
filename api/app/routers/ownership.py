@@ -87,7 +87,7 @@ class TransferResult(BaseModel):
 
 @router.get("/me/transfer-targets", summary="Human users an item may be transferred to")
 async def my_transfer_targets(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _user: User = Depends(get_current_user),
 ) -> dict[str, list[TransferTarget]]:
     """The ownership-transfer picker. Lists every HUMAN principal (never service accounts) — all
@@ -127,7 +127,7 @@ async def _require_item(conn: AsyncConnection, item_type: str, item_id: str) -> 
 async def transfer_ownership(
     item_type: str,
     payload: TransferRequest,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     item_id: str = Depends(_item_id),

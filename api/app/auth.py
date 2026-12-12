@@ -285,7 +285,7 @@ def _claims_is_admin(claims: dict[str, Any] | None) -> bool:
 
 async def get_current_user(
     claims: dict[str, Any] | None = Depends(_validated_claims),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
 ) -> User:
     if settings.auth_mode == "stub":
         return STUB_USER
@@ -330,7 +330,7 @@ async def _optional_claims(
 async def get_optional_user(
     request: Request,
     claims: dict[str, Any] | None = Depends(_optional_claims),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
 ) -> User | None:
     """The optional-auth principal: a real User for a valid token, or None for an anonymous caller.
     Never 401s on the no-token case (that IS the anonymous path); a valid token whose sub has no
@@ -543,7 +543,7 @@ async def get_current_user_rw(
     layer_id: str,
     request: Request,
     creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
 ) -> User:
     """The write-door principal: a Bearer exactly as `get_current_user` resolves it, OR a read_write
     field-sync PAT scoped to `layer_id`. Stores the claims the edit decision needs on

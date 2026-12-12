@@ -217,7 +217,7 @@ def _to_camel(row: dict) -> dict:
 )
 async def list_relates(
     layer_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -246,7 +246,7 @@ async def list_relates(
 async def create_relate(
     layer_id: str,
     payload: RelateCreate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -323,7 +323,7 @@ async def update_relate(
     layer_id: str,
     relate_id: UUID,
     payload: RelateUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -367,7 +367,7 @@ async def update_relate(
 async def delete_relate(
     layer_id: str,
     relate_id: UUID,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> Response:

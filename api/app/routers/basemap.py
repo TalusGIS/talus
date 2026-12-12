@@ -103,7 +103,7 @@ class StreamedBasemapsRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 @router.get("/basemap", summary="Basemap status (anonymous) — is a basemap provisioned?")
-async def basemap_status(conn: AsyncConnection = Depends(get_db)) -> dict[str, object]:
+async def basemap_status(conn: AsyncConnection = Depends(get_db, scope="function")) -> dict[str, object]:
     """The SPA's runtime discovery (F2): a minimal anon projection. The client joins its own
     API base with `/basemap/archive` when installed — the server never guesses its public
     hostname (the multi-homed-rig lesson)."""
@@ -203,7 +203,7 @@ async def basemap_archive(request: Request) -> Response:
 
 @router.get("/admin/basemap", summary="Basemap full status + job progress (admin only)")
 async def admin_basemap_status(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
 ) -> dict[str, object]:
     meta = await basemap.read_metadata(conn)
@@ -213,7 +213,7 @@ async def admin_basemap_status(
 @router.put("/admin/basemap/default", summary="Set the org default basemap (admin only)")
 async def set_default_basemap(
     payload: DefaultBasemapRequest,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     admin: User = Depends(_require_admin),
 ) -> dict[str, object]:
     """Seeds NEW maps only — a saved map restores its own basemap, and an unprovisioned box still
@@ -232,7 +232,7 @@ async def set_default_basemap(
 @router.put("/admin/basemap/streamed", summary="Set which streamed basemaps are offered (admin only)")
 async def set_streamed_basemaps(
     payload: StreamedBasemapsRequest,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     admin: User = Depends(_require_admin),
 ) -> dict[str, object]:
     """Offering a streamed map means viewers' browsers — signed-out visitors to public maps
@@ -318,7 +318,7 @@ async def start_fetch(
 @router.post("/admin/basemap/upload", summary="Install an uploaded .pmtiles archive (admin only)")
 async def upload_archive(
     request: Request,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     admin: User = Depends(_require_admin),
 ) -> dict[str, object]:
     """Air-gapped walk-in: raw request body (the rasters-ingest pattern — python-multipart-free),

@@ -48,6 +48,7 @@ from .routers.layer_query import (
     _props_cast,
     _props_fields,
     _require_registered,
+    is_owner_time_column,
 )
 
 log = structlog.get_logger(__name__)
@@ -138,7 +139,9 @@ def _compile_view_where(
     view def. Same validation as ``layer_query._parse_filters`` (field must be a real source column or
     an ACTIVE owner-defined field key; op must be in ``_VALID_OPS``) and the same op semantics — a real
     column's text ops compare via ``::text`` and its range ops stay native; a props field's text ops
-    compare the raw ``->>`` extraction and its range ops cast via the FIXED declared-type map. It emits
+    compare the raw ``->>`` extraction and its range ops cast via the FIXED declared-type map; on a
+    date-and-time field eq/ne/in/notin compare as times, since one instant has many spellings and only
+    one is the stored text. It emits
     ``sql.Literal`` constants (the props KEY included), because a stored view has no bind parameters;
     ``sql.Literal`` escapes every value, so no raw SQL from the user ever reaches the DDL. All ten
     ``_VALID_OPS`` compile explicitly — the pre-slice version handled five and silently baked the rest
@@ -159,22 +162,25 @@ def _compile_view_where(
             col = sql.Identifier("t", field)
             lhs_text = sql.SQL("{c}::text").format(c=col)
             lhs_ranged = sql.SQL("{c}").format(c=col)
+            as_time = is_owner_time_column(field, source_cols.get(field))
         else:  # owner-defined props field — key baked as a LITERAL, cast from the declared-type map
             key = sql.Literal(field)
             lhs_text = sql.SQL("(t.props ->> {k})").format(k=key)
             lhs_ranged = sql.SQL("((t.props ->> {k}){cast})").format(
                 k=key, cast=_props_cast(source_fields[field][0])
             )
+            as_time = source_fields[field][0] == "datetime"
+        lhs_same = lhs_ranged if as_time else lhs_text
         if op in ("in", "notin"):
-            arr = sql.SQL("ARRAY[{vals}]::text[]").format(
+            arr = sql.SQL("ARRAY[{vals}]::timestamptz[]" if as_time else "ARRAY[{vals}]::text[]").format(
                 vals=sql.SQL(", ").join(sql.Literal(v) for v in value.split(","))
             )
             tmpl = "{l} = ANY({a})" if op == "in" else "NOT ({l} = ANY({a}))"
-            clauses.append(sql.SQL(tmpl).format(l=lhs_text, a=arr))
+            clauses.append(sql.SQL(tmpl).format(l=lhs_same, a=arr))
         elif op == "eq":
-            clauses.append(sql.SQL("{l} = {v}").format(l=lhs_text, v=sql.Literal(value)))
+            clauses.append(sql.SQL("{l} = {v}").format(l=lhs_same, v=sql.Literal(value)))
         elif op == "ne":
-            clauses.append(sql.SQL("{l} <> {v}").format(l=lhs_text, v=sql.Literal(value)))
+            clauses.append(sql.SQL("{l} <> {v}").format(l=lhs_same, v=sql.Literal(value)))
         elif op in ("gte", "lte", "gt", "lt"):
             cmp = {"gte": ">=", "lte": "<=", "gt": ">", "lt": "<"}[op]
             clauses.append(

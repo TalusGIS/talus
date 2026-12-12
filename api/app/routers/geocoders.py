@@ -68,7 +68,7 @@ def _bad_mapping(exc: MappingError) -> HTTPException:
 
 @router.get("", summary="List the org's geocoders (admin only)")
 async def list_geocoders(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
 ) -> list[GeocoderRow]:
     return await read_geocoders(conn)
@@ -77,7 +77,7 @@ async def list_geocoders(
 @router.post("", status_code=status.HTTP_201_CREATED, summary="Add a geocoder (admin only)")
 async def add_geocoder(
     body: GeocoderWrite,
-    conn: AsyncConnection = Depends(get_owner_db),  # S-1a: internal locator mints a GIN index (DDL), atomic with the config INSERT — owner pool
+    conn: AsyncConnection = Depends(get_owner_db, scope="function"),  # S-1a: internal locator mints a GIN index (DDL), atomic with the config INSERT — owner pool
     admin: User = Depends(_require_admin),
 ) -> GeocoderRow:
     try:
@@ -101,7 +101,7 @@ async def add_geocoder(
     summary="Point layers an internal locator may search (admin only)",
 )
 async def list_eligible_layers(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
 ) -> list[dict[str, str]]:
     """The Add/Edit form's layer picker (Mode B, decision-own-data-geocoder §3 F7). Admin-gated like
@@ -116,7 +116,7 @@ async def list_eligible_layers(
 )
 async def list_mappable_fields(
     layer_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
 ) -> list[dict[str, str]]:
     try:
@@ -128,7 +128,7 @@ async def list_mappable_fields(
 @router.put("/reorder", summary="Reorder geocoders (admin only)")
 async def reorder(
     body: GeocoderReorder,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     admin: User = Depends(_require_admin),
 ) -> list[GeocoderRow]:
     ids = [_parse_uuid(i) for i in body.ids]
@@ -140,7 +140,7 @@ async def reorder(
 @router.post("/test", summary="Test a geocoder before relying on it (admin only)")
 async def test_geocoder(
     body: GeocoderTestRequest,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
 ) -> GeocoderTestResult:
     """Fire one sample geocode (decision §3 F3). Either an existing `id`, or an ad-hoc
@@ -201,7 +201,7 @@ async def test_geocoder(
 async def edit_geocoder(
     gid: str,
     body: GeocoderWrite,
-    conn: AsyncConnection = Depends(get_owner_db),  # S-1a: may drop/recreate the locator index (DDL) — owner pool
+    conn: AsyncConnection = Depends(get_owner_db, scope="function"),  # S-1a: may drop/recreate the locator index (DDL) — owner pool
     admin: User = Depends(_require_admin),
 ) -> GeocoderRow:
     uid = _parse_uuid(gid)
@@ -225,7 +225,7 @@ async def edit_geocoder(
 @router.delete("/{gid}", status_code=status.HTTP_204_NO_CONTENT, summary="Remove a geocoder (admin only)")
 async def remove_geocoder(
     gid: str,
-    conn: AsyncConnection = Depends(get_owner_db),  # S-1a: drops the locator index (DDL) — owner pool
+    conn: AsyncConnection = Depends(get_owner_db, scope="function"),  # S-1a: drops the locator index (DDL) — owner pool
     admin: User = Depends(_require_admin),
 ) -> None:
     uid = _parse_uuid(gid)

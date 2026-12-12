@@ -286,7 +286,7 @@ async def metadata_complete(
 )
 async def get_metadata(
     item_type: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     item_id: str = Depends(_item_id),
@@ -320,7 +320,7 @@ async def get_metadata(
 async def put_metadata(
     item_type: str,
     payload: MetadataDoc,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     item_id: str = Depends(_item_id),
@@ -403,7 +403,7 @@ _EXPORT_EXT = {"qmd": "qmd", "iso19139": "iso19139.xml"}
 async def download_metadata(
     item_type: str,
     format: str = Query(..., pattern="^(qmd|iso19139)$", description="qmd | iso19139"),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_optional_claims),
     principal: User | None = Depends(get_optional_user),
     item_id: str = Depends(_item_id),

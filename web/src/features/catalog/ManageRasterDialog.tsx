@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import {
   ApiError,
@@ -57,7 +57,9 @@ export default function ManageRasterDialog({
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
+  const loadedFor = useRef<string | null>(null)
   useEffect(() => {
+    if (loadedFor.current === raster.id) return // a renewed sign-in must not undo a choice not yet saved
     let active = true
     Promise.all([
       fetchRasterShares(raster.id, accessToken),
@@ -67,6 +69,7 @@ export default function ManageRasterDialog({
     ])
       .then(([shares, available, org, settings]) => {
         if (!active) return
+        loadedFor.current = raster.id
         // Broadest tier wins: public ⊃ organization ⊃ owner.
         setLevel(shares.publicAccess ? 'public' : shares.organizationOnly ? 'org' : 'owner')
         setSelected(new Set(shares.groups.map((g) => g.group_id)))

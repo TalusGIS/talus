@@ -385,12 +385,14 @@ def esri_date_to_day(v: Any) -> Any:
 
 def raw_feature(f: Any, plan: list[dict[str, Any]]) -> dict[str, Any]:
     """An untrusted feature -> {family, geom, props, error}. Only the plan's fields are kept, under
-    their SOURCE names; an ArcGIS date becomes a day.
+    their SOURCE names; an ArcGIS date becomes a day, and in a GeoJSON's text field a value that is
+    not text (a number among words, a nested object) becomes text.
 
     The shape gets the same check a shape saved or imported by a person gets, here and not in the
     database: the database reads a coordinate that is not a number as 0 and takes NaN, an infinity,
     a line of one point and a ring left open as they come. A shape that fails it is this feature's
     error, with its properties kept so the feature can still be recognised by its key."""
+    from ..layer_props import as_text
     from ..routers.layer_features import _validate_geojson_geometry
 
     if not isinstance(f, dict):
@@ -401,13 +403,16 @@ def raw_feature(f: Any, plan: list[dict[str, Any]]) -> dict[str, Any]:
         name = p["name"]
         if name in props_in:
             v = props_in[name]
-            props[name] = esri_date_to_day(v) if p.get("sourceType") == "esriFieldTypeDate" else v
+            if p.get("sourceType") == "esriFieldTypeDate":
+                v = esri_date_to_day(v)
+            # an ArcGIS layer declares its fields' types; a GeoJSON's are read from its values, which may be mixed
+            props[name] = as_text(v) if p.get("sourceType") == "geojson" and p.get("dataType") == "text" else v
     geom = f.get("geometry")
     family = FAMILY_BY_GEOJSON.get(geom.get("type") if isinstance(geom, dict) and isinstance(geom.get("type"), str) else "")
     if family is None or not geom.get("coordinates"):
         return {"family": None, "geom": None, "props": props, "error": "missing or unsupported shape"}
     shape = {"type": geom["type"], "coordinates": geom["coordinates"]}
-    problem = _validate_geojson_geometry(shape)
+    problem = _validate_geojson_geometry(shape, max_vertices=None)
     if problem is not None:
         return {"family": None, "geom": None, "props": props, "error": f"invalid shape: {problem}"}
     return {"family": family, "geom": shape, "props": props, "error": None}

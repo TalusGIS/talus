@@ -67,7 +67,7 @@ async def _require_view(user: User, layer_id: str) -> None:
 @router.get("/layers/{layer_id}/form", summary="A layer's form document (view)")
 async def get_layer_form(
     layer_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     await _require_registered(conn, layer_id)
@@ -82,7 +82,7 @@ async def get_layer_form(
 async def set_layer_form(
     layer_id: str,
     payload: dict[str, Any],
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -115,7 +115,7 @@ async def set_layer_form(
                summary="Clear a layer's form document back to the default form (owner or admin)")
 async def clear_layer_form(
     layer_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> Response:

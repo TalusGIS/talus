@@ -291,7 +291,7 @@ async def create_field_project(
     request: Request,
     title: str,
     description: str | None = None,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(_require_publisher),
 ) -> dict[str, Any]:
     """Ingest: stream body -> zip lip + sniff -> owner tuple -> store -> row. The .qgz bytes are
@@ -353,7 +353,7 @@ async def create_field_project(
             summary="Replace the artifact in place (owner or admin)")
 async def replace_field_project(
     request: Request,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     project_id: str = Depends(field_project_path_id),
@@ -405,7 +405,7 @@ class FieldProjectPatch(BaseModel):
 @router.patch("/field-projects/{project_id}", summary="Rename / re-describe (owner or admin)")
 async def patch_field_project(
     payload: FieldProjectPatch,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     project_id: str = Depends(field_project_path_id),
@@ -440,7 +440,7 @@ async def patch_field_project(
 @router.delete("/field-projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT,
                summary="Delete a field project (owner or admin)")
 async def delete_field_project(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     project_id: str = Depends(field_project_path_id),
@@ -700,7 +700,7 @@ def _merged_warnings(*lists: list[str]) -> list[str]:
 )
 async def generate_field_project(
     payload: GenerateFieldProjectBody,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(_require_publisher),
     map_id: str = Depends(web_map_path_id),
 ) -> dict[str, Any]:
@@ -817,7 +817,7 @@ async def generate_field_project(
     summary="Recompile from the source web map (owner or admin)",
 )
 async def regenerate_field_project(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     project_id: str = Depends(field_project_path_id),
@@ -944,7 +944,7 @@ async def regenerate_field_project(
 
 @router.get("/field-projects/{project_id}", summary="Field-project detail (can_view)")
 async def get_field_project(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(get_current_user),
     project_id: str = Depends(field_project_path_id),
 ) -> dict[str, Any]:
@@ -1021,7 +1021,7 @@ async def _summaries(rows: list[Any], favs: set[str]) -> list[FieldProjectSummar
 
 @router.get("/me/field-projects", summary="The caller's field projects — owned + shared with them")
 async def my_field_projects(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(get_current_user),
 ) -> dict[str, list[FieldProjectSummary]]:
     # Owned keys on owner_id (transferable, T26) — a cheap DB query, no per-row OpenFGA trip.
@@ -1088,7 +1088,7 @@ def _etag_matches(header: str, etag: str) -> bool:
 async def serve_field_project(
     request: Request,
     project_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     principal: User | None = Depends(get_optional_user),
 ) -> Response:
     """The Import-URL door. Deny order (inv21): anon -> 401 challenge BEFORE any existence
@@ -1216,7 +1216,7 @@ async def _shares_response(conn: AsyncConnection, project_id: str) -> FieldProje
 
 @router.get("/field-projects/{project_id}/shares", summary="Current share state (owner or admin)")
 async def get_field_project_shares(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     project_id: str = Depends(field_project_path_id),
@@ -1228,7 +1228,7 @@ async def get_field_project_shares(
 @router.put("/field-projects/{project_id}/shares", summary="Set/replace share state (owner or admin)")
 async def set_field_project_shares(
     payload: FieldProjectShareUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     project_id: str = Depends(field_project_path_id),
@@ -1274,7 +1274,7 @@ async def set_field_project_shares(
 @router.get("/field-projects/{project_id}/delete-protection",
             summary="Delete-protection flag (owner or admin)")
 async def get_field_project_delete_protection(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     project_id: str = Depends(field_project_path_id),
@@ -1290,7 +1290,7 @@ async def get_field_project_delete_protection(
             summary="Set delete-protection (owner or admin)")
 async def set_field_project_delete_protection(
     payload: FieldProjectDeleteProtection,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     project_id: str = Depends(field_project_path_id),

@@ -9,7 +9,7 @@
  * the layer is UNCONFIGURED the checklist seeds all-visible in column order — Apply then persists that
  * explicit list (predictable: what you see checked is what viewers get).
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 
 import { HIDDEN_FIELDS, fieldLabel } from '@/features/map/fields'
@@ -51,6 +51,7 @@ export default function PopupsPanel({
   const [titleField, setTitleField] = useState(initial?.titleField ?? '')
   const [error, setError] = useState<string | null>(null)
 
+  const loadedFor = useRef<string | null>(null)
   // Load the layer's columns once, then seed the ordered checklist: a saved config's fields first (in
   // their saved order, visible), remaining columns after (hidden); no config → all visible, column order.
   useEffect(() => {
@@ -68,12 +69,18 @@ export default function PopupsPanel({
         }
     }
     if (columnsOverride) {
+      const given = `${layerId}:${columnsOverride.map((c) => c.name).join()}`
+      if (loadedFor.current === given) return // the same columns handed over again
+      loadedFor.current = given
       seed(columnsOverride) // external layer — schema supplied by the caller (remote service metadata)
       return
     }
+    if (loadedFor.current === layerId) return // a renewed sign-in must not undo unsaved changes
     fetchLayerColumns(layerId, accessToken)
       .then((res) => {
-        if (!cancelled) seed(res.columns)
+        if (cancelled) return
+        loadedFor.current = layerId
+        seed(res.columns)
       })
       .catch((err) => {
         if (!cancelled) setColumnsError(err instanceof ApiError ? `HTTP ${err.status}` : 'request failed')

@@ -129,7 +129,7 @@ async def _status(
 )
 async def get_curation(
     layer_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> CurationStatus:
@@ -150,7 +150,7 @@ async def get_curation(
 )
 async def curate_layer(
     layer_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> CurationStatus:
@@ -218,7 +218,7 @@ async def curate_layer(
 )
 async def uncurate_layer(
     layer_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> CurationStatus:
@@ -287,7 +287,7 @@ async def _raster_status(
     summary="A raster's Open Data curation state + what it would take to curate it (owner/admin)",
 )
 async def get_raster_curation(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     raster_id: str = Depends(raster_path_id),
@@ -304,7 +304,7 @@ async def get_raster_curation(
     summary="Curate a raster into Open Data: metadata-gate -> make public (audited) -> share to group",
 )
 async def curate_raster(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     raster_id: str = Depends(raster_path_id),
@@ -348,7 +348,7 @@ async def curate_raster(
     summary="Un-curate a raster from Open Data (drops it from the catalog; does NOT un-publish)",
 )
 async def uncurate_raster(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     raster_id: str = Depends(raster_path_id),
@@ -645,7 +645,7 @@ async def _owner_names(conn: AsyncConnection, owner_ids: set[str]) -> dict[str, 
 )
 async def list_datasets(
     request: Request,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     principal: User | None = Depends(get_optional_user),
 ) -> dict[str, list[Any]]:
     # F6 gate: an anon caller gets nothing when this deployment hasn't enabled the public face — the
@@ -712,7 +712,7 @@ async def list_datasets(
 async def get_dataset(
     layer_id: str,
     request: Request,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     principal: User | None = Depends(get_optional_user),
 ) -> OpenDataset:
     # Existence-hiding for anon: anything not curated-AND-visible is a flat 404 (never reveal that a
@@ -747,7 +747,7 @@ _public_raster_id = path_id("raster_id", "not found")
 )
 async def get_raster_dataset(
     request: Request,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     principal: User | None = Depends(get_optional_user),
     raster_id: str = Depends(_public_raster_id),
 ) -> OpenRasterDataset:
@@ -929,7 +929,7 @@ def _dcat_raster_dataset(
     "/open-data/dcat",
     summary="DCAT-US 1.1 catalog feed of the curated public datasets (data.gov federation)",
 )
-async def dcat_feed(request: Request, conn: AsyncConnection = Depends(get_db)) -> dict[str, Any]:
+async def dcat_feed(request: Request, conn: AsyncConnection = Depends(get_db, scope="function")) -> dict[str, Any]:
     # Harvesters re-serve these URLs to third parties, so absolute URLs come from the admin-set
     # advertised base (V063) when configured — the request's own base is only the fallback.
     base = await _external_base(request, conn)

@@ -15,8 +15,8 @@
 # WHAT A RECOVERED LAYER GETS BACK: its rows; its field definitions (and any value list those fields use
 # that no longer exists); every registry setting the backup and the live database both have (name, style,
 # form configuration, display field, the editing switches, attachments on/off); its metadata record; its
-# sharing. Running numbers and completion stamps come back as the backup holds them, and a running number's
-# counter never goes back to a number already given.
+# sharing. Running numbers, completion stamps and the fields worked out from them come back as the backup
+# holds them, and a running number's counter never goes back to a number already given.
 # WHAT IT DOES NOT GET BACK (said in the output too, never silent): feature attachments (rows + files —
 # a full restore includes them); relates to other tables; the layer's change history.
 #
@@ -368,16 +368,28 @@ BEGIN
   -- two kinds of calculation decide by "the record as it was", which a restored row does not have: each
   -- row was given a new number and a stamp of this moment. For exactly those fields and exactly the rows
   -- this restore put in, the values the backup holds are put back, with the check switched off for that
-  -- one write (the rows have just passed it). The switch-off is part of this transaction.
-  SELECT array_agg(field_key) INTO v_keys FROM platform.layer_fields
-   WHERE layer_id = '$ITEM' AND active AND calc ->> 'op' IN ('number', 'stamp');
+  -- one write (the rows have just passed it). The switch-off is part of this transaction. A field worked
+  -- out FROM one of them (a label that joins the number to a name), directly or through another, was worked
+  -- out from the new number, so it comes back from the backup too.
+  WITH RECURSIVE back(k) AS (
+    SELECT field_key FROM platform.layer_fields
+     WHERE layer_id = '$ITEM' AND active AND calc ->> 'op' IN ('number', 'stamp')
+    UNION
+    SELECT lf.field_key FROM platform.layer_fields lf JOIN back ON
+           (lf.calc ->> 'op' = 'lookup' AND lf.calc ->> 'key' = back.k)
+        OR (lf.calc ->> 'op' NOT IN ('lookup', 'in_polygon', 'nearest', 'number', 'stamp')
+            AND (lf.calc ->> 'field' = back.k
+                 OR CASE WHEN jsonb_typeof(lf.calc -> 'fields') = 'array' THEN (lf.calc -> 'fields') ? back.k ELSE false END))
+     WHERE lf.layer_id = '$ITEM' AND lf.active
+  )
+  SELECT array_agg(k) INTO v_keys FROM back;
   IF v_keys IS NOT NULL AND v_ids IS NOT NULL THEN
     EXECUTE format('ALTER TABLE $FEAT_TABLE DISABLE TRIGGER %I', '${ITEM}_props_validate_trigger');
     EXECUTE 'UPDATE $FEAT_TABLE t SET props = (COALESCE(t.props, ''{}''::jsonb) - \$1)'
             ' || COALESCE((SELECT jsonb_object_agg(k, b.props -> k) FROM unnest(\$1) k WHERE b.props ? k), ''{}''::jsonb)'
             ' FROM _feat b WHERE t.id = b.id AND t.id = ANY(\$2)' USING v_keys, v_ids;
     EXECUTE format('ALTER TABLE $FEAT_TABLE ENABLE TRIGGER %I', '${ITEM}_props_validate_trigger');
-    RAISE NOTICE 't47: running numbers and stamps put back as the backup holds them: % field(s), % row(s)',
+    RAISE NOTICE 't47: running numbers, stamps and what is worked out from them put back as the backup holds them: % field(s), % row(s)',
       cardinality(v_keys), cardinality(v_ids);
   END IF;
   -- Each running number's counter: one past the highest number now in the layer, and never below what

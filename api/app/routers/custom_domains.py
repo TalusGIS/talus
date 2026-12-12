@@ -179,7 +179,7 @@ async def _values(conn: AsyncConnection, domain_id: str) -> list[dict]:
 
 @router.get("/custom-domains", summary="List all domains (org-wide; for the picker + the Domains page)")
 async def list_domains(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -214,7 +214,7 @@ async def list_domains(
 )
 async def domain_usage(
     domain_id: UUID,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """The fields bound to a domain, each with its layer's id and title.
@@ -249,7 +249,7 @@ async def domain_usage(
 @router.get("/custom-domains/{domain_id}", summary="One domain + its values (active and retired)")
 async def get_domain(
     domain_id: UUID,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     async with conn.cursor(row_factory=dict_row) as cur:
@@ -273,7 +273,7 @@ async def get_domain(
 )
 async def create_domain(
     payload: DomainCreate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(_require_publisher),
 ) -> dict[str, Any]:
     actor = str(user.id)
@@ -303,7 +303,7 @@ async def create_domain(
 async def update_domain(
     domain_id: UUID,
     payload: DomainUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -337,7 +337,7 @@ async def update_domain(
 )
 async def delete_domain(
     domain_id: UUID,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> Response:
@@ -376,7 +376,7 @@ async def delete_domain(
 async def add_value(
     domain_id: UUID,
     payload: ValueCreate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -408,7 +408,7 @@ async def update_value(
     domain_id: UUID,
     value_id: UUID,
     payload: ValueUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -446,7 +446,7 @@ async def update_value(
 async def delete_value(
     domain_id: UUID,
     value_id: UUID,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> Response:

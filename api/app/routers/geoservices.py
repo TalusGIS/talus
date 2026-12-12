@@ -1313,7 +1313,7 @@ async def _run_query(conn: AsyncConnection, layer_id: str, meta: dict[str, Any],
 
     # -- returnCountOnly / returnIdsOnly / returnExtentOnly: dedicated cheap queries -------------
     if truthy("returnCountOnly"):
-        where_sql, wparams = _where(filters, bbox, global_ids, set(cols), props_fields, geom_int, storage_srid=storage_srid)
+        where_sql, wparams = _where(filters, bbox, global_ids, cols, props_fields, geom_int, storage_srid=storage_srid)
         async with conn.cursor() as cur:
             await cur.execute(sql.SQL("SELECT count(*) FROM {t} AS t WHERE {w}").format(
                 t=tbl, w=where_sql), wparams)
@@ -1323,7 +1323,7 @@ async def _run_query(conn: AsyncConnection, layer_id: str, meta: dict[str, Any],
     if truthy("returnIdsOnly"):
         # UNCAPPED by design (fork 10): QGIS harvests every id in ONE call and
         # cannot recover from truncation (silent feature loss). Warn-log the giants.
-        where_sql, wparams = _where(filters, bbox, global_ids, set(cols), props_fields, geom_int, storage_srid=storage_srid)
+        where_sql, wparams = _where(filters, bbox, global_ids, cols, props_fields, geom_int, storage_srid=storage_srid)
         async with conn.cursor() as cur:
             await cur.execute(sql.SQL(
                 "SELECT objectid FROM {t} AS t WHERE {w} ORDER BY objectid").format(
@@ -1336,7 +1336,7 @@ async def _run_query(conn: AsyncConnection, layer_id: str, meta: dict[str, Any],
     if truthy("returnExtentOnly"):
         if is_table:
             raise _EsriBadRequest("a table has no extent")
-        where_sql, wparams = _where(filters, bbox, global_ids, set(cols), props_fields, geom_int, storage_srid=storage_srid)
+        where_sql, wparams = _where(filters, bbox, global_ids, cols, props_fields, geom_int, storage_srid=storage_srid)
         async with conn.cursor() as cur:
             await cur.execute(sql.SQL(
                 "SELECT ST_XMin(e), ST_YMin(e), ST_XMax(e), ST_YMax(e) FROM "
@@ -2356,7 +2356,7 @@ def _build_geoservices_router(mount: str, *, challenge: bool) -> APIRouter:
                       summary="GeoServices services directory — the caller's viewable layers",
                       include_in_schema=in_schema)
     async def services_directory(request: Request,
-                                 conn: AsyncConnection = Depends(get_db),
+                                 conn: AsyncConnection = Depends(get_db, scope="function"),
                                  principal: User | None = Depends(get_optional_user)) -> Response:
         guard(principal)
         params = await _request_params(request)
@@ -2395,7 +2395,7 @@ def _build_geoservices_router(mount: str, *, challenge: bool) -> APIRouter:
                       summary="FeatureServer service root (one service per layer)",
                       include_in_schema=in_schema)
     async def service_root(layer_id: str, request: Request,
-                           conn: AsyncConnection = Depends(get_db),
+                           conn: AsyncConnection = Depends(get_db, scope="function"),
                            principal: User | None = Depends(get_optional_user)) -> Response:
         guard(principal)
         params = await _request_params(request)
@@ -2406,7 +2406,7 @@ def _build_geoservices_router(mount: str, *, challenge: bool) -> APIRouter:
                       methods=["GET", "HEAD", "POST"], summary="All layers of the service (single-layer)",
                       include_in_schema=in_schema)
     async def service_layers(layer_id: str, request: Request,
-                             conn: AsyncConnection = Depends(get_db),
+                             conn: AsyncConnection = Depends(get_db, scope="function"),
                              principal: User | None = Depends(get_optional_user)) -> Response:
         guard(principal)
         params = await _request_params(request)
@@ -2421,7 +2421,7 @@ def _build_geoservices_router(mount: str, *, challenge: bool) -> APIRouter:
     @router.api_route(f"{mount}/rest/services/{{layer_id}}/FeatureServer/0", methods=["GET", "HEAD", "POST"],
                       summary="Layer metadata (fields/domains/capabilities)", include_in_schema=in_schema)
     async def layer_metadata(layer_id: str, request: Request,
-                             conn: AsyncConnection = Depends(get_db),
+                             conn: AsyncConnection = Depends(get_db, scope="function"),
                              principal: User | None = Depends(get_optional_user)) -> Response:
         guard(principal)
         params = await _request_params(request)
@@ -2432,7 +2432,7 @@ def _build_geoservices_router(mount: str, *, challenge: bool) -> APIRouter:
                       methods=["GET", "HEAD", "POST"], summary="Feature query (esriJSON)",
                       include_in_schema=in_schema)
     async def layer_query_op(layer_id: str, request: Request,
-                             conn: AsyncConnection = Depends(get_db),
+                             conn: AsyncConnection = Depends(get_db, scope="function"),
                              principal: User | None = Depends(get_optional_user)) -> Response:
         guard(principal)
         params = await _request_params(request)
@@ -2483,7 +2483,7 @@ def _build_geoservices_router(mount: str, *, challenge: bool) -> APIRouter:
                  summary="Apply edits (adds/updates/deletes — atomic by default)",
                  include_in_schema=in_schema)
     async def apply_edits(layer_id: str, request: Request,
-                          conn: AsyncConnection = Depends(get_db),
+                          conn: AsyncConnection = Depends(get_db, scope="function"),
                           principal: User | None = Depends(get_optional_user),
                           claims: dict[str, Any] | None = Depends(_optional_claims)) -> Response:
         return await _handle_edit(layer_id, request, conn, principal, claims, "applyEdits")
@@ -2492,7 +2492,7 @@ def _build_geoservices_router(mount: str, *, challenge: bool) -> APIRouter:
                  summary="Apply edits, SERVICE level (what ArcGIS Pro actually calls)",
                  include_in_schema=in_schema)
     async def service_apply_edits(layer_id: str, request: Request,
-                                  conn: AsyncConnection = Depends(get_db),
+                                  conn: AsyncConnection = Depends(get_db, scope="function"),
                                   principal: User | None = Depends(get_optional_user),
                                   claims: dict[str, Any] | None = Depends(_optional_claims)) -> Response:
         # The SERVICE-level batch form: `edits` = [{id, adds, updates, deletes}, …], response =
@@ -2540,7 +2540,7 @@ def _build_geoservices_router(mount: str, *, challenge: bool) -> APIRouter:
     @router.post(f"{mount}/rest/services/{{layer_id}}/FeatureServer/0/addFeatures",
                  summary="Add features (QGIS edit dialect)", include_in_schema=in_schema)
     async def add_features(layer_id: str, request: Request,
-                           conn: AsyncConnection = Depends(get_db),
+                           conn: AsyncConnection = Depends(get_db, scope="function"),
                            principal: User | None = Depends(get_optional_user),
                            claims: dict[str, Any] | None = Depends(_optional_claims)) -> Response:
         return await _handle_edit(layer_id, request, conn, principal, claims, "add")
@@ -2548,7 +2548,7 @@ def _build_geoservices_router(mount: str, *, challenge: bool) -> APIRouter:
     @router.post(f"{mount}/rest/services/{{layer_id}}/FeatureServer/0/updateFeatures",
                  summary="Update features (QGIS edit dialect)", include_in_schema=in_schema)
     async def update_features(layer_id: str, request: Request,
-                              conn: AsyncConnection = Depends(get_db),
+                              conn: AsyncConnection = Depends(get_db, scope="function"),
                               principal: User | None = Depends(get_optional_user),
                               claims: dict[str, Any] | None = Depends(_optional_claims)) -> Response:
         return await _handle_edit(layer_id, request, conn, principal, claims, "update")
@@ -2556,7 +2556,7 @@ def _build_geoservices_router(mount: str, *, challenge: bool) -> APIRouter:
     @router.post(f"{mount}/rest/services/{{layer_id}}/FeatureServer/0/deleteFeatures",
                  summary="Delete features (QGIS edit dialect)", include_in_schema=in_schema)
     async def delete_features(layer_id: str, request: Request,
-                              conn: AsyncConnection = Depends(get_db),
+                              conn: AsyncConnection = Depends(get_db, scope="function"),
                               principal: User | None = Depends(get_optional_user),
                               claims: dict[str, Any] | None = Depends(_optional_claims)) -> Response:
         return await _handle_edit(layer_id, request, conn, principal, claims, "delete")
@@ -2573,7 +2573,7 @@ def _build_geoservices_router(mount: str, *, challenge: bool) -> APIRouter:
                 summary="QGIS attachment write-chute — raw-body PUT, feature-addressed",
                 include_in_schema=in_schema)
     async def chute_upload(layer_id: str, objectid: int, filename: str, request: Request,
-                           conn: AsyncConnection = Depends(get_db),
+                           conn: AsyncConnection = Depends(get_db, scope="function"),
                            principal: User | None = Depends(get_optional_user),
                            claims: dict[str, Any] | None = Depends(_optional_claims)
                            ) -> dict[str, Any]:
@@ -2643,7 +2643,7 @@ def _build_geoservices_router(mount: str, *, challenge: bool) -> APIRouter:
                 summary="QGIS attachment chute download — newest bytes for this filename",
                 include_in_schema=in_schema)
     async def chute_download(layer_id: str, objectid: int, filename: str, request: Request,
-                             conn: AsyncConnection = Depends(get_db),
+                             conn: AsyncConnection = Depends(get_db, scope="function"),
                              principal: User | None = Depends(get_optional_user)) -> Response:
         guard(principal)
         await _gate(request, conn, principal, layer_id)  # view-gated; anon-when-public on /esri
@@ -2755,7 +2755,7 @@ def _build_geoservices_router(mount: str, *, challenge: bool) -> APIRouter:
                       summary="A feature's attachmentInfos (Esri attachments protocol)",
                       include_in_schema=in_schema)
     async def attachment_infos(layer_id: str, objectid: int, request: Request,
-                               conn: AsyncConnection = Depends(get_db),
+                               conn: AsyncConnection = Depends(get_db, scope="function"),
                                principal: User | None = Depends(get_optional_user)) -> Response:
         guard(principal)
         params = await _request_params(request)
@@ -2772,7 +2772,7 @@ def _build_geoservices_router(mount: str, *, challenge: bool) -> APIRouter:
                 include_in_schema=in_schema)
     async def attachment_download(layer_id: str, objectid: int, attachment_id: int,
                                   request: Request,
-                                  conn: AsyncConnection = Depends(get_db),
+                                  conn: AsyncConnection = Depends(get_db, scope="function"),
                                   principal: User | None = Depends(get_optional_user)) -> Response:
         guard(principal)
         await _gate(request, conn, principal, layer_id)
@@ -2802,7 +2802,7 @@ def _build_geoservices_router(mount: str, *, challenge: bool) -> APIRouter:
                  summary="Add an attachment (multipart) — Esri attachments protocol",
                  include_in_schema=in_schema)
     async def add_attachment(layer_id: str, objectid: int, request: Request,
-                             conn: AsyncConnection = Depends(get_db),
+                             conn: AsyncConnection = Depends(get_db, scope="function"),
                              principal: User | None = Depends(get_optional_user),
                              claims: dict[str, Any] | None = Depends(_optional_claims)) -> Response:
         deny = await _att_write_gate(request, conn, principal, claims, layer_id)
@@ -2842,7 +2842,7 @@ def _build_geoservices_router(mount: str, *, challenge: bool) -> APIRouter:
                  summary="Replace an attachment's bytes, keeping its id (Esri attachments protocol)",
                  include_in_schema=in_schema)
     async def update_attachment(layer_id: str, objectid: int, request: Request,
-                                conn: AsyncConnection = Depends(get_db),
+                                conn: AsyncConnection = Depends(get_db, scope="function"),
                                 principal: User | None = Depends(get_optional_user),
                                 claims: dict[str, Any] | None = Depends(_optional_claims)
                                 ) -> Response:
@@ -2896,7 +2896,7 @@ def _build_geoservices_router(mount: str, *, challenge: bool) -> APIRouter:
                  summary="Delete attachments by Esri id (comma list) — per-id results",
                  include_in_schema=in_schema)
     async def delete_attachments(layer_id: str, objectid: int, request: Request,
-                                 conn: AsyncConnection = Depends(get_db),
+                                 conn: AsyncConnection = Depends(get_db, scope="function"),
                                  principal: User | None = Depends(get_optional_user),
                                  claims: dict[str, Any] | None = Depends(_optional_claims)
                                  ) -> Response:

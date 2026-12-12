@@ -163,6 +163,14 @@ A normal upgrade takes **well under a minute** of installer time; the backup is 
 
 ## Per-version notes
 
+### Upgrading to v1.3.1
+
+- **From 1.3.0, 1.2.0 or any 1.1 release, with `scripts/talus-upgrade.sh` or by the standard procedure above.** This
+  release adds no database migration beyond 1.3.0's. Coming from before 1.3.0, read its note below as well. The
+  upgrade pulls a new api image.
+- **Talus+ needs the 1.3.1 bundle.** Apply it as step 2 of **Talus+ installs** below; an earlier bundle is refused.
+  With the upgrade command, keep the bundle outside the install folder: the upgrade replaces what is in it.
+
 ### Upgrading to v1.3.0
 
 - **From 1.1.0, 1.1.1, 1.1.2, 1.1.3 or 1.2.0, with `scripts/talus-upgrade.sh` (first time: the new release's copy) or by

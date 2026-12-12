@@ -10,7 +10,7 @@
 import { ApiError, fetchLayerForm, getCustomDomain, listCustomFields } from '@/lib/api'
 import type { CustomField, DomainValue, FormCondition, FormConfig } from '@/lib/api'
 import { localInputToStored, storedToLocalInput } from '@/lib/localTime'
-import { applyCalculations, isAlwaysCalculated } from '@/features/map/calcModel'
+import { applyCalculations, filledInOnSave, isAlwaysCalculated } from '@/features/map/calcModel'
 import { assembleProps, seed, type Val } from './slotFormValues.ts'
 
 // What an input starts with and what a save sends (seed / coerce / seedValues / assembleProps) are in
@@ -194,7 +194,7 @@ export function applyFormRules(
 /** Block save when a required (static, or conditional-and-firing), VISIBLE, non-boolean field is empty, or
  *  any visible value violates its constraints (the server also enforces all of it). Hidden fields are not
  *  judged: they are not sent (assembleProps), and the server's static `required` can never hide (the form
- *  door refuses that document). */
+ *  door refuses that document). Nor is a field the server fills in as it saves (calcModel `filledInOnSave`). */
 export function blocksSave(
   fields: CustomField[],
   values: Record<string, Val>,
@@ -202,9 +202,11 @@ export function blocksSave(
 ): boolean {
   const hidden = layout?.hidden ?? new Set<string>()
   const cond = layout?.conditionallyRequired ?? new Set<string>()
+  const onSave = filledInOnSave(fields)
   const missingRequired = fields.some(
     (f) =>
       !hidden.has(f.fieldKey) &&
+      !onSave.has(f.fieldKey) &&
       (f.required || cond.has(f.fieldKey)) &&
       f.dataType !== 'boolean' &&
       (values[f.fieldKey] ?? '') === '',

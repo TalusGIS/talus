@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { useAuth } from 'react-oidc-context'
 
 import HeroMotif from '@/features/shell/HeroMotif'
@@ -30,12 +30,14 @@ export default function HomePageView() {
   const [busy, setBusy] = useState(false)
   const [justSaved, setJustSaved] = useState(false)
 
+  const loadedFor = useRef<string | null>(null)
   useEffect(() => {
-    if (!token) return
+    if (!token || loadedFor.current === 'settings') return // a renewed sign-in must not undo unsaved changes
     let active = true
     fetchOrgSettings(token)
       .then((s) => {
         if (!active) return
+        loadedFor.current = 'settings'
         setSaved(s.home)
         setHeading(s.home.heading ?? '')
         setIntro(s.home.intro ?? '')

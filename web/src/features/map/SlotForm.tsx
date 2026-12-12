@@ -20,7 +20,7 @@ import {
 } from '@/features/map/slotFormModel'
 import type { FormConfig } from '@/lib/api'
 import type { AssetFormProps } from '@/features/map/types'
-import { isBlank, isServerOnly } from '@/features/map/calcModel'
+import { isBlank, isServerOnly, readsLocation } from '@/features/map/calcModel'
 
 /**
  * Feature form for a publisher slot (assets.tal_<8hex>). Notes + the layer's owner-defined custom
@@ -74,12 +74,15 @@ export default function SlotForm({
   const [cx, setCx] = useState('')
   const [cy, setCy] = useState('')
   const [coordReady, setCoordReady] = useState(false)
+  // the coordinates as the click gave them, to tell whether the user has typed others
+  const clicked = useRef<[string, string] | null>(null)
   useEffect(() => {
     if (!coord) return
     let cancelled = false
     if (!projected) {
       setCx(String(coord.lon))
       setCy(String(coord.lat))
+      clicked.current = [String(coord.lon), String(coord.lat)]
       setCoordReady(true)
       return
     }
@@ -87,8 +90,11 @@ export default function SlotForm({
     transformPoint(coord.lon, coord.lat, coord.srid, accessToken)
       .then((t) => {
         if (cancelled) return
-        setCx(String(Number(t.x.toFixed(3))))
-        setCy(String(Number(t.y.toFixed(3))))
+        const x = String(Number(t.x.toFixed(3)))
+        const y = String(Number(t.y.toFixed(3)))
+        setCx(x)
+        setCy(y)
+        clicked.current = [x, y]
         setCoordReady(true)
       })
       .catch(() => {
@@ -114,12 +120,19 @@ export default function SlotForm({
   const [formConfig, setFormConfig] = useState<FormConfig | null>(null) // the layer's form document (f2)
   const [fieldsError, setFieldsError] = useState<string | null>(null)
 
+  const loadedFor = useRef<string | null>(null)
   useEffect(() => {
-    if (!layerId || !accessToken) return
+    // Once for the form that is open. The sign-in is renewed every few minutes and hands every screen a new token;
+    // a load that ran again for it put the stored values back over what was typed, without a word. The ref is set
+    // when a load COMPLETES, so one that failed or was cut short still runs again with the next token. The other
+    // screens that hold unsaved work load the same way.
+    if (!layerId || !accessToken || loadedFor.current === layerId) return
     let cancelled = false
     loadFormFields(layerId, accessToken)
       .then((r) => {
         if (cancelled) return
+        loadedFor.current = layerId
+        setFieldsError(null)
         setFields(r.fields)
         const seeded = seedValues(r.fields, initial?.props, !initial)
         // An existing record: a required, read-only 'now' or 'today' field nobody can fill is filled as before.
@@ -132,7 +145,7 @@ export default function SlotForm({
     return () => {
       cancelled = true
     }
-    // initial is captured once on open (the form is remounted per open); layer/token are stable.
+    // initial is captured once on open (the form is remounted per open).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [layerId, accessToken])
 
@@ -154,6 +167,13 @@ export default function SlotForm({
     e.preventDefault()
     if (blockSave) return
     const props = assembleProps(fields, values, layout.hidden, initial?.props)
+    if (coord && (clicked.current?.[0] !== cx || clicked.current?.[1] !== cy)) {
+      // The point goes where the user typed, not where they clicked, and a value worked out once from its location
+      // would be the click's. It is left out, and the server works it out from the point it is given.
+      const fromPlace = readsLocation(fields)
+      for (const f of fields)
+        if (f.calcMode === 'on_create' && fromPlace.has(f.fieldKey) && !touched.current.has(f.fieldKey)) delete props[f.fieldKey]
+    }
     const base: SlotUpdate = { notes: notes === '' ? null : notes, props: fields.length ? props : undefined }
     // E3: on create, emit backend-ready geometry in the working CRS. Native → {x,y} EXACT (typed values go
     // straight through, never round-tripped). Default-projected → reproject the typed working coords → 4326.

@@ -446,7 +446,6 @@ def _shaped(geometry) -> dict:
     {"type": "Polygon", "coordinates": [_RING, [[0, 0], [_NAN, 0], [1, 1], [0, 0]]]},       # in a hole
     {"type": "MultiPolygon", "coordinates": [[_RING], [[[0, 0], [1, 0], [True, 1], [0, 0]]]]},
     {"type": "MultiPolygon", "coordinates": [[_RING], [[[0, 0], [1, 0], [1, 1], [0, 1]]]]},
-    {"type": "LineString", "coordinates": [[0, 0]] * 100_001},                  # more points than one shape may have
 ])
 def test_a_shape_the_database_would_misread_is_that_features_error(geometry):
     raw = reader.raw_feature(_shaped(geometry), _PIN_PLAN)

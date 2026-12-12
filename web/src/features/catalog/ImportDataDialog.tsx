@@ -296,8 +296,10 @@ export default function ImportDataDialog({ open, onClose, onImported, appendTarg
     setBusy(true)
     setError(null)
     try {
+      // "Only when I press Refresh now" has no time of day, but its source's times do: the zone shown above is sent.
+      const hasTimes = serverCheck.fields.some((f) => f.dataType === 'datetime')
       const made = await createWebSource(
-        { name: newLayerName(), url: urlText.trim(), canBeEmpty, schedule: built, ...(keyField !== '' ? { keyField } : {}) },
+        { name: newLayerName(), url: urlText.trim(), canBeEmpty, schedule: hasTimes && zone !== 'Etc/Unknown' ? { ...built, timezone: zone } : built, ...(keyField !== '' ? { keyField } : {}) },
         accessToken,
       )
       setKept(made)

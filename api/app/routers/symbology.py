@@ -369,7 +369,7 @@ async def _set_audit_context(cur: Any, actor: Any) -> None:
 )
 async def symbolizable_fields(
     layer_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> SymbolizableFieldsResponse:
@@ -448,7 +448,7 @@ async def field_values(
     layer_id: str,
     field: str,
     limit: int = Query(default=_VALUE_CAP, ge=1, le=_VALUE_CAP_MAX),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> FieldValuesResponse:
@@ -493,7 +493,7 @@ async def field_values(
 async def set_renderer(
     layer_id: str,
     payload: Renderer,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -521,7 +521,7 @@ async def set_renderer(
 )
 async def clear_renderer(
     layer_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> Response:

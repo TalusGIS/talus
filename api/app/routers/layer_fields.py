@@ -42,7 +42,7 @@ from ..audit_context import set_audit_context
 from ..auth import _validated_claims, get_current_user
 from ..authz import _has_publish_role, manage_allowed, view_allowed
 from ..db import get_db, get_owner_pool
-from ..form_config import conditions_a_calculation_would_break
+from ..form_config import conditions_a_calculation_would_break, required_by_the_form
 from ..layer_views import dependent_views_of_field
 from ..file_ingest import (
     FAMILY_BY_GEOJSON,
@@ -582,7 +582,7 @@ def _to_camel(row: dict) -> dict:
 )
 async def list_fields(
     layer_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -606,7 +606,7 @@ async def list_fields(
 async def create_field(
     layer_id: str,
     payload: FieldCreate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -674,7 +674,7 @@ async def update_field(
     layer_id: str,
     field_id: UUID,
     payload: FieldUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -760,6 +760,7 @@ async def update_field(
                 detail=f"field '{e_key}' is used by view layer(s): {', '.join(views)} — "
                        "edit or delete those views first",
             )
+        await _refuse_if_the_form_requires(conn, layer_id, e_key, user.id)
 
     set_clauses: list[str] = []
     params: dict[str, Any] = {"id": str(field_id), "layer": layer_id, "actor": str(user.id)}
@@ -796,7 +797,7 @@ async def update_field(
 async def delete_field(
     layer_id: str,
     field_id: UUID,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> Response:
@@ -861,6 +862,7 @@ async def delete_field(
             detail=f"field '{field_key}' is used by view layer(s): {', '.join(views)} — "
                    "edit or delete those views first",
         )
+    await _refuse_if_the_form_requires(conn, layer_id, field_key, user.id)
 
     async with conn.cursor() as cur:
         await cur.execute(
@@ -874,6 +876,29 @@ async def delete_field(
 
 
 # --- calculated fields (forms-and-tasks ft2, V124) ----------------------------------
+
+
+async def _refuse_if_the_form_requires(conn: AsyncConnection, layer_id: str, field_key: str, actor: UUID) -> None:
+    """409 when the layer's form makes this field required by another: the database would go on requiring a field
+    no form shows any more, and refuse the record. A table's form document comes from a form import and has no
+    screen to change it on, so there the rule goes with the field (in the caller's transaction)."""
+    async with conn.cursor() as cur:
+        await cur.execute("SELECT form_config, geom_type FROM platform.layers WHERE layer_id = %s", (layer_id,))
+        row = await cur.fetchone()
+        on = required_by_the_form(row[0] if row else None, field_key)
+        if on is None:
+            return
+        if row[1] == "none":
+            await cur.execute("SELECT set_config('app.current_user_id', %s, true)", (str(actor),))
+            await cur.execute(
+                "UPDATE platform.layers SET form_config = form_config #- ARRAY['fields', %s, 'requiredIf'], "
+                "updated_at = now() WHERE layer_id = %s", (field_key, layer_id))
+            return
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=f"this layer's form requires field '{field_key}' by '{on}' — open the layer in a map, remove that "
+               "rule on its Form tab ('Required when') and save the form first",
+    )
 
 
 async def _calc_readers(conn: AsyncConnection, layer_id: str, field_key: str) -> list[str]:
@@ -963,7 +988,7 @@ async def put_field_calc(
     layer_id: str,
     field_id: UUID,
     payload: CalcPut,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -1041,6 +1066,23 @@ async def put_field_calc(
              "actor": str(user.id), "id": str(field_id), "layer": layer_id},
         )
         row = await cur.fetchone()
+        if stored is not None and stored.get("op") == "number":
+            # A field that already holds numbers of this prefix (imported, typed, or given before the calculation
+            # was removed and set again) must not be given them a second time: the counter starts past the highest.
+            # It is only ever moved up. Values with another prefix, or with anything but digits after it, are not
+            # this number's.
+            await cur.execute(
+                sql.SQL(
+                    "INSERT INTO platform.layer_field_counters AS c (layer_id, field_key, next_value) "
+                    "SELECT %(layer)s, %(key)s, h.highest + 1 FROM ("
+                    "  SELECT max(substr(v.t, length(%(prefix)s) + 1)::bigint) AS highest FROM ("
+                    "    SELECT assets.calc_text(t.props -> %(key)s) AS t FROM {tbl} AS t) v "
+                    "  WHERE starts_with(v.t, %(prefix)s) AND substr(v.t, length(%(prefix)s) + 1) ~ '^[0-9]{{1,18}}$') h "
+                    "WHERE h.highest IS NOT NULL "
+                    "ON CONFLICT (layer_id, field_key) DO UPDATE SET next_value = GREATEST(c.next_value, EXCLUDED.next_value)"
+                ).format(tbl=_slot_table(layer_id)),
+                {"layer": layer_id, "key": target_key, "prefix": str(stored.get("prefix") or "")},
+            )
         # every other calculation's place in the order, which a new reader can move
         for key, rank in order.items():
             if key != target_key:
@@ -1073,7 +1115,7 @@ async def put_field_calc(
 )
 async def recalculate_layer(
     layer_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -1187,7 +1229,7 @@ async def count_violations(
     layer_id: str,
     field_id: UUID,
     payload: ConstraintCheck,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -1244,7 +1286,7 @@ async def count_contingency_violations(
     layer_id: str,
     field_id: UUID,
     payload: ContingencyCheck,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -1827,7 +1869,7 @@ class ImportRequest(BaseModel):
 async def import_fields(
     layer_id: str,
     payload: ImportRequest,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -1851,7 +1893,7 @@ class GeopackageImportRequest(BaseModel):
 async def import_geopackage(
     layer_id: str,
     payload: GeopackageImportRequest,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -1883,7 +1925,7 @@ class EsriXmlImportRequest(BaseModel):
 async def import_esri_xml(
     layer_id: str,
     payload: EsriXmlImportRequest,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -2244,7 +2286,7 @@ def _decode_b64(payload_base64: str | None, max_bytes: int, what: str) -> bytes:
 )
 async def preview_import(
     payload: PreviewImportRequest,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -2338,7 +2380,7 @@ def _field_csv_row(f: dict) -> list[str]:
 )
 async def export_fields_csv(
     layer_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> Response:
@@ -2501,7 +2543,7 @@ def _build_schema_gpkg(table: str, fields: list[dict], geom_type: str, srid: int
 )
 async def export_fields_gpkg(
     layer_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> Response:

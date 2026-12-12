@@ -10,7 +10,7 @@ router = APIRouter(tags=["health"])
 
 
 @router.get("/health")
-async def health(conn: AsyncConnection = Depends(get_db)) -> dict[str, str]:
+async def health(conn: AsyncConnection = Depends(get_db, scope="function")) -> dict[str, str]:
     try:
         async with conn.cursor() as cur:
             await cur.execute("SELECT 1;")

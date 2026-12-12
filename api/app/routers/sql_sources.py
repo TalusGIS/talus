@@ -91,18 +91,18 @@ async def list_dialects(_user: User = Depends(_require_publisher)) -> list[dict[
 
 
 @router.get("/sql-connections/all", summary="Every connection in the org, read-only — host and owner, never a secret (admin only)")
-async def list_all_connections(conn: AsyncConnection = Depends(get_db), _admin: User = Depends(_require_admin),
+async def list_all_connections(conn: AsyncConnection = Depends(get_db, scope="function"), _admin: User = Depends(_require_admin),
                                _user: User = Depends(_require_publisher)) -> list[dict[str, Any]]:
     return await svc.list_connections(conn, None)
 
 
 @router.get("/sql-connections", summary="My database connections (publisher)")
-async def list_connections(conn: AsyncConnection = Depends(get_db), user: User = Depends(_require_publisher)) -> list[dict[str, Any]]:
+async def list_connections(conn: AsyncConnection = Depends(get_db, scope="function"), user: User = Depends(_require_publisher)) -> list[dict[str, Any]]:
     return await svc.list_connections(conn, user.id)
 
 
 @router.post("/sql-connections", status_code=status.HTTP_201_CREATED, summary="Add a database connection of my own (publisher)")
-async def create_connection(body: svc.ConnectionWrite, conn: AsyncConnection = Depends(get_db),
+async def create_connection(body: svc.ConnectionWrite, conn: AsyncConnection = Depends(get_db, scope="function"),
                             user: User = Depends(_require_publisher)) -> dict[str, Any]:
     try:
         return await svc.create_connection(conn, body, user.id)
@@ -116,7 +116,7 @@ async def create_connection(body: svc.ConnectionWrite, conn: AsyncConnection = D
 
 
 @router.put("/sql-connections/{cid}", summary="Edit my connection — full replace, password write-only (publisher)")
-async def update_connection(cid: str, body: svc.ConnectionWrite, conn: AsyncConnection = Depends(get_db),
+async def update_connection(cid: str, body: svc.ConnectionWrite, conn: AsyncConnection = Depends(get_db, scope="function"),
                             user: User = Depends(_require_publisher)) -> dict[str, Any]:
     await _own_connection(conn, cid, user)
     try:
@@ -135,7 +135,7 @@ async def update_connection(cid: str, body: svc.ConnectionWrite, conn: AsyncConn
 
 @router.delete("/sql-connections/{cid}", status_code=status.HTTP_204_NO_CONTENT,
                summary="Remove a connection and its pulls; the copied tables stay, unlocked (owner, or admin)")
-async def delete_connection(cid: str, conn: AsyncConnection = Depends(get_db), user: User = Depends(_require_publisher),
+async def delete_connection(cid: str, conn: AsyncConnection = Depends(get_db, scope="function"), user: User = Depends(_require_publisher),
                             is_admin: bool = Depends(_is_admin)) -> None:
     row = await svc.get_connection_row(conn, _uuid_or_404(cid, "connection"))
     if row is None or not (is_admin or svc.owns(row.created_by, user.id)):
@@ -144,7 +144,7 @@ async def delete_connection(cid: str, conn: AsyncConnection = Depends(get_db), u
 
 
 @router.post("/sql-connections/{cid}/test", summary="Open my connection and count its tables (publisher)")
-async def test_connection(cid: str, conn: AsyncConnection = Depends(get_db), user: User = Depends(_require_publisher)) -> dict[str, Any]:
+async def test_connection(cid: str, conn: AsyncConnection = Depends(get_db, scope="function"), user: User = Depends(_require_publisher)) -> dict[str, Any]:
     await _own_connection(conn, cid, user)
     out = await svc.test_connection(conn, UUID(cid), user.id)
     if out is None:
@@ -153,7 +153,7 @@ async def test_connection(cid: str, conn: AsyncConnection = Depends(get_db), use
 
 
 @router.get("/sql-connections/{cid}/catalog", summary="Tables and views the login can see (publisher, own connection)")
-async def catalog_tables(cid: str, conn: AsyncConnection = Depends(get_db), user: User = Depends(_require_publisher)) -> list[dict[str, Any]]:
+async def catalog_tables(cid: str, conn: AsyncConnection = Depends(get_db, scope="function"), user: User = Depends(_require_publisher)) -> list[dict[str, Any]]:
     await _own_connection(conn, cid, user)
     try:
         out = await svc.catalog_tables(conn, UUID(cid))
@@ -165,7 +165,7 @@ async def catalog_tables(cid: str, conn: AsyncConnection = Depends(get_db), user
 
 
 @router.get("/sql-connections/{cid}/catalog/{schema}/{table}", summary="Columns of one table or view, with the Talus mapping (publisher, own connection)")
-async def catalog_columns(cid: str, schema: str, table: str, conn: AsyncConnection = Depends(get_db),
+async def catalog_columns(cid: str, schema: str, table: str, conn: AsyncConnection = Depends(get_db, scope="function"),
                           user: User = Depends(_require_publisher)) -> dict[str, Any]:
     await _own_connection(conn, cid, user)
     try:
@@ -179,20 +179,20 @@ async def catalog_columns(cid: str, schema: str, table: str, conn: AsyncConnecti
 
 # ---- pulls ---------------------------------------------------------------------------------
 @router.get("/sql-pulls/all", summary="Every pull in the org (admin only)")
-async def list_all_pulls(conn: AsyncConnection = Depends(get_db), _admin: User = Depends(_require_admin),
+async def list_all_pulls(conn: AsyncConnection = Depends(get_db, scope="function"), _admin: User = Depends(_require_admin),
                          _user: User = Depends(_require_publisher)) -> list[dict[str, Any]]:
     return await svc.list_pulls(conn, None)
 
 
 @router.get("/sql-pulls", summary="My pulls (publisher)")
-async def list_pulls(conn: AsyncConnection = Depends(get_db), user: User = Depends(_require_publisher)) -> list[dict[str, Any]]:
+async def list_pulls(conn: AsyncConnection = Depends(get_db, scope="function"), user: User = Depends(_require_publisher)) -> list[dict[str, Any]]:
     return await svc.list_pulls(conn, user.id)
 
 
 @router.post("/sql-pulls", status_code=status.HTTP_202_ACCEPTED,
              summary="Create a pull from my connection: a new non-spatial table from one source table or view, run once (publisher)")
 async def create_pull(body: svc.PullCreate,
-                      conn: AsyncConnection = Depends(get_owner_db),   # provisions a hosted table (runtime DDL)
+                      conn: AsyncConnection = Depends(get_owner_db, scope="function"),   # provisions a hosted table (runtime DDL)
                       user: User = Depends(_require_publisher)) -> dict[str, Any]:
     try:
         return await svc.create_pull(conn, body, user)
@@ -205,13 +205,13 @@ async def create_pull(body: svc.PullCreate,
 
 
 @router.get("/sql-pulls/{pid}", summary="One of my pulls with its latest run (publisher)")
-async def get_pull(pid: str, conn: AsyncConnection = Depends(get_db), user: User = Depends(_require_publisher)) -> dict[str, Any]:
+async def get_pull(pid: str, conn: AsyncConnection = Depends(get_db, scope="function"), user: User = Depends(_require_publisher)) -> dict[str, Any]:
     return await _own_pull(conn, pid, user)
 
 
 @router.delete("/sql-pulls/{pid}", status_code=status.HTTP_204_NO_CONTENT,
                summary="Detach a pull; the copied table stays as an ordinary, unlocked table (owner, or admin)")
-async def delete_pull(pid: str, conn: AsyncConnection = Depends(get_db), user: User = Depends(_require_publisher),
+async def delete_pull(pid: str, conn: AsyncConnection = Depends(get_db, scope="function"), user: User = Depends(_require_publisher),
                       is_admin: bool = Depends(_is_admin)) -> None:
     pull = await svc.get_pull(conn, _uuid_or_404(pid, "pull"))
     if pull is None or not (is_admin or svc.owns(pull["ownerId"], user.id)):
@@ -220,7 +220,7 @@ async def delete_pull(pid: str, conn: AsyncConnection = Depends(get_db), user: U
 
 
 @router.put("/sql-pulls/{pid}/schedule", summary="Set the refresh schedule: manual, nightly at an hour, or every N hours (owner)")
-async def set_schedule(pid: str, body: svc.PullSchedule, conn: AsyncConnection = Depends(get_db),
+async def set_schedule(pid: str, body: svc.PullSchedule, conn: AsyncConnection = Depends(get_db, scope="function"),
                        user: User = Depends(_require_publisher)) -> dict[str, Any]:
     await _own_pull(conn, pid, user)
     out = await svc.set_schedule(conn, UUID(pid), body, user.id)
@@ -230,7 +230,7 @@ async def set_schedule(pid: str, body: svc.PullSchedule, conn: AsyncConnection =
 
 
 @router.post("/sql-pulls/{pid}/run", status_code=status.HTTP_202_ACCEPTED, summary="Refresh now (owner)")
-async def run_pull(pid: str, conn: AsyncConnection = Depends(get_db), user: User = Depends(_require_publisher)) -> dict[str, Any]:
+async def run_pull(pid: str, conn: AsyncConnection = Depends(get_db, scope="function"), user: User = Depends(_require_publisher)) -> dict[str, Any]:
     await _own_pull(conn, pid, user)
     try:
         return await svc.enqueue_run(conn, UUID(pid), user.id)
@@ -239,7 +239,7 @@ async def run_pull(pid: str, conn: AsyncConnection = Depends(get_db), user: User
 
 
 @router.get("/sql-pull-runs/{rid}", summary="Run status for polling (owner)")
-async def get_run(rid: str, conn: AsyncConnection = Depends(get_db), user: User = Depends(_require_publisher)) -> dict[str, Any]:
+async def get_run(rid: str, conn: AsyncConnection = Depends(get_db, scope="function"), user: User = Depends(_require_publisher)) -> dict[str, Any]:
     owner = await svc.run_owner(conn, _uuid_or_404(rid, "run"))
     if owner is None or not svc.owns(owner, user.id):
         raise _not_found("run")
@@ -250,7 +250,7 @@ async def get_run(rid: str, conn: AsyncConnection = Depends(get_db), user: User 
 
 
 @router.post("/sql-pull-runs/{rid}/cancel", summary="Cancel a queued or running run — the last good copy stays (owner, or admin)")
-async def cancel_run(rid: str, conn: AsyncConnection = Depends(get_db), user: User = Depends(_require_publisher),
+async def cancel_run(rid: str, conn: AsyncConnection = Depends(get_db, scope="function"), user: User = Depends(_require_publisher),
                      is_admin: bool = Depends(_is_admin)) -> dict[str, Any]:
     owner = await svc.run_owner(conn, _uuid_or_404(rid, "run"))
     if owner is None or not (is_admin or svc.owns(owner, user.id)):

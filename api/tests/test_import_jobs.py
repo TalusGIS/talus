@@ -364,6 +364,31 @@ def test_the_shape_check_takes_a_finite_position_with_or_without_a_height(positi
         assert _validate_geojson_geometry(geometry) is None, geometry["type"]
 
 
+def test_one_very_large_shape_in_a_file_is_imported(tmp_path):
+    """A flood zone or a coastline can be one shape of several hundred thousand points. The import job and
+    a web source load it, as every other kind of file does; only the doors where one shape is one request
+    keep the limit."""
+    import math
+
+    from app.import_jobs_service import _iter_geojson
+    from app.routers.layer_features import _validate_geojson_geometry
+    from app.websource.reader import raw_feature
+
+    n = 120_000
+    ring = [[-82 + math.cos(2 * math.pi * i / n), 27 + math.sin(2 * math.pi * i / n)] for i in range(n)]
+    shape = {"type": "Polygon", "coordinates": [[*ring, ring[0]]]}
+    feature = {"type": "Feature", "properties": {"name": "big"}, "geometry": shape}
+    path = tmp_path / "big.geojson"
+    path.write_text(json.dumps({"type": "FeatureCollection", "features": [feature]}), encoding="utf-8")
+    (row,) = list(_iter_geojson(str(path)))
+    assert (row["family"], row["error"]) == ("polygon", None)
+    assert raw_feature(feature, [])["error"] is None
+    assert "too many vertices" in _validate_geojson_geometry(shape)
+    # the limit apart, the same checks are made
+    open_ring = {"type": "Polygon", "coordinates": [ring]}
+    assert "closed" in _validate_geojson_geometry(open_ring, max_vertices=None)
+
+
 def test_data_table_import_shares_the_32_bit_rule():
     """The data-table Import types GeoJSON and CSV columns with the same sampler."""
     from app.routers.layer_fields import _geojson_to_drafts, _new_sniff, _sniff_csv_cell, _sniffed_type

@@ -152,6 +152,22 @@ def test_same_as_on_a_datetime_field_compares_times():
     assert _compiled(f"seen_at:gte:{value}")[0] == f"{lhs} >= %(f0)s"
 
 
+def test_same_as_on_a_views_time_column_compares_times():
+    # A view gives the field a real column of the database's time type, whose text is neither the stored
+    # spelling nor the caller's. Told the columns' types, the door compares it as it does on the layer.
+    types = {"id": "uuid", "seen_at": "timestamp with time zone", "created_at": "timestamp with time zone", "note": "text"}
+    value = "2026-12-05T14:30:00Z"
+    for op, want in (("eq", '"t"."seen_at" = %(f0)s'), ("ne", '"t"."seen_at" <> %(f0)s'),
+                     ("in", '"t"."seen_at" = ANY(%(f0)s::timestamptz[])'),
+                     ("notin", 'NOT ("t"."seen_at" = ANY(%(f0)s::timestamptz[]))')):
+        (clause,), _params = layer_query._parse_filters([f"seen_at:{op}:{value}"], types, {})
+        assert clause.as_string(None) == want
+    # the server's own time columns, and every other column, are compared as they were
+    for field in ("created_at", "note"):
+        (clause,), _params = layer_query._parse_filters([f"{field}:eq:{value}"], types, {})
+        assert clause.as_string(None) == f'"t"."{field}"::text = %(f0)s'
+
+
 def test_one_of_on_a_datetime_field_compares_times():
     # The list is one array parameter, cast as a whole: no value is ever part of the query text.
     values = "2026-12-05 14:30:00,2026-12-06T00:00:00Z"

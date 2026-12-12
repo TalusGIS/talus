@@ -408,7 +408,7 @@ async def _backups_response(conn: AsyncConnection, limit: int = 100) -> BackupsR
 )
 async def list_backups(
     limit: int = Query(default=100, ge=1, le=500),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(_require_admin),
 ) -> BackupsResponse:
     """The backup artifact catalog (newest first) + the effective DR config. No GIS data; the only write
@@ -423,7 +423,7 @@ async def list_backups(
 )
 async def update_backup_settings(
     payload: BackupSettingsUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     admin: User = Depends(_require_admin),
 ) -> BackupsResponse:
     """Update the editable knobs in the platform.backup_settings singleton (Talus 43). A null field (or an
@@ -488,7 +488,7 @@ async def update_backup_settings(
 )
 async def update_backup_destination(
     payload: BackupDestinationUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     admin: User = Depends(_require_admin),
 ) -> BackupsResponse:
     """Set/update the V090 destination override group in one transactional write. The secret key is
@@ -542,7 +542,7 @@ async def update_backup_destination(
     summary="Clear the destination override — revert to the deployment (env) default (admin-only)",
 )
 async def clear_backup_destination(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     admin: User = Depends(_require_admin),
 ) -> BackupsResponse:
     """Clear the whole V090 group (endpoint, bucket, access key, secret ciphertext) — the destination
@@ -572,7 +572,7 @@ async def clear_backup_destination(
 )
 async def test_backup_destination(
     payload: BackupDestinationUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     admin: User = Depends(_require_admin),
 ) -> BackupDestinationTestResult:
     """Probe the CANDIDATE destination: create the bucket if absent (exactly what a real backup would
@@ -663,7 +663,7 @@ async def run_backup_now(user: User = Depends(_require_admin)) -> dict[str, str]
 async def download_backup(
     backup_id: int,
     artifact: str = Query(default="db", pattern="^(db|keycloak|openfga|env)$"),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(_require_admin),
 ) -> StreamingResponse:
     """Stream one artifact of a backup set for the runbook / an off-host copy. `artifact` selects which one:

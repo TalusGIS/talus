@@ -117,7 +117,7 @@ async def _proxy_tile(
 
 async def _slot_view_or_public(
     slot: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     principal: User | None = Depends(get_optional_user),
 ) -> User | None:
     """Authorize a tile request for slot `slot` (from the path). GUARD 1 = regex: only a tal_<8hex>

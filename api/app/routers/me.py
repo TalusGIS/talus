@@ -253,7 +253,7 @@ async def _resolve_user_names(conn: AsyncConnection, ids: set[str]) -> dict[str,
     summary="Layers the caller may view, with per-layer view/edit/editable flags",
 )
 async def my_layers(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> MyLayersResponse:
@@ -396,7 +396,7 @@ async def _assert_can_view_item(user: User, item_type: str, item_id: str, op: st
 )
 async def add_favorite(
     item_type: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(get_current_user),
     item_id: str = Depends(_star_id),
 ) -> None:
@@ -435,7 +435,7 @@ async def add_favorite(
 )
 async def remove_favorite(
     item_type: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(get_current_user),
     item_id: str = Depends(_star_id),
 ) -> None:

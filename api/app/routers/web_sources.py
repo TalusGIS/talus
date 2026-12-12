@@ -103,7 +103,7 @@ def _http(exc: access.AccessError) -> HTTPException:
 
 @router.get("/admin/web-sources/settings", summary="Scheduled web sources: whether the feature is on (admin-only)")
 async def get_web_source_settings(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
 ) -> dict[str, Any]:
     return await access.read_settings(conn)
@@ -112,7 +112,7 @@ async def get_web_source_settings(
 @router.put("/admin/web-sources/settings", summary="Switch scheduled web sources on or off (admin-only)")
 async def put_web_source_settings(
     payload: WebSourceSettingsWrite,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     admin: User = Depends(_require_admin),
 ) -> dict[str, Any]:
     try:
@@ -123,7 +123,7 @@ async def put_web_source_settings(
 
 @router.get("/admin/web-source-hosts", summary="Inside hosts approved as web sources (admin-only)")
 async def list_web_source_hosts(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
 ) -> list[dict[str, Any]]:
     return await access.list_hosts(conn)
@@ -133,7 +133,7 @@ async def list_web_source_hosts(
              summary="Approve an inside host and port as a web source (admin-only)")
 async def approve_web_source_host(
     payload: dict[str, Any] = Body(..., description="host, port, allowHttp, caPem, note"),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     admin: User = Depends(_require_admin),
 ) -> dict[str, Any]:
     # Checked here, not by the framework: its refusal would send the whole body back, pasted
@@ -156,7 +156,7 @@ async def approve_web_source_host(
                summary="Remove an approval; sources that need it are refused at their next run (admin-only)")
 async def remove_web_source_host(
     host_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     admin: User = Depends(_require_admin),
 ) -> Response:
     try:
@@ -174,7 +174,7 @@ async def remove_web_source_host(
 @router.post("/web-sources/check", summary="Describe a web address before making a source from it (publisher)")
 async def check_web_source(
     payload: CheckRequest,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(_require_publisher),
 ) -> dict[str, Any]:
     try:
@@ -185,7 +185,7 @@ async def check_web_source(
 
 @router.get("/web-sources", summary="Your web sources, and whether the feature is on (publisher)")
 async def list_web_sources(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(_require_publisher),
 ) -> dict[str, Any]:
     return {"enabled": await access.is_enabled(conn), "sources": await svc.list_sources(conn, user.id)}
@@ -195,7 +195,7 @@ async def list_web_sources(
              summary="Make a layer from a web address and start its first refresh (publisher)")
 async def create_web_source(
     payload: svc.SourceCreate,
-    conn: AsyncConnection = Depends(get_owner_db),
+    conn: AsyncConnection = Depends(get_owner_db, scope="function"),
     user: User = Depends(_require_publisher),
 ) -> dict[str, Any]:
     try:
@@ -207,7 +207,7 @@ async def create_web_source(
 @router.get("/web-sources/{source_id}", summary="One of your web sources (publisher)")
 async def get_web_source(
     source_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(_require_publisher),
 ) -> dict[str, Any]:
     return await _own_source(conn, source_id, user)
@@ -217,7 +217,7 @@ async def get_web_source(
                summary="Detach a web source; the layer stays as an ordinary editable layer (owner, or an administrator)")
 async def delete_web_source(
     source_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(_require_publisher),
     is_admin: bool = Depends(_is_admin),
 ) -> Response:
@@ -236,7 +236,7 @@ async def delete_web_source(
 async def set_web_source_schedule(
     source_id: str,
     payload: svc.SourceSchedule,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(_require_publisher),
 ) -> dict[str, Any]:
     source = await _own_source(conn, source_id, user)
@@ -253,7 +253,7 @@ async def set_web_source_schedule(
              summary="Refresh one of your web sources now (publisher)")
 async def run_web_source(
     source_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(_require_publisher),
 ) -> dict[str, Any]:
     source = await _own_source(conn, source_id, user)
@@ -276,7 +276,7 @@ async def _own_run(conn: AsyncConnection, run_id: str, user: User) -> UUID:
 @router.get("/web-source-runs/{run_id}", summary="A refresh's progress (publisher, own sources)")
 async def get_web_source_run(
     run_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(_require_publisher),
 ) -> dict[str, Any]:
     run = await svc.get_run(conn, await _own_run(conn, run_id, user))
@@ -288,7 +288,7 @@ async def get_web_source_run(
 @router.post("/web-source-runs/{run_id}/cancel", summary="Stop a refresh; nothing it did is kept (publisher, own sources)")
 async def cancel_web_source_run(
     run_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(_require_publisher),
 ) -> dict[str, Any]:
     run = await svc.cancel_run(conn, await _own_run(conn, run_id, user), user.id)
@@ -300,7 +300,7 @@ async def cancel_web_source_run(
 
 @router.get("/admin/web-sources", summary="Every web source in the organization, with its owner (admin-only)")
 async def list_all_web_sources(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
 ) -> list[dict[str, Any]]:
     return await svc.list_sources(conn, None)

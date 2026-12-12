@@ -62,7 +62,7 @@ class PreflightRequest(BaseModel):
 @router.post("/preflight", summary="Batch pre-flight: can this locator batch, does it cost credits/need a token")
 async def preflight(
     body: PreflightRequest,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     cfg = await _resolve_locator(conn, body.locator)
@@ -203,7 +203,7 @@ async def kml_rows(
 @router.post("/run", status_code=status.HTTP_201_CREATED, summary="Start an async batch-geocode run (publisher)")
 async def run(
     body: RunRequest,
-    conn: AsyncConnection = Depends(get_owner_db),  # provisions the output layer (runtime DDL) — owner pool
+    conn: AsyncConnection = Depends(get_owner_db, scope="function"),  # provisions the output layer (runtime DDL) — owner pool
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(_require_publisher),
 ) -> dict[str, Any]:
@@ -291,7 +291,7 @@ async def _owned_job_or_403(conn: AsyncConnection, job_id: str, user: User, clai
 @router.get("/jobs/{job_id}", summary="Poll a batch-geocode job's progress (owner or admin)")
 async def job_status(
     job_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -301,7 +301,7 @@ async def job_status(
 @router.post("/jobs/{job_id}/cancel", summary="Cancel a running batch-geocode job (owner or admin)")
 async def cancel(
     job_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -325,7 +325,7 @@ class RematchRequest(BaseModel):
 async def rematch(
     layer_id: str,
     body: RematchRequest,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:

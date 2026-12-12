@@ -1069,9 +1069,14 @@ async def _apply(conn: AsyncConnection, pconn: AsyncConnection, fetcher: reader.
     geom_expr = sql.SQL(_ingest_geom_expr("geojson", geom_type))
     insert = sql.SQL("INSERT INTO {tbl} (id, geom, notes, props, created_by, updated_by) "
                      "VALUES (%(id)s, {g}, %(notes)s, %(props)s, %(actor)s, %(actor)s)").format(tbl=tbl, g=geom_expr)
-    update = sql.SQL("UPDATE {tbl} SET geom = {g}, notes = %(notes)s, props = %(props)s, updated_by = %(actor)s, "
-                     "updated_at = now() WHERE id = %(id)s").format(tbl=tbl, g=geom_expr)
     field_key = {p["name"]: p["fieldKey"] for p in plan if not p.get("isNotes")}
+    # The source's own fields are replaced, all of them, so a value it has dropped goes. A field the owner
+    # added beside them keeps what it holds: a value worked out once, when the record was made, is not
+    # worked out again on a change and would be lost for good.
+    update = sql.SQL("UPDATE {tbl} SET geom = {g}, notes = %(notes)s, "
+                     "props = (COALESCE(props, '{{}}'::jsonb) - {own}::text[]) || %(props)s, updated_by = %(actor)s, "
+                     "updated_at = now() WHERE id = %(id)s").format(tbl=tbl, g=geom_expr,
+                                                                    own=sql.Literal(list(field_key.values())))
     notes_name = next((p["name"] for p in plan if p.get("isNotes")), None)
     actor_id = str(actor.id)
     keyed = key_kind != "content"

@@ -117,16 +117,28 @@ export default function BatchGeocodeDialog({
   }, [token])
 
   // The handoff file loads once, exactly as if it had been picked in step ②.
+  const handedOver = useRef<File | null>(null)
   useEffect(() => {
-    if (initialFile && token) { void onFile(initialFile); setStep(1) }
+    if (!initialFile || !token || handedOver.current === initialFile) return
+    handedOver.current = initialFile // once: a renewed sign-in must not start the work over
+    void onFile(initialFile)
+    setStep(1)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialFile, token])
 
   // Re-run preflight whenever the chosen locator (or the row count) changes.
+  const loadedFor = useRef<string | null>(null)
   useEffect(() => {
-    if (!token || !locator) { setPreflight(null); return }
+    if (!token || !locator) { loadedFor.current = null; setPreflight(null); return }
+    const asked = `${locator}:${rowCount}`
+    if (loadedFor.current === asked) return // a renewed sign-in must not clear the box that was ticked
+    loadedFor.current = null
     setChargesAck(false)
-    fetchBatchPreflight({ locator, rowCount }, token).then(setPreflight).catch(() => setPreflight(null))
+    let live = true
+    fetchBatchPreflight({ locator, rowCount }, token)
+      .then((p) => { if (live) { loadedFor.current = asked; setPreflight(p) } })
+      .catch(() => { if (live) setPreflight(null) })
+    return () => { live = false }
   }, [token, locator, rowCount])
 
   // Poll the job while it runs; stop on a terminal state or unmount.

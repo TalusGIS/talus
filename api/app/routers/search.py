@@ -415,7 +415,7 @@ async def search_features(
     ),
     layers: str = Query("", description="Comma-separated layer ids to search (the map's visible layers)."),
     limit: int = Query(_DEFAULT_LIMIT, ge=1, le=_MAX_LIMIT, description="Overall result cap across layers."),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     q = _normalize_q(q or "")

@@ -97,8 +97,9 @@ function fromInboxDraft(r: RuleDraft | null, fields: CustomField[]): InboxCondit
   if (r.op === 'isEmpty') return { field: r.field, isEmpty: true }
   if (r.op === 'notEmpty') return { field: r.field, notEmpty: true }
   if (r.op === 'in') return { field: r.field, in: r.values.filter((v) => v !== '') }
+  // a Yes/No condition nobody has touched shows Yes, and is saved so
+  if (f?.dataType === 'boolean') return { field: r.field, eq: (r.values[0] ?? 'true') === 'true' }
   const v = r.values[0] ?? ''
-  if (f?.dataType === 'boolean') return { field: r.field, eq: v === 'true' }
   return { field: r.field, eq: v }
 }
 
@@ -137,11 +138,15 @@ export default function FormPanel({
     loadedTemplates.current.find((x) => x.id === templateId)?.defaults[key]
 
   // Seed from the layer's fields + the current document.
+  const loadedFor = useRef<string | null>(null)
   useEffect(() => {
+    if (loadedFor.current === layerId) return // a renewed sign-in must not undo unsaved changes
     let cancelled = false
     loadFormFields(layerId, accessToken)
       .then((r) => {
         if (cancelled) return
+        loadedFor.current = layerId
+        setLoadError(null)
         setFields(r.fields)
         setDomainValues(r.domainValues)
         const cfg = initial ?? r.formConfig

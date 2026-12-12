@@ -52,7 +52,7 @@ def _bbox(bbox: str | None) -> list[float] | None:
     summary="Configured locator names (for the 'Search in' picker)",
 )
 async def locators(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     current_user: User = Depends(_require_principal),
 ) -> LocatorsResponse:
     return LocatorsResponse(locators=geocode.list_locators(await active_geocoder_configs(conn)))
@@ -67,7 +67,7 @@ async def suggest(
     q: str = Query("", description="Partial address text"),
     locator: str | None = Query(None, description="Restrict to one configured locator (picker)"),
     bbox: str | None = Query(None, description="Map viewport 'xmin,ymin,xmax,ymax' (EPSG:4326)"),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     current_user: User = Depends(_require_principal),
 ) -> SuggestResponse:
     configs = await active_geocoder_configs(conn)
@@ -89,7 +89,7 @@ async def search(
     magic_key: str | None = Query(None, description="Opaque suggestion token (ArcGIS magicKey)"),
     locator: str | None = Query(None, description="Restrict to one configured locator (picker)"),
     bbox: str | None = Query(None, description="Map viewport 'xmin,ymin,xmax,ymax' (EPSG:4326)"),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     current_user: User = Depends(_require_principal),
 ) -> SearchResponse:
     configs = await active_geocoder_configs(conn)
@@ -126,7 +126,7 @@ async def reverse(
     lon: float = Query(..., description="Longitude (EPSG:4326)"),
     lat: float = Query(..., description="Latitude (EPSG:4326)"),
     locator: str | None = Query(None, description="Restrict to one configured locator (the 'Search in' picker)"),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     current_user: User = Depends(_require_principal),
 ) -> ReverseResponse:
     """The 'What's here?' popup's address line (decision-reverse-geocode.md). Scoped to the selected `locator`

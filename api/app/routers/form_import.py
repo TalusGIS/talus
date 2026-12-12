@@ -190,7 +190,7 @@ async def _finish_form(conn: AsyncConnection, layer_id: str, form: FormPlan) -> 
 )
 async def import_xlsform(
     payload: XlsformImport,
-    conn: AsyncConnection = Depends(get_owner_db),  # provisions tables (runtime DDL), as POST /layers does
+    conn: AsyncConnection = Depends(get_owner_db, scope="function"),  # provisions tables (runtime DDL), as POST /layers does
     user: User = Depends(_require_publisher),
 ) -> dict[str, Any]:
     data = _decode(payload)

@@ -245,6 +245,38 @@ async def _create_hosted_table(
     }
 
 
+# How long a delete waits for whatever is reading the layer, and for whatever is reading the people.
+_DELETE_WAIT = "5s"
+_PEOPLE_WAIT = "1s"
+
+
+async def _take_for_delete(conn: AsyncConnection, layer_id: str) -> None:
+    """Take everything the drop of this layer needs, for this transaction, or answer 409. An export or a backup
+    reads a layer for as long as that takes, and a drop waits for it; while it waits, everyone else who opens the
+    layer waits behind it, each holding one of the server's database connections. Asked before anything about the
+    layer is changed, so a refusal changes nothing.
+
+    The people are taken too, last and for less long: a layer's rows refer to them (who made a row, who changed
+    it), and dropping a table that refers to another takes that other as well. An export or a refresh of ANY layer
+    reads them. Left to the drop itself, that wait would end in an error after the layer's owner and shares were
+    already gone. Everyone who signs in waits behind this one, so it is given up soonest."""
+    try:
+        async with conn.cursor() as cur:
+            await cur.execute(sql.SQL("SET LOCAL lock_timeout = {}").format(sql.Literal(_DELETE_WAIT)))
+            await cur.execute(sql.SQL("LOCK TABLE {t}, {a} IN ACCESS EXCLUSIVE MODE").format(
+                t=sql.Identifier("assets", layer_id), a=sql.Identifier("audit", f"{layer_id}_audit")))
+            await cur.execute(sql.SQL("SET LOCAL lock_timeout = {}").format(sql.Literal(_PEOPLE_WAIT)))
+            await cur.execute("LOCK TABLE platform.users IN ACCESS EXCLUSIVE MODE")
+    except (pg_errors.LockNotAvailable, pg_errors.DeadlockDetected):
+        await conn.rollback()
+        log.info("layer_release_blocked", layer_id=layer_id, reason="being_read")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A layer cannot be deleted just now: an export, a backup or a refresh is reading the data. Nothing "
+            "was changed; try again when it has finished.",
+        )
+
+
 async def _drop_hosted_layer(conn: AsyncConnection, layer_id: str, actor: UUID) -> int:
     """Delete a hosted layer — spatial OR table (decision-slot-provisioning.md unified delete on the
     V059 semantics): DROP the physical asset + its audit shadow, then delete the registry row + its
@@ -279,7 +311,7 @@ async def _drop_hosted_layer(conn: AsyncConnection, layer_id: str, actor: UUID) 
 )
 async def create_layer(
     payload: LayerCreate,
-    conn: AsyncConnection = Depends(get_owner_db),  # S-1a: provisions a table (runtime DDL) — owner pool
+    conn: AsyncConnection = Depends(get_owner_db, scope="function"),  # S-1a: provisions a table (runtime DDL) — owner pool
     user: User = Depends(_require_publisher),
 ) -> dict[str, str | int | bool | None]:
     actor = user.id
@@ -332,7 +364,7 @@ _SRS_NAME = "substring(srtext from '\"([^\"]+)\"')"
 async def list_spatial_refs(
     q: str = "",
     kind: Literal["any", "geographic", "projected"] = "any",
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(require_principal),
 ) -> dict[str, list[dict[str, Any]]]:
     """Reference lookup over PostGIS `spatial_ref_sys` for the wizard's Spatial Reference step — and (r6,
@@ -370,7 +402,7 @@ async def transform_point(
     lat: float,
     srid: int,
     from_srid: int = 4326,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(require_principal),
 ) -> dict[str, float | int]:
     """Reproject a point from `from_srid` (the ordinates `lon`/`lat` are in it) into `srid` via PostGIS
@@ -422,7 +454,7 @@ async def transform_point(
 )
 async def release_layer(
     layer_id: str,
-    conn: AsyncConnection = Depends(get_owner_db),  # S-1a: DROPs the table + audit shadow (DDL) — owner pool
+    conn: AsyncConnection = Depends(get_owner_db, scope="function"),  # S-1a: DROPs the table + audit shadow (DDL) — owner pool
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, str | int]:
@@ -540,6 +572,8 @@ async def release_layer(
             detail=f"{len(calc_readers)} calculated field(s) on other layers read this layer. Remove those "
             "calculations first, then delete this layer.",
         )
+
+    await _take_for_delete(conn, layer_id)
 
     # OpenFGA FIRST, then Postgres — deliberately inverts the claim's Postgres-first order
     # (decision-11 §Q3). FGA-first fails SAFE: a crash after tuple delete but before the

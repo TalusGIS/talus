@@ -1047,7 +1047,7 @@ def _iter_geojson(path: str):
         if family is None or not isinstance(geom, dict) or not geom.get("coordinates"):
             yield {"family": None, "geom": None, "props": props, "error": "missing or unsupported geometry"}
             continue
-        gerr = _validate_geojson_geometry(geom)
+        gerr = _validate_geojson_geometry(geom, max_vertices=None)
         if gerr is not None:
             yield {"family": None, "geom": None, "props": props, "error": f"invalid geometry: {gerr}"}
         else:
@@ -1174,7 +1174,7 @@ async def process_job(conn: AsyncConnection, job: dict[str, Any]) -> None:
     from psycopg.types.json import Jsonb
 
     from .audit_context import set_audit_context
-    from .layer_props import PropsError, active_field_defs, validate_props
+    from .layer_props import PropsError, active_field_defs, as_text, validate_props
     from .routers.layer_features import _ingest_geom_expr, _slot_table, _storage_srid
     from .routers.layer_fields import _sanitize_key
 
@@ -1335,7 +1335,7 @@ async def process_job(conn: AsyncConnection, job: dict[str, Any]) -> None:
                             if kl == "notes":
                                 notes = None if v is None else str(v)
                             elif fk is not None:
-                                props[fk] = v
+                                props[fk] = as_text(v) if kind == "geojson" and field_defs[fk].data_type == "text" else v
                         try:
                             validate_props(field_defs, props, zone=zone)
                             r["props"], r["notes"] = props, notes

@@ -14,6 +14,7 @@ A date-and-time field (V123) is the one type this check also CONVERTS: the datab
 rewritten to that one in the dict the caller passed. Every write door calls this check and then writes
 that same dict, so every door converts the same way, and a door added later cannot forget to.
 """
+import json
 import re
 from dataclasses import dataclass
 from datetime import date, tzinfo
@@ -38,6 +39,16 @@ class FieldDef:
     """The writable shape of one active field: its type + (optional) declarative constraints jsonb."""
     data_type: str
     constraints: dict | None
+
+
+def as_text(v: Any) -> Any:
+    """A value out of a GeoJSON file or feed for a TEXT field, as text. A property typed text can hold
+    other things in some features: a number where the others are words (a height of 12 or "n/a"), or an
+    object or a list, which no field type holds. Refused, they would cost every feature that has one;
+    written out, nothing is lost. None stays none, and text stays as it is."""
+    if v is None or isinstance(v, str):
+        return v
+    return json.dumps(v, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
 
 
 def _is_iso_date(v: Any) -> bool:

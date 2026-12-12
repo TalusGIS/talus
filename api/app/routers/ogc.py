@@ -296,7 +296,7 @@ def _build_ogc_router(mount: str, *, challenge: bool) -> APIRouter:
                 include_in_schema=in_schema)
     async def ogc_collections(
         request: Request,
-        conn: AsyncConnection = Depends(get_db),
+        conn: AsyncConnection = Depends(get_db, scope="function"),
         principal: User | None = Depends(get_optional_user),
     ) -> Response:
         guard(principal)
@@ -314,7 +314,7 @@ def _build_ogc_router(mount: str, *, challenge: bool) -> APIRouter:
     async def ogc_collection(
         layer_id: str,
         request: Request,
-        conn: AsyncConnection = Depends(get_db),
+        conn: AsyncConnection = Depends(get_db, scope="function"),
         principal: User | None = Depends(get_optional_user),
     ) -> Response:
         guard(principal)
@@ -339,7 +339,7 @@ def _build_ogc_router(mount: str, *, challenge: bool) -> APIRouter:
         limit: int = Query(_DEFAULT_LIMIT, ge=1),
         offset: int = Query(0, ge=0),
         datetime_: str | None = Query(None, alias="datetime"),  # accepted per Core; no temporal cols → ignored
-        conn: AsyncConnection = Depends(get_db),
+        conn: AsyncConnection = Depends(get_db, scope="function"),
         principal: User | None = Depends(get_optional_user),
     ) -> Response:
         guard(principal)
@@ -381,7 +381,7 @@ def _build_ogc_router(mount: str, *, challenge: bool) -> APIRouter:
         layer_id: str,
         feature_id: str,
         request: Request,
-        conn: AsyncConnection = Depends(get_db),
+        conn: AsyncConnection = Depends(get_db, scope="function"),
         principal: User | None = Depends(get_optional_user),
     ) -> Response:
         guard(principal)

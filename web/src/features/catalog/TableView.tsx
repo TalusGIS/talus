@@ -198,8 +198,14 @@ export default function TableView({
 
   // Metadata: columns + coded picklists. Loaded once per layer; seeds the filter cards + pinned
   // remainder from the layer's current map filter (filter-sync).
+  const loadedFor = useRef<string | null>(null)
   useEffect(() => {
     if (!authSettled) return
+    // once for the layer (and again on signing in or out, when what may be seen changes): a renewed sign-in
+    // must not clear the filters, the sort, the page and the open record
+    const shown = `${layer.id}:${token ? 'in' : 'out'}`
+    if (loadedFor.current === shown) return
+    loadedFor.current = null
     let active = true
     setColumns(null)
     setError(null)
@@ -213,6 +219,7 @@ export default function TableView({
     ])
       .then(([cols, df]) => {
         if (!active) return
+        loadedFor.current = shown
         setColumns(cols.columns)
         setDisplayField(df.displayField)
         setCanManageDisplay(df.canManage)

@@ -195,6 +195,18 @@ work_is_ours() { # <folder> <install dir>
   [ -d "$1" ] && [ ! -L "$1" ] && [ "$(uid_of "$1")" = "0" ]
 }
 
+# Is the detached part that a work folder belongs to still running? Its process number alone does not
+# say so: after a power cut or a restart the same number is soon some other program's, and an upgrade
+# that died would be called one that is running, with no way to put the old release back. So the
+# program behind the number must be this folder's own copy of this script.
+work_is_running() { # <folder>
+  wp="$(cat "$1/PID" 2>/dev/null)"
+  case "$wp" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$wp" 2>/dev/null || return 1
+  [ -r "/proc/$wp/cmdline" ] || return 0      # cannot be asked: taken at its word
+  tr '\0' '\n' < "/proc/$wp/cmdline" 2>/dev/null | grep -qxF "$1/talus-upgrade.sh"
+}
+
 # What the folder a mark names says about the upgrade that left the mark. One word:
 #   complete   it holds a whole safety copy of this install
 #   running    the copy is being taken now
@@ -207,8 +219,7 @@ mark_says() { # <folder> <install dir>
     if copy_is_ours "$1" "$2"; then echo complete; else echo unknown; fi
     return 0
   fi
-  p="$(cat "$1/PID" 2>/dev/null)"
-  if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then echo running; else echo unchanged; fi
+  if work_is_running "$1"; then echo running; else echo unchanged; fi
 }
 
 # Said when a mark names a copy that was never finished. The mark is removed here: with nothing
@@ -282,11 +293,11 @@ entry() {
   fi
 
   if [ -f "$MARK" ]; then
-    W="$(sed -n 1p "$MARK")"; P="$(cat "$W/PID" 2>/dev/null)"
+    W="$(sed -n 1p "$MARK")"
     # A copy that was never finished means nothing was changed: there is nothing to put back, so
     # this is said plainly, and the administrator is not sent to --rollback.
     if [ "$(mark_says "$W" "$INSTALL")" = "unchanged" ]; then mark_unchanged "$W"; exit 1; fi
-    if [ -n "$P" ] && kill -0 "$P" 2>/dev/null; then
+    if work_is_running "$W"; then
       echo "talus-upgrade: an upgrade is running on this server now. Follow it with:  tail -f $W/upgrade.log" >&2
     else
       echo "talus-upgrade: an earlier upgrade did not finish. Put the old release back first:" >&2
@@ -596,6 +607,13 @@ part2() {
     [ -n "$PLUS" ] || refuse "this server has Talus+, and an upgrade replaces its web app, so the Talus+ bundle for $NEW_VER must be given:  --plus /path/to/talus-plus-<version>.tar.gz"
     [ -f "$PLUS" ] || refuse "no such bundle: $PLUS"
     PLUS="$(cd "$(dirname "$PLUS")" && pwd)/$(basename "$PLUS")"
+    # Putting a tarball release in place removes everything in the install folder that is not the
+    # release's or the server's own settings. A bundle left there would be gone before it was needed.
+    if [ -z "$GIT_REF" ]; then
+      case "$(cd "$(dirname "$PLUS")" && pwd -P)/" in
+        "$(cd "$INSTALL" && pwd -P)"/*) refuse "the Talus+ bundle is inside the install folder, and the upgrade replaces what is in that folder. Move it out first, for example:  mv $PLUS $(dirname "$INSTALL")/   and give its new place to --plus." ;;
+      esac
+    fi
     ( cd "$INSTALL" && bash scripts/talus-setup.sh --plus "$PLUS" --check ) || refuse "the Talus+ bundle did not pass its signature and checksum check (above)."
     BASE="$(python3 -c 'import sys,tarfile
 try:
@@ -971,8 +989,7 @@ part2_rollback() {
   done
   LOG="$WORK/rollback.log"; MARK="$INSTALL/$MARK_NAME"
   copy_is_ours "$WORK" "$INSTALL" || { echo "talus-upgrade: $WORK is not a safety copy of $INSTALL" >&2; exit 1; }
-  P="$(cat "$WORK/PID" 2>/dev/null)"
-  if [ -n "$P" ] && kill -0 "$P" 2>/dev/null; then
+  if work_is_running "$WORK"; then
     echo "talus-upgrade: an upgrade or a way back is running now. Follow it with:  tail -f $LOG" >&2; exit 1
   fi
   STATE="$(cat "$WORK/STATE" 2>/dev/null)"

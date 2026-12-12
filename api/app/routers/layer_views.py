@@ -32,7 +32,7 @@ from ..layer_views import (
     update_view,
 )
 from ..models.user import User
-from .layer_query import _columns, _props_fields, _require_registered
+from .layer_query import _columns, _FILTER_VALUE_ERRORS, _props_fields, _require_registered, filter_value_message
 
 log = structlog.get_logger(__name__)
 
@@ -248,7 +248,7 @@ async def _view_stored_join(
 )
 async def source_columns(
     source_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -263,7 +263,7 @@ async def source_columns(
 )
 async def join_table_columns(
     table_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -301,7 +301,7 @@ async def join_table_columns(
 )
 async def create_view(
     payload: ViewCreate,
-    conn: AsyncConnection = Depends(get_owner_db),  # S-1a: CREATE VIEW (runtime DDL) — owner pool
+    conn: AsyncConnection = Depends(get_owner_db, scope="function"),  # S-1a: CREATE VIEW (runtime DDL) — owner pool
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -320,6 +320,10 @@ async def create_view(
             join_table_id=payload.join.joinTableId if payload.join else None,
             join_spec=payload.join.spec() if payload.join else None,
         )
+    except _FILTER_VALUE_ERRORS as e:
+        # A filter value that is not its field's type (words typed for a date, say) stops the view being
+        # made, as the database reads the value while making it. Nothing was changed.
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=filter_value_message(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
 
@@ -331,7 +335,7 @@ async def create_view(
 async def edit_view(
     view_id: str,
     payload: ViewUpdate,
-    conn: AsyncConnection = Depends(get_owner_db),  # S-1a: CREATE OR REPLACE VIEW (runtime DDL) — owner pool
+    conn: AsyncConnection = Depends(get_owner_db, scope="function"),  # S-1a: CREATE OR REPLACE VIEW (runtime DDL) — owner pool
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -356,6 +360,10 @@ async def edit_view(
             join_table_id=join_table_id,
             join_spec=join_spec,
         )
+    except _FILTER_VALUE_ERRORS as e:
+        # A filter value that is not its field's type (words typed for a date, say) stops the view being
+        # made, as the database reads the value while making it. Nothing was changed.
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=filter_value_message(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
 
@@ -367,7 +375,7 @@ async def edit_view(
 )
 async def delete_view(
     view_id: str,
-    conn: AsyncConnection = Depends(get_owner_db),  # S-1a: DROP VIEW (runtime DDL) — owner pool
+    conn: AsyncConnection = Depends(get_owner_db, scope="function"),  # S-1a: DROP VIEW (runtime DDL) — owner pool
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> None:

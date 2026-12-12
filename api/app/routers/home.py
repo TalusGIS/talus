@@ -41,7 +41,7 @@ class FeaturedItem(BaseModel):
 
 
 @router.get("/public/config", summary="Anonymous bootstrap: public-access flag + home text")
-async def public_config(conn: AsyncConnection = Depends(get_db)) -> PublicConfig:
+async def public_config(conn: AsyncConnection = Depends(get_db, scope="function")) -> PublicConfig:
     # The RESOLVED switch (V092): the org override when an admin has set it, else the deployment
     # value. Same field, same meaning to the client ("does this deployment offer a public face") —
     # only the source moved, from an env var no admin could reach to a setting they can.
@@ -53,7 +53,7 @@ async def public_config(conn: AsyncConnection = Depends(get_db)) -> PublicConfig
 
 @router.get("/home/featured", summary="Featured maps & layers the caller may see")
 async def home_featured(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     principal: User | None = Depends(get_optional_user),
 ) -> dict[str, list[FeaturedItem]]:
     # F6 gate: an ANON caller gets nothing when this deployment hasn't enabled the public face — the

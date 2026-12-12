@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { EXT_KIND_LABEL, EXT_PALETTE, probeExternalUrl } from '@/features/map/addFromUrl'
 import {
@@ -63,7 +63,9 @@ export default function ManageExternalRefDialog({
   const [shareError, setShareError] = useState<string | null>(null)
   const [shareSaving, setShareSaving] = useState(false)
 
+  const loadedFor = useRef<string | null>(null)
   useEffect(() => {
+    if (loadedFor.current === refItem.id) return // a renewed sign-in must not undo a choice not yet saved
     let active = true
     Promise.all([
       fetchExternalRefShares(refItem.id, accessToken),
@@ -72,6 +74,7 @@ export default function ManageExternalRefDialog({
     ])
       .then(([shares, available, org]) => {
         if (!active) return
+        loadedFor.current = refItem.id
         setLevel(shares.publicAccess ? 'public' : shares.organizationOnly ? 'org' : 'owner')
         setSelected(new Set(shares.groups.map((g) => g.group_id)))
         setGroups(available)

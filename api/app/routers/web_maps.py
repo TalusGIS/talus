@@ -582,7 +582,7 @@ async def _summaries(rows: list[Any], favs: set[str], shared_with_me: bool = Fal
 
 @router.get("/me/web-maps", summary="The caller's web maps — owned + shared (admin: + all others)")
 async def my_web_maps(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, list[WebMapSummary]]:
@@ -649,7 +649,7 @@ async def my_web_maps(
 
 @router.get("/me/shareable-groups", summary="Groups the caller may share a map to")
 async def my_shareable_groups(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, list[ShareGroup]]:
@@ -681,7 +681,7 @@ async def my_shareable_groups(
 @router.post("/web-maps", status_code=status.HTTP_201_CREATED, summary="Save a web map (publisher only)")
 async def create_web_map(
     payload: WebMapCreate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(_require_publisher),
 ) -> WebMapDetail:
     await _assert_layers_exist(conn, payload.definition)
@@ -712,7 +712,7 @@ async def create_web_map(
 
 @router.get("/web-maps/{map_id}", summary="Open a web map (can_view, or anonymous if public)")
 async def get_web_map(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_optional_claims),
     principal: User | None = Depends(get_optional_user),
     map_id: str = Depends(web_map_path_id),
@@ -810,7 +810,7 @@ async def _anon_layers_meta(conn: AsyncConnection, definition: dict) -> list[dic
 @router.patch("/web-maps/{map_id}", summary="Update a web map in place (owner or admin)")
 async def update_web_map(
     payload: WebMapUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     map_id: str = Depends(web_map_path_id),
@@ -836,7 +836,7 @@ async def update_web_map(
 
 @router.delete("/web-maps/{map_id}", summary="Delete a web map (owner or admin)")
 async def delete_web_map(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     map_id: str = Depends(web_map_path_id),
@@ -896,7 +896,7 @@ async def _shares_response(conn: AsyncConnection, map_id: str) -> WebMapShares:
 
 @router.get("/web-maps/{map_id}/shares", summary="Current share state (owner or admin)")
 async def get_web_map_shares(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     map_id: str = Depends(web_map_path_id),
@@ -910,7 +910,7 @@ async def get_web_map_shares(
 @router.put("/web-maps/{map_id}/shares", summary="Set/replace share state (owner or admin)")
 async def set_web_map_shares(
     payload: WebMapShareUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     map_id: str = Depends(web_map_path_id),
@@ -997,7 +997,7 @@ async def set_web_map_shares(
     summary="Per-layer public status for the make-public cascade (owner or admin)",
 )
 async def web_map_public_layer_review(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     map_id: str = Depends(web_map_path_id),
@@ -1078,7 +1078,7 @@ class DeleteProtection(BaseModel):
 
 @router.get("/web-maps/{map_id}/delete-protection", summary="A map's delete-protection flag (owner or admin)")
 async def get_web_map_delete_protection(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     map_id: str = Depends(web_map_path_id),
@@ -1093,7 +1093,7 @@ async def get_web_map_delete_protection(
 @router.put("/web-maps/{map_id}/delete-protection", summary="Set a map's delete-protection flag (owner or admin)")
 async def set_web_map_delete_protection(
     payload: DeleteProtection,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     map_id: str = Depends(web_map_path_id),

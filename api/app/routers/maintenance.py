@@ -59,7 +59,7 @@ class MaintenanceRuns(BaseModel):
 )
 async def get_maintenance_runs(
     limit: int = Query(default=50, ge=1, le=200),
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(_require_admin),
 ) -> MaintenanceRuns:
     """The latest run per registered job + recent run history. Counts/timestamps only — no GIS data,

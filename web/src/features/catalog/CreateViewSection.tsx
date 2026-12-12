@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 
 import {
@@ -130,16 +130,20 @@ export default function CreateViewSection({
     }
   }, [joinEnabled, joinTables, source.id, accessToken])
 
+  const loadedFor = useRef<string | null>(null)
   useEffect(() => {
     if (joinTableId === '') {
+      loadedFor.current = null
       setJoinCols(null)
       return
     }
+    if (loadedFor.current === joinTableId) return // a renewed sign-in must not undo the choices made below
     let cancelled = false
     setJoinError(null)
     fetchJoinTableColumns(joinTableId, accessToken)
       .then((res) => {
         if (cancelled) return
+        loadedFor.current = joinTableId
         setJoinCols(res)
         setJoinPicked(new Set())
         const table = (joinTables ?? []).find((t) => t.id === joinTableId)

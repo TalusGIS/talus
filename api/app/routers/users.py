@@ -254,7 +254,7 @@ async def gather_human_users(conn: AsyncConnection) -> list[UserOut]:
 
 @router.get("/admin/users", summary="List human users with their role, groups, and status")
 async def list_users(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
 ) -> dict[str, list[UserOut]]:
     return {"users": await gather_human_users(conn)}
@@ -333,7 +333,7 @@ async def _provision_human(
 )
 async def create_user(
     payload: UserCreate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
 ) -> UserCreated:
     # Reject unknown groups up front (before any Keycloak side effect).
@@ -463,7 +463,7 @@ class ImportResult(BaseModel):
 )
 async def import_users(
     payload: ImportRequest,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
 ) -> ImportResult:
     # --- parse + locate columns (a malformed/missing-column file is a whole-request 400) ---------
@@ -767,7 +767,7 @@ async def _assert_not_last_admin(conn: AsyncConnection, target_sub: str) -> None
 
 @router.post("/admin/users/{user_id}/disable", summary="Disable (offboard) a user")
 async def disable_user(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
     user_id: str = Depends(_account_id),
 ) -> StatusResult:
@@ -804,7 +804,7 @@ async def disable_user(
 
 @router.post("/admin/users/{user_id}/enable", summary="Re-enable a disabled user")
 async def enable_user(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
     user_id: str = Depends(_account_id),
 ) -> StatusResult:
@@ -827,7 +827,7 @@ async def enable_user(
     summary="Reset a user's password (new temporary password shown once)",
 )
 async def reset_password(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
     user_id: str = Depends(_account_id),
 ) -> PasswordReset:
@@ -841,7 +841,7 @@ async def reset_password(
 @router.put("/admin/users/{user_id}/role", summary="Set a user's role (single tier)")
 async def update_role(
     payload: RoleUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
     user_id: str = Depends(_account_id),
 ) -> dict[str, str]:
@@ -867,7 +867,7 @@ async def update_role(
 @router.put("/admin/users/{user_id}/groups", summary="Set a user's group memberships")
 async def update_groups(
     payload: GroupsUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
     user_id: str = Depends(_account_id),
 ) -> dict[str, Any]:
@@ -905,7 +905,7 @@ async def update_groups(
     summary="Count the maps + layers a user owns (for the reassign dialog)",
 )
 async def owned_content(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
     user_id: str = Depends(_account_id),
 ) -> OwnedContent:
@@ -934,7 +934,7 @@ class DeleteResult(BaseModel):
     summary="Delete a departed user (disabled + owns nothing); hard-deletes or tombstones",
 )
 async def delete_user(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
     user_id: str = Depends(_account_id),
 ) -> DeleteResult:
@@ -1047,7 +1047,7 @@ async def delete_user(
 )
 async def reassign_content(
     payload: ReassignRequest,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
     user_id: str = Depends(_account_id),
 ) -> ReassignResult:

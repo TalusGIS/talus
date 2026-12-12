@@ -87,7 +87,7 @@ def _job_out(job: dict[str, Any] | None) -> dict[str, Any] | None:
 
 @router.get("/admin/export-jobs", summary="The current export of everything, and what one would need (admin)")
 async def get_export(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_export_admin),
 ) -> dict[str, Any]:
     job = await svc.latest_job(conn)
@@ -114,7 +114,7 @@ async def get_export(
              summary="Start an export of everything (admin)")
 async def start_export(
     body: StartExport,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     admin: User = Depends(_require_export_admin),
 ) -> dict[str, Any]:
     try:
@@ -138,7 +138,7 @@ async def start_export(
 
 @router.post("/admin/export-jobs/{job_id}/cancel", summary="Stop a waiting or running export (admin)")
 async def cancel_export(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     admin: User = Depends(_require_export_admin),
     job_id: str = Depends(export_job_id),
 ) -> dict[str, Any]:
@@ -153,7 +153,7 @@ async def cancel_export(
 @router.delete("/admin/export-jobs/{job_id}", status_code=status.HTTP_204_NO_CONTENT,
                summary="Remove a finished export's archive now (admin)")
 async def delete_export(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     admin: User = Depends(_require_export_admin),
     job_id: str = Depends(export_job_id),
 ) -> Response:
@@ -178,7 +178,7 @@ def _archive_response(job_id: str, archive_name: str | None) -> FileResponse:
 
 @router.get("/admin/export-jobs/{job_id}/download", summary="Download an export's archive (admin)")
 async def download_export(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     admin: User = Depends(_require_export_admin),
     job_id: str = Depends(export_job_id),
 ) -> FileResponse:
@@ -195,7 +195,7 @@ async def download_export(
 @router.post("/admin/export-jobs/{job_id}/download-link",
              summary="A link to an export's archive that works once, for a minute (admin)")
 async def export_download_link(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     admin: User = Depends(_require_export_admin),
     job_id: str = Depends(export_job_id),
 ) -> dict[str, Any]:
@@ -206,7 +206,7 @@ async def export_download_link(
 
 
 @router.get("/export-download/{ticket}", summary="Download an export's archive with a one-use link")
-async def download_export_by_link(ticket: str, conn: AsyncConnection = Depends(get_db)) -> FileResponse:
+async def download_export_by_link(ticket: str, conn: AsyncConnection = Depends(get_db, scope="function")) -> FileResponse:
     """No sign-in on this request: the link is the proof, and it was handed only to a signed-in
     administrator a minute ago at most. Anything else gets the same 404."""
     found = await svc.redeem_ticket(conn, ticket)

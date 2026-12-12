@@ -39,6 +39,7 @@ SOURCE_FIELDS = {
     "install_date": ("date", None, "Install date"),
     "spans": ("number", None, "Spans"),
     "owner_name": ("text", None, "Owner"),
+    "seen_at": ("datetime", None, "Seen at"),
 }
 
 
@@ -106,6 +107,17 @@ def _where(field: str, op: str, value: str) -> str:
     return _render(
         _compile_view_where([{"field": field, "op": op, "value": value}], SOURCE_COLS, SOURCE_FIELDS)
     )
+
+
+def test_where_on_a_time_field_compares_times():
+    # One instant has many spellings and one stored text: "the same as" is asked of the times, so a view
+    # holds the rows a filter on the layer itself would find.
+    lhs, value = "((t.props ->> 'seen_at')::timestamptz)", "2026-12-05T09:30:00-05:00"
+    assert _where("seen_at", "eq", value) == f"{lhs} = '{value}'"
+    assert _where("seen_at", "ne", value) == f"{lhs} <> '{value}'"
+    assert _where("seen_at", "in", f"{value},2026-12-06") == f"{lhs} = ANY(ARRAY['{value}', '2026-12-06']::timestamptz[])"
+    assert _where("seen_at", "notin", value) == f"NOT ({lhs} = ANY(ARRAY['{value}']::timestamptz[]))"
+    assert _where("seen_at", "ilike", "2026-12") == "(t.props ->> 'seen_at') ILIKE '%2026-12%'"
 
 
 def test_where_props_text_ops_compare_raw_extraction():

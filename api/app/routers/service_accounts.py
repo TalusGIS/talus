@@ -118,7 +118,7 @@ class SecretRotated(BaseModel):
 
 @router.get("/groups", summary="List groups the admin can scope a service account to")
 async def list_groups(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
 ) -> dict[str, list[GroupOut]]:
     async with conn.cursor() as cur:
@@ -134,7 +134,7 @@ async def list_groups(
 
 @router.get("/service-accounts", summary="List service accounts with their grants")
 async def list_service_accounts(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
 ) -> dict[str, list[ServiceAccountOut]]:
     async with conn.cursor() as cur:
@@ -179,7 +179,7 @@ async def list_service_accounts(
 )
 async def create_service_account(
     payload: ServiceAccountCreate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
 ) -> ServiceAccountCreated:
     slug = _slug(payload.name)
@@ -283,7 +283,7 @@ async def _assert_is_service_principal(conn: AsyncConnection, client_id: str) ->
 )
 async def rotate_service_account_secret(
     client_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
 ) -> SecretRotated:
     await _assert_is_service_principal(conn, client_id)
@@ -298,7 +298,7 @@ async def rotate_service_account_secret(
 )
 async def disable_service_account(
     client_id: str,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     _admin: User = Depends(_require_admin),
 ) -> dict[str, Any]:
     # Disabling the Keycloak client is the primary revocation (Q8): no new tokens issue, and the

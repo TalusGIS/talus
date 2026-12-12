@@ -84,7 +84,7 @@ async def _status(conn: AsyncConnection) -> ReleaseCheckStatus:
     summary="The release check: whether a newer Talus release exists (admin-only)",
 )
 async def get_release_check(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     admin: User = Depends(_require_admin),
 ) -> ReleaseCheckStatus:
     return await _status(conn)
@@ -97,7 +97,7 @@ async def get_release_check(
 )
 async def update_release_check(
     payload: ReleaseCheckUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     admin: User = Depends(_require_admin),
 ) -> ReleaseCheckStatus:
     if payload.notNow:

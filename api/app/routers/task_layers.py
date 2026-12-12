@@ -102,7 +102,7 @@ async def _people(cur: Any) -> list[tuple[str, str]]:
 )
 async def create_task_layer(
     payload: TaskLayerCreate,
-    conn: AsyncConnection = Depends(get_owner_db),  # provisions a table (runtime DDL), as POST /layers does
+    conn: AsyncConnection = Depends(get_owner_db, scope="function"),  # provisions a table (runtime DDL), as POST /layers does
     user: User = Depends(_require_publisher),
 ) -> dict[str, Any]:
     created = await _create_spatial_layer(conn, payload.display_name, payload.display_color, 4326, False,

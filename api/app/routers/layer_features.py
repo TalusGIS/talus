@@ -58,7 +58,7 @@ from ..file_ingest import (
     open_shapefile_zip,
 )
 from ..idempotency import lookup_applied_op, optional_idempotency_key, record_applied_op
-from ..layer_props import PropsError, active_field_defs, map_props_check_violation, validate_props
+from ..layer_props import PropsError, active_field_defs, as_text, map_props_check_violation, validate_props
 from ..media import MediaStoreUnavailable, remove_object
 from ..models.user import User
 from .layer_fields import _sanitize_key             # the ONE source-column -> field_key derivation
@@ -179,14 +179,17 @@ _GEOJSON_TYPES = {
 _MAX_VERTICES = 100_000
 
 
-def _validate_geojson_geometry(geom: dict) -> str | None:
+def _validate_geojson_geometry(geom: dict, *, max_vertices: int | None = _MAX_VERTICES) -> str | None:
     """Structural validation BEYOND PostGIS's lenient ST_GeomFromGeoJSON, which otherwise accepts an empty
     geometry, a single-point 'line', an unclosed polygon ring, and — worst — SILENTLY COERCES a non-numeric
     coordinate to 0 (a feature lands at lon 0 with no error). Returns a human error string, or None if usable.
     Checks: every position is a finite-number [x, y] (and its height, when that is a number, is finite too);
     lines have ≥2 points, polygon rings ≥4 + closed; nothing empty; total vertices ≤ the cap. PostGIS still
     does the authoritative parse (+ ST_Multi/ST_Force2D) after this. Covers all families so it guards
-    single-feature create/edit, bulk ingest (incl. point), the import job's GeoJSON reader and a web source."""
+    single-feature create/edit, bulk ingest (incl. point), the import job's GeoJSON reader and a web source.
+    `max_vertices=None` leaves the vertex cap out: for the import job and a web source, which already hold the
+    whole file or page under a limit on its size and which load one large shape (a flood zone, a coastline) from
+    any other kind of file without counting."""
     t = geom.get("type")
     coords = geom.get("coordinates")
     if not isinstance(coords, (list, tuple)) or len(coords) == 0:
@@ -262,8 +265,8 @@ def _validate_geojson_geometry(geom: dict) -> str | None:
 
     if err:
         return err
-    if vertices > _MAX_VERTICES:
-        return f"geometry has too many vertices ({vertices} > {_MAX_VERTICES})"
+    if max_vertices is not None and vertices > max_vertices:
+        return f"geometry has too many vertices ({vertices} > {max_vertices})"
     return None
 
 
@@ -393,7 +396,7 @@ def _slot_by_id_sql(layer_id: str, has_geom: bool = True) -> sql.Composed:
 async def create_feature(
     layer_id: str,
     payload: SlotFeatureCreate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     # Talus Field f4 (decision-talus-field-f4.md §4.2): a Bearer as before, OR a read_write field-sync
     # PAT scoped to this layer (the phone's outbox drain). `rw_claims` must follow the user dependency.
     user: User = Depends(get_current_user_rw),
@@ -967,7 +970,7 @@ def _assert_coords_match_crs(kind: str, raw: list[dict[str, Any]], source_srid: 
 async def import_features(
     layer_id: str,
     payload: FeatureImport,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -1093,7 +1096,11 @@ async def import_features(
             if kl == "notes":
                 notes = None if v is None else str(v)
             elif fk is not None:
-                props[fk] = _coerce_csv_value(field_defs[fk].data_type, v) if coerce else v
+                if coerce:
+                    v = _coerce_csv_value(field_defs[fk].data_type, v)
+                elif kind == "geojson" and field_defs[fk].data_type == "text":
+                    v = as_text(v)
+                props[fk] = v
             else:
                 unmatched.add(str(k))
         if zone is None:
@@ -1247,7 +1254,7 @@ def _calc_expr_params(payload: FeatureCalc, working_srid: int) -> tuple[str | No
 async def calc_features(
     layer_id: str,
     payload: FeatureCalc,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -1378,7 +1385,7 @@ async def get_feature(
     layer_id: str,
     fid: UUID,
     response: Response,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(get_current_user),
 ) -> dict:
     await _validate_slot(conn, layer_id)
@@ -1402,7 +1409,7 @@ async def update_feature(
     layer_id: str,
     fid: UUID,
     payload: SlotFeatureUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     # Talus Field f4: Bearer, or a read_write field-sync PAT scoped to this layer (see create_feature).
     user: User = Depends(get_current_user_rw),
     claims: dict | None = Depends(rw_claims),
@@ -1528,7 +1535,7 @@ async def update_feature(
 async def delete_feature(
     layer_id: str,
     fid: UUID,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     expected_version: str = Depends(require_if_match),

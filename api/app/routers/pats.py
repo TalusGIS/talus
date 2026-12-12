@@ -77,7 +77,7 @@ def _to_summary(row: tuple) -> TokenSummary:
 )
 async def mint_token(
     payload: TokenCreate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(get_current_user),
 ) -> TokenMinted:
     # Humans only: a service account already has its own credential; a PAT minted by one would
@@ -107,7 +107,7 @@ async def mint_token(
 
 @router.get("/me/tokens", summary="List the caller's personal access tokens (metadata only)")
 async def list_tokens(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(get_current_user),
 ) -> dict[str, list[TokenSummary]]:
     async with conn.cursor() as cur:
@@ -128,7 +128,7 @@ async def list_tokens(
 async def revoke_token(
     token_id: str,
     purge: bool = False,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(get_current_user),
 ) -> None:
     # Two owner-scoped actions on one route (both are "DELETE"), by state:

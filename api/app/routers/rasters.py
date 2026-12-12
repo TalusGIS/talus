@@ -149,7 +149,7 @@ async def create_raster(
     request: Request,
     title: str,
     description: str | None = None,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(_require_publisher),
 ) -> dict[str, Any]:
     """Ingest a COG: stream body -> GDAL-validate -> store -> `ready` row. The COG bytes are
@@ -243,7 +243,7 @@ async def create_raster(
 
 @router.get("/rasters/{raster_id}", summary="Raster item detail (can_view)")
 async def get_raster(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(get_current_user),
     raster_id: str = Depends(raster_path_id),
 ) -> dict[str, Any]:
@@ -394,7 +394,7 @@ async def raster_tilejson(
     bidx: str | None = None,
     rescale: str | None = None,
     colormap: str | None = None,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     principal: User | None = Depends(get_optional_user),
     raster_id: str = Depends(raster_path_id),
 ) -> dict[str, Any]:
@@ -425,7 +425,7 @@ async def raster_tile(
     bidx: str | None = None,
     rescale: str | None = None,
     colormap: str | None = None,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     principal: User | None = Depends(get_optional_user),
     raster_id: str = Depends(raster_path_id),
 ) -> Response:
@@ -446,7 +446,7 @@ async def raster_tile(
 @router.get("/rasters/{raster_id}/info",
             summary="Raster bounds + zoom range for the map (can_view; anonymous if public)")
 async def raster_serve_info(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     principal: User | None = Depends(get_optional_user),
     raster_id: str = Depends(raster_path_id),
 ) -> dict[str, Any]:
@@ -468,7 +468,7 @@ class RasterPoint(BaseModel):
 async def raster_point(
     lon: float,
     lat: float,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     principal: User | None = Depends(get_optional_user),
     raster_id: str = Depends(raster_path_id),
 ) -> RasterPoint:
@@ -551,7 +551,7 @@ async def export_raster(
     format: str = "cog",
     bbox: str | None = None,
     maxDim: int | None = None,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     principal: User | None = Depends(get_optional_user),
     raster_id: str = Depends(raster_path_id),
 ) -> FileResponse:
@@ -611,7 +611,7 @@ async def export_raster(
 @router.get("/rasters/{raster_id}/thumbnail.png",
             summary="Raster catalog thumbnail (can_view; anonymous if public)")
 async def raster_thumbnail(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     principal: User | None = Depends(get_optional_user),
     raster_id: str = Depends(raster_path_id),
 ) -> Response:
@@ -735,7 +735,7 @@ _RASTER_SUMMARY_COLS = (
 
 @router.get("/me/rasters", summary="The caller's rasters: owned and shared with them; for an administrator, every raster")
 async def my_rasters(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     user: User = Depends(get_current_user),
 ) -> dict[str, list[RasterCatalogSummary]]:
     # Owned keys on owner_id (transferable, T26) — a cheap DB query, no per-row OpenFGA round-trip.
@@ -809,7 +809,7 @@ async def _load_for_manage(
 
 @router.delete("/rasters/{raster_id}", summary="Delete a raster (owner or admin)")
 async def delete_raster(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     raster_id: str = Depends(raster_path_id),
@@ -858,7 +858,7 @@ async def _raster_settings_response(conn: AsyncConnection, raster_id: str) -> Ra
 
 @router.get("/rasters/{raster_id}/settings", summary="Download governance flag (owner or admin)")
 async def get_raster_settings(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     raster_id: str = Depends(raster_path_id),
@@ -870,7 +870,7 @@ async def get_raster_settings(
 @router.put("/rasters/{raster_id}/settings", summary="Set the downloadable flag (owner or admin)")
 async def set_raster_settings(
     payload: RasterSettings,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     raster_id: str = Depends(raster_path_id),
@@ -895,7 +895,7 @@ async def set_raster_settings(
 
 @router.get("/rasters/{raster_id}/delete-protection", summary="Delete-protection flag (owner or admin)")
 async def get_raster_delete_protection(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     raster_id: str = Depends(raster_path_id),
@@ -910,7 +910,7 @@ async def get_raster_delete_protection(
 @router.put("/rasters/{raster_id}/delete-protection", summary="Set delete-protection (owner or admin)")
 async def set_raster_delete_protection(
     payload: RasterDeleteProtection,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     raster_id: str = Depends(raster_path_id),
@@ -955,7 +955,7 @@ async def _raster_manage_allowed(claims: dict[str, Any] | None, user: User, rast
     summary="A raster's Public Access state + whether the caller may change it (view-gated)",
 )
 async def get_raster_public_share(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     raster_id: str = Depends(raster_path_id),
@@ -986,7 +986,7 @@ async def get_raster_public_share(
 )
 async def set_raster_public_share(
     payload: RasterPublicShareUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     raster_id: str = Depends(raster_path_id),
@@ -1021,7 +1021,7 @@ async def _raster_shares_response(conn: AsyncConnection, raster_id: str) -> Rast
 
 @router.get("/rasters/{raster_id}/shares", summary="Current share state (owner or admin)")
 async def get_raster_shares(
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     raster_id: str = Depends(raster_path_id),
@@ -1033,7 +1033,7 @@ async def get_raster_shares(
 @router.put("/rasters/{raster_id}/shares", summary="Set/replace share state (owner or admin)")
 async def set_raster_shares(
     payload: RasterShareUpdate,
-    conn: AsyncConnection = Depends(get_db),
+    conn: AsyncConnection = Depends(get_db, scope="function"),
     claims: dict[str, Any] | None = Depends(_validated_claims),
     user: User = Depends(get_current_user),
     raster_id: str = Depends(raster_path_id),

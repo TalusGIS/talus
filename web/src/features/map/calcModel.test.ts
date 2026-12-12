@@ -88,3 +88,27 @@ test('ft4: which fields the server fills, and what of this record they read', ()
   assert.deepEqual(ft4.inputsOf(ft4Fields[3].calc), [])
   assert.deepEqual(ft4.inputsOf(ft4Fields[4].calc), ['zone'])
 })
+
+test('a field the server fills in on every save is not missing from a form, nor is one worked out from it', () => {
+  const fields: F4[] = [
+    ...ft4Fields,
+    { fieldKey: 'label', dataType: 'text', calc: { op: 'join', fields: ['asset_id', 'zone'] }, calcMode: 'always' },
+    { fieldKey: 'label2', dataType: 'text', calc: { op: 'copy', field: 'label' }, calcMode: 'always' },
+    { fieldKey: 'x_layer', dataType: 'number', calc: { op: 'point_x', crs: 'layer' }, calcMode: 'always' },
+    { fieldKey: 'x_wgs', dataType: 'number', calc: { op: 'point_x', crs: 'wgs84' }, calcMode: 'always' },
+    { fieldKey: 'zone2', dataType: 'text', calc: { op: 'copy', field: 'zone' }, calcMode: 'always' },
+    { fieldKey: 'once', dataType: 'text', calc: { op: 'lookup', layer: 'tal_0123abcd', layerKey: 'z', key: 'zone', take: 'p' }, calcMode: 'on_create' },
+  ]
+  // not x_wgs or zone2 (the form shows those), nor `once` (an ordinary field: the crew can type in it)
+  assert.deepEqual([...ft4.filledInOnSave(fields)].sort(), ['asset_id', 'done_at', 'label', 'label2', 'psi', 'ward', 'x_layer'])
+})
+
+test('which fields are worked out from where the record is', () => {
+  const fields: F4[] = [
+    { fieldKey: 'x', dataType: 'number', calc: { op: 'point_x', crs: 'wgs84' }, calcMode: 'on_create' },
+    { fieldKey: 'x1', dataType: 'number', calc: { op: 'round', field: 'x', places: 1 }, calcMode: 'on_create' },
+    { fieldKey: 'n', dataType: 'number' },
+    { fieldKey: 'n1', dataType: 'number', calc: { op: 'round', field: 'n', places: 1 }, calcMode: 'on_create' },
+  ]
+  assert.deepEqual([...ft4.readsLocation(fields)].sort(), ['x', 'x1'])
+})
