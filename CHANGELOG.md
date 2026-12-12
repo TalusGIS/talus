@@ -3,6 +3,57 @@
 All notable changes to Talus GIS are documented here. Versions follow semantic
 versioning; entries describe the product surface, not internal development history.
 
+## v1.3.1 (2026-12-12)
+
+Fixes only. **A new api image, and no database migration beyond v1.3.0's.**
+
+### ★ Read before upgrading
+
+- **Upgrade with the command or by the standard procedure,** both in `docs/upgrade-runbook.md`, from 1.3.0, 1.2.0 or
+  any 1.1 release. Coming from before 1.3.0, read the 1.3.0 entry below as well.
+- **Talus+ needs the 1.3.1 bundle.** Keep it outside the install folder.
+
+### Security
+
+- **Slow downloads can no longer stall the server.** About ten slow downloads at once could leave everyone else
+  waiting. Where a raster is public and downloadable, no sign-in was needed.
+
+### Fixed
+
+**Work that was lost**
+
+- **The portal no longer throws away unsaved work when the sign-in renews,** about every four minutes. It affected
+  the feature form, the form and pop-up editors, sharing, settings and other screens.
+- **A refresh from a web address or a database no longer erases a value calculated when the record was created.**
+
+**Saves that were refused**
+
+- **A required field that the server fills in,** such as a running number, no longer blocks Save.
+- **Retiring or deleting a field that the form requires** is now refused, with the reason. Until now it was allowed,
+  and some records could no longer be saved.
+- **Talus Field, on a map with no downloaded pack, saves after the first few minutes.**
+
+**Wrong results**
+
+- **A running number set on a field that already holds numbers** goes on from the highest one.
+- **Restoring one layer brings back the labels worked out from a running number.**
+- **On a view layer, "is" on a date-and-time field finds its records.**
+- **A Yes/No condition left at Yes in the form editor is saved as Yes.**
+- **A web source refreshed only by hand reads times in the time zone the dialog names.**
+- **An X or Y filled in when a record is created** follows coordinates that were typed.
+
+**Things that failed**
+
+- **A GeoJSON source with a nested or mixed property loads.**
+- **A GeoJSON file holding one very large shape is imported again.** 1.3.0 refused a shape of more than 100,000 points.
+- **Make tasks says which records have no location,** where it answered with a server error.
+- **A view filter that is not a date or a number gets a sentence,** where it got a server error.
+- **Deleting a layer while an export or a backup reads it** no longer holds up everyone who opens it.
+- **The upgrade command** says so when the Talus+ bundle is in the install folder, and no longer takes another
+  program for an upgrade after a power cut.
+- **Talus Field:** resuming a pack download uses far less memory on the server, and the automatic sync waits while a
+  feature is being moved.
+
 ## v1.3.0 (2026-12-08)
 
 Forms and tasks, a date-and-time field, layers kept up to date from a web address, one export of everything, and
