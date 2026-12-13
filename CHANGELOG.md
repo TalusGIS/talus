@@ -17,6 +17,10 @@ Fixes only. **A new api image, and no database migration beyond v1.3.0's.**
 
 - **Slow downloads can no longer stall the server.** About ten slow downloads at once could leave everyone else
   waiting. Where a raster is public and downloadable, no sign-in was needed.
+- **Removing access takes effect whole.** When one share in a change was removed a moment before by someone else,
+  the rest of that change could be left in place: a share kept that should have gone.
+- **Export everything leaves out more keys.** A key after a `#` in a web address, a key whose name is partly
+  encoded, and a user name or password written into any address are now removed, as a key after a `?` already was.
 
 ### Fixed
 
@@ -36,7 +40,8 @@ Fixes only. **A new api image, and no database migration beyond v1.3.0's.**
 **Wrong results**
 
 - **A running number set on a field that already holds numbers** goes on from the highest one.
-- **Restoring one layer brings back the labels worked out from a running number.**
+- **Restoring one layer brings back the labels worked out from a running number.** A field whose calculation was
+  added after the backup is left empty, and the restore says to run Recalculate.
 - **On a view layer, "is" on a date-and-time field finds its records.**
 - **A Yes/No condition left at Yes in the form editor is saved as Yes.**
 - **A web source refreshed only by hand reads times in the time zone the dialog names.**
@@ -49,8 +54,12 @@ Fixes only. **A new api image, and no database migration beyond v1.3.0's.**
 - **Make tasks says which records have no location,** where it answered with a server error.
 - **A view filter that is not a date or a number gets a sentence,** where it got a server error.
 - **Deleting a layer while an export or a backup reads it** no longer holds up everyone who opens it.
+- **A layer delete that has to stop part way** puts the layer's owner and shares back and changes nothing, where it
+  could leave the layer without its owner.
 - **The upgrade command** says so when the Talus+ bundle is in the install folder, and no longer takes another
   program for an upgrade after a power cut.
+- **Applying a Talus+ bundle again for the same release** starts the api on the bundle's image, where it could
+  keep running the old one.
 - **Talus Field:** resuming a pack download uses far less memory on the server, and the automatic sync waits while a
   feature is being moved.
 
