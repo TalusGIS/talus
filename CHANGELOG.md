@@ -3,7 +3,7 @@
 All notable changes to Talus GIS are documented here. Versions follow semantic
 versioning; entries describe the product surface, not internal development history.
 
-## v1.3.1 (2026-12-12)
+## v1.3.1 (2026-12-13)
 
 Fixes only. **A new api image, and no database migration beyond v1.3.0's.**
 
