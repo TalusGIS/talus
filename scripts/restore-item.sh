@@ -18,7 +18,10 @@
 # sharing. Running numbers, completion stamps and the fields worked out from them come back as the backup
 # holds them, and a running number's counter never goes back to a number already given.
 # WHAT IT DOES NOT GET BACK (said in the output too, never silent): feature attachments (rows + files —
-# a full restore includes them); relates to other tables; the layer's change history.
+# a full restore includes them); relates to other tables; the layer's change history; the value of a
+# running number that the backup does not have as one, or a field worked out from a number or a stamp
+# whose calculation was added or changed after the backup (empty or out of date; one worked out on every
+# save is named in the output, and Recalculate fills it).
 #
 # ORDER MATTERS: the database validates every row's field values against the layer's field definitions,
 # so the definitions are restored BEFORE the rows. (Until this was done, recovering any layer whose rows
@@ -351,6 +354,7 @@ DECLARE
   v_next bigint;
   v_ids  uuid[];
   v_keys text[];
+  v_late text[];
   f      record;
 BEGIN
   SELECT string_agg(quote_ident(s.attname), ',' ORDER BY s.attnum) INTO v_cols
@@ -391,6 +395,35 @@ BEGIN
     EXECUTE format('ALTER TABLE $FEAT_TABLE ENABLE TRIGGER %I', '${ITEM}_props_validate_trigger');
     RAISE NOTICE 't47: running numbers, stamps and what is worked out from them put back as the backup holds them: % field(s), % row(s)',
       cardinality(v_keys), cardinality(v_ids);
+    -- A number, or a field worked out on every save from a number or a stamp, whose calculation the backup does
+    -- not have (added or changed after the backup was taken) has no value, or an old one, in the restored rows. It is not worked
+    -- out here: Recalculate on the layer does that, through the checks, the same way for every row. Said, never
+    -- silent. (Not a stamp: Recalculate does not stamp, and a row from before the stamp never had one. Not a field
+    -- filled once, when a record is made: Recalculate leaves those, as it does on every other record.)
+    IF to_regclass('pg_temp._lf') IS NOT NULL THEN
+      -- late: the backup has no definition of the field, or a different calculation for it (a backup whose
+      -- definitions carry no calculations, from before they existed: every one). A running number the backup
+      -- also has as a running number does not count, whatever its settings: its rows hold their numbers, and
+      -- Recalculate keeps a number a row already holds.
+      EXECUTE 'SELECT array_agg(lf.field_key) FROM platform.layer_fields lf WHERE lf.layer_id = \$1 AND lf.active'
+              ' AND lf.calc_mode = ''always'' AND lf.field_key = ANY(\$2) AND lf.calc ->> ''op'' <> ''stamp'''
+              ' AND NOT EXISTS (SELECT 1 FROM _lf b WHERE b.layer_id = lf.layer_id AND b.field_key = lf.field_key'
+              || CASE WHEN EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('pg_temp._lf')
+                                     AND attname = 'calc' AND NOT attisdropped)
+                      THEN ' AND (b.calc IS NOT DISTINCT FROM lf.calc'
+                           ' OR (lf.calc ->> ''op'' = ''number'' AND b.calc ->> ''op'' = ''number'')))'
+                      ELSE ' AND false)' END
+        INTO v_late USING '$ITEM', v_keys;
+    ELSE
+      -- a backup from before field definitions were kept has no calculation at all
+      SELECT array_agg(field_key) INTO v_late FROM platform.layer_fields
+       WHERE layer_id = '$ITEM' AND active AND calc_mode = 'always' AND field_key = ANY(v_keys)
+         AND calc ->> 'op' <> 'stamp';
+    END IF;
+    IF v_late IS NOT NULL THEN
+      RAISE NOTICE 't47: NOT BACK: % calculated field(s) whose calculation the backup does not have (%) are empty or out of date in the restored rows; run Recalculate on the layer to work them out',
+        cardinality(v_late), array_to_string(v_late, ', ');
+    END IF;
   END IF;
   -- Each running number's counter: one past the highest number now in the layer, and never below what
   -- the backup's counter or the live one had reached before this restore, so no number is given twice.
@@ -470,6 +503,8 @@ docker compose cp "$SCRATCH/apply.sql" postgres:/tmp/t47_apply.sql >/dev/null 2>
 MERGE_OK=1
 if PG -d "$PGDB" -f /tmp/t47_apply.sql > "$SCRATCH/apply.out" 2>&1; then
   pass "DB merge committed (additive, one transaction)"
+  # what the merge said about the rows' calculated values (psql writes it with the rest of its output)
+  grep -E 'NOTICE: +t47:' "$SCRATCH/apply.out" | sed -e 's/^.*NOTICE: *t47: */      /'
 else
   MERGE_OK=0
   fail "DB merge FAILED — live unchanged (transaction rolled back). The database said:"
@@ -495,7 +530,8 @@ if [ "$KIND" = layer ]; then
   [ "$LS" = ready ] && pass "registry restored (status=ready)" || fail "registry status=$LS (want ready)"
   LLF="$(LIVE "SELECT count(*) FROM platform.layer_fields WHERE layer_id='$ITEM'")"
   { [ "${LLF:-0}" -ge "${N_LF:-0}" ] 2>/dev/null; } && pass "field definitions present: $LLF (>= backup's $N_LF)" || fail "field definitions short: live=$LLF backup=$N_LF"
-  echo "  NOT restored by this tool: feature attachments, relates to other tables, the layer's change history"
+  echo "  NOT restored by this tool: feature attachments, relates to other tables, the layer's change history,"
+  echo "  and a calculated field whose calculation the backup does not have (named above if so: run Recalculate)"
 else
   [ -n "$(LIVE "SELECT 1 FROM platform.web_maps WHERE id::text='$ITEM'")" ] && pass "web_map row restored" || fail "web_map row still absent"
 fi

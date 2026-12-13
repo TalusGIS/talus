@@ -136,6 +136,83 @@ def test_deleting_a_layer_that_is_being_read_waits_a_moment_then_says_so():
     free = _Conn(_Cur())
     asyncio.run(publisher._take_for_delete(free, "tal_00000000"))
     assert free.rolled_back is False and free.cur.said[1].startswith('LOCK TABLE "assets"."tal_00000000"')
+    # the people are only asked about, and given back at once; the savepoint stays, holding the layer only
+    assert free.cur.said[2:] == ["SAVEPOINT layer_taken", "SET LOCAL lock_timeout = '1s'",
+                                 "LOCK TABLE platform.users IN ACCESS EXCLUSIVE MODE", "ROLLBACK TO SAVEPOINT layer_taken"]
+
+
+_TUPLES = [(f"user:{i}", "viewer", "layer:tal_00000000") for i in range(3)] + [("user:o", "owner", "layer:tal_00000000")]
+
+
+def test_a_delete_that_must_stop_after_the_owner_and_shares_went_puts_them_back(monkeypatch):
+    """The people are taken for real only after the authorization service has answered. If a reader took them in
+    between, the transaction goes back to holding the layer only, the owner and shares already removed are written
+    back one at a time, and the answer is the same refusal."""
+    written: list = []
+
+    async def write(batch):
+        assert len(batch) == 1                              # one at a time: a write is all or nothing
+        written.extend(batch)
+
+    async def drop(*_a, **_k):
+        raise AssertionError("dropped while the people were not taken")
+
+    async def all_there(_conn, tuples):
+        return list(tuples)
+
+    monkeypatch.setattr(publisher, "_openfga_write", write)
+    monkeypatch.setattr(publisher, "_drop_hosted_layer", drop)
+    monkeypatch.setattr(publisher, "_still_there", all_there)
+    busy = _Conn(_Cur(row=(5,), refuse=pg_errors.LockNotAvailable("canceling statement due to lock timeout")))
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(publisher._drop_with_the_people(busy, "tal_00000000", uuid4(), _TUPLES))
+    assert e.value.status_code == 409 and "Nothing was changed" in e.value.detail
+    assert written == _TUPLES and busy.rolled_back
+    assert busy.cur.said[-1] == "ROLLBACK TO SAVEPOINT layer_taken"   # back to the layer only, before the put-back
+
+    async def half(batch):
+        if batch[0][1] == "owner":
+            raise HTTPException(status_code=503, detail="authorization service unavailable")
+
+    monkeypatch.setattr(publisher, "_openfga_write", half)
+    again = _Conn(_Cur(row=(5,), refuse=pg_errors.DeadlockDetected("deadlock")))
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(publisher._drop_with_the_people(again, "tal_00000000", uuid4(), _TUPLES))
+    assert e.value.status_code == 503 and "administrator" in e.value.detail and again.rolled_back
+
+
+def test_a_delete_that_takes_the_people_keeps_the_short_wait_and_counts_first(monkeypatch):
+    seen: dict = {}
+
+    async def drop(conn, layer_id, _actor, counted=None):
+        seen["said"], seen["counted"] = list(conn.cur.said), counted
+        return counted
+
+    monkeypatch.setattr(publisher, "_drop_hosted_layer", drop)
+    free = _Conn(_Cur(row=(7,)))
+    assert asyncio.run(publisher._drop_with_the_people(free, "tal_00000000", uuid4(), [])) == 7
+    assert seen["counted"] == 7
+    assert seen["said"][0].startswith('SELECT count(*) FROM "assets"."tal_00000000"')    # before the people
+    assert seen["said"][1:] == ["SET LOCAL lock_timeout = '1s'", "LOCK TABLE platform.users IN ACCESS EXCLUSIVE MODE"]
+    assert free.rolled_back is False
+
+
+class _Answers(_Cur):
+    def __init__(self, *answers):
+        super().__init__()
+        self.answers = list(answers)
+
+    async def fetchall(self):
+        return self.answers.pop(0)
+
+
+def test_a_share_to_a_group_or_person_that_is_gone_is_not_put_back():
+    tuples = [("user:a", "owner", "layer:x"), ("user:gone", "viewer", "layer:x"), ("user:*", "public_shared", "layer:x"),
+              ("group:crew", "shared_group", "layer:x"), ("group:removed", "shared_group", "layer:x"),
+              ("org:talus#member", "org_shared", "layer:x")]
+    kept = asyncio.run(publisher._still_there(_Conn(_Answers([("crew",)], [("a",)])), tuples))
+    assert kept == [("user:a", "owner", "layer:x"), ("user:*", "public_shared", "layer:x"),
+                    ("group:crew", "shared_group", "layer:x"), ("org:talus#member", "org_shared", "layer:x")]
 
 
 def test_deleting_one_layer_while_another_is_being_read_is_refused_before_anything_is_changed(monkeypatch):
@@ -165,6 +242,71 @@ def test_deleting_one_layer_while_another_is_being_read_is_refused_before_anythi
                 await c.close()
     assert asyncio.run(delete(reader_open=False)) is None
     assert asyncio.run(delete(reader_open=True)) == 409
+
+
+def test_a_delete_holds_no_one_signing_in_while_it_asks_the_authorization_service():
+    """Between taking the layer and dropping it, the delete asks the authorization service to remove the owner and
+    shares. The people must be free while it does."""
+    async def run() -> bool:
+        conn, other = await _open(), await _open()
+        try:
+            async with conn.cursor() as cur:
+                layer_id, _fid, _uid = await _table(cur, [("name", None, None)])
+            await publisher._take_for_delete(conn, layer_id)
+            async with other.cursor() as cur:       # someone signing in, now
+                await cur.execute("SET lock_timeout = '200ms'")
+                try:
+                    await cur.execute("SELECT 1 FROM platform.users LIMIT 1")
+                    return True
+                except pg_errors.LockNotAvailable:
+                    return False
+        finally:
+            for c in (conn, other):
+                await c.rollback()
+                await c.close()
+    assert asyncio.run(run())
+
+
+def test_a_reader_that_arrives_after_the_question_makes_the_drop_put_everything_back(monkeypatch):
+    """...while the layer is still held (no second delete can read the shares half put back), the people are free,
+    and a share to a group that is gone stays gone."""
+    monkeypatch.setattr(publisher, "_PEOPLE_WAIT", "200ms", raising=False)
+    seen: list = []
+
+    async def run() -> int:
+        conn, reader, look = await _open(), await _open(), await _open()
+        try:
+            async with conn.cursor() as cur:
+                layer_id, _fid, uid = await _table(cur, [("name", None, None)])
+                await cur.execute("SELECT %s::regclass::oid, pg_backend_pid()", (f"assets.{layer_id}",))
+                oid, pid = await cur.fetchone()
+            tuples = [(f"user:{uid}", "owner", f"layer:{layer_id}"),
+                      ("group:no_such_group_" + secrets.token_hex(3), "shared_group", f"layer:{layer_id}")]
+
+            async def write(batch):
+                async with look.cursor() as cur:
+                    await cur.execute("SELECT count(*) FILTER (WHERE relation = %s), count(*) FILTER (WHERE relation = "
+                                      "'platform.users'::regclass) FROM pg_locks WHERE pid = %s AND granted AND mode = "
+                                      "'AccessExclusiveLock'", (oid, pid))
+                    seen.append((batch, await cur.fetchone()))
+
+            monkeypatch.setattr(publisher, "_openfga_write", write)
+            await publisher._take_for_delete(conn, layer_id)
+            await reader.execute("SET lock_timeout = '1s'")              # the people must be free to read now
+            await reader.execute("SELECT 1 FROM platform.users LIMIT 1")  # arrives now; its transaction is left open
+            try:
+                await publisher._drop_with_the_people(conn, layer_id, uid, tuples)
+                return 200
+            except HTTPException as e:
+                return e.status_code
+        finally:
+            for c in (conn, reader, look):
+                await c.rollback()
+                await c.close()
+    assert asyncio.run(run()) == 409
+    assert len(seen) == 1                                   # the owner; the gone group's share left out
+    (batch, (layer_held, people_held)) = seen[0]
+    assert batch[0][1] == "owner" and layer_held == 1 and people_held == 0
 
 
 # --- on a live database, rolled back -------------------------------------------------------------------------------
@@ -277,3 +419,120 @@ def test_a_refresh_replaces_the_sources_fields_and_keeps_the_owners():
             await conn.close()
     # pin is the source's and changed; size is the source's and has gone; zone is the owner's, worked out once
     assert asyncio.run(run()) == {"pin": "P2", "zone": "P1"}
+
+
+def test_a_delete_of_the_authorization_service_skips_a_tuple_already_gone(monkeypatch):
+    """The service takes a write whole or not at all; each delete asks it to pass over a tuple already gone."""
+    from app import authz
+    sent: list = []
+
+    class _Http:
+        def __init__(self, **_kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        async def post(self, _url, json):
+            sent.append(json)
+            return SimpleNamespace(raise_for_status=lambda: None)
+
+    monkeypatch.setattr(authz.httpx, "AsyncClient", _Http)
+    monkeypatch.setattr(authz.settings, "openfga_store_id", "store")
+    monkeypatch.setattr(authz.settings, "openfga_model_id", "model")
+    asyncio.run(authz._openfga_delete([(f"user:{i}", "viewer", "layer:tal_00000000") for i in range(60)]))
+    assert len(sent) == 2 and all(body["deletes"]["on_missing"] == "ignore" for body in sent)
+
+
+def test_a_drop_that_fails_for_another_reason_keeps_the_layer_with_its_owner(monkeypatch):
+    written: list = []
+
+    async def write(batch):
+        written.extend(batch)
+
+    async def all_there(_conn, tuples):
+        return list(tuples)
+
+    async def drop(*_a, **_k):
+        raise pg_errors.DependentObjectsStillExist("cannot drop table because other objects depend on it")
+
+    monkeypatch.setattr(publisher, "_openfga_write", write)
+    monkeypatch.setattr(publisher, "_still_there", all_there)
+    monkeypatch.setattr(publisher, "_drop_hosted_layer", drop)
+    conn = _Conn(_Cur(row=(5,)))
+    with pytest.raises(pg_errors.DependentObjectsStillExist):
+        asyncio.run(publisher._drop_with_the_people(conn, "tal_00000000", uuid4(), _TUPLES))
+    assert written == _TUPLES and conn.rolled_back
+    assert "ROLLBACK TO SAVEPOINT layer_taken" in conn.cur.said
+
+
+class _RaisesOn(_Cur):
+    """Raises `error` on every statement starting with `prefix`."""
+
+    def __init__(self, prefix, error, row=(5,)):
+        super().__init__(row=row)
+        self.prefix, self.error = prefix, error
+
+    async def execute(self, query, _params=None):
+        text = query if isinstance(query, str) else query.as_string(None)
+        self.said.append(text)
+        if text.startswith(self.prefix):
+            raise self.error
+
+
+def test_the_put_back_stops_at_the_first_write_refused(monkeypatch):
+    tried: list = []
+
+    async def refuse(batch):
+        tried.extend(batch)
+        raise HTTPException(status_code=503, detail="authorization service unavailable")
+
+    async def all_there(_conn, tuples):
+        return list(tuples)
+
+    monkeypatch.setattr(publisher, "_openfga_write", refuse)
+    monkeypatch.setattr(publisher, "_still_there", all_there)
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(publisher._put_back(_Conn(_Cur()), "tal_00000000", _TUPLES))
+    assert e.value.status_code == 503 and tried == _TUPLES[:1]   # the layer is held: no second wait
+
+
+def test_what_was_removed_is_logged_before_going_back(monkeypatch):
+    logged: list = []
+    monkeypatch.setattr(publisher.log, "warning", lambda event, **kw: logged.append((event, kw)))
+
+    async def write(_batch):
+        raise AssertionError("put back although going back failed")
+
+    monkeypatch.setattr(publisher, "_openfga_write", write)
+    class _Lost(_RaisesOn):
+        async def execute(self, query, _params=None):
+            text = query if isinstance(query, str) else query.as_string(None)
+            self.said.append(text)
+            if text.startswith("LOCK TABLE platform.users") or text.startswith("ROLLBACK TO"):
+                raise pg_errors.OperationalError("server closed the connection")
+
+    lost = _Conn(_Lost("", None))
+    with pytest.raises(pg_errors.OperationalError):
+        asyncio.run(publisher._drop_with_the_people(lost, "tal_00000000", uuid4(), _TUPLES))
+    assert logged and logged[0][0] == "layer_release_blocked" and logged[0][1]["removed"] == [list(t) for t in _TUPLES]
+
+
+def test_a_count_that_fails_goes_back_the_same_way(monkeypatch):
+    written: list = []
+
+    async def write(batch):
+        written.extend(batch)
+
+    async def all_there(_conn, tuples):
+        return list(tuples)
+
+    monkeypatch.setattr(publisher, "_openfga_write", write)
+    monkeypatch.setattr(publisher, "_still_there", all_there)
+    conn = _Conn(_RaisesOn("SELECT count(*)", pg_errors.QueryCanceled("canceling statement")))
+    with pytest.raises(pg_errors.QueryCanceled):
+        asyncio.run(publisher._drop_with_the_people(conn, "tal_00000000", uuid4(), _TUPLES))
+    assert written == _TUPLES and conn.rolled_back

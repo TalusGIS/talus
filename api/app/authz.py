@@ -469,13 +469,16 @@ async def _openfga_delete(tuples: list[tuple[str, str, str]]) -> None:
         async with httpx.AsyncClient(timeout=_OPENFGA_TIMEOUT) as client:
             for start in range(0, len(tuples), _OPENFGA_DELETE_BATCH):
                 batch = tuples[start : start + _OPENFGA_DELETE_BATCH]
+                # Each tuple of the batch is removed whether or not another is already gone: the service
+                # takes a write whole or not at all.
                 body = {
                     "authorization_model_id": settings.openfga_model_id,
                     "deletes": {
+                        "on_missing": "ignore",
                         "tuple_keys": [
                             {"user": u, "relation": r, "object": o}
                             for (u, r, o) in batch
-                        ]
+                        ],
                     },
                 }
                 resp = await client.post(url, json=body)

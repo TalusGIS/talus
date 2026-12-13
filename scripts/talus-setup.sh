@@ -270,6 +270,21 @@ apply_plus() {
   # shellcheck disable=SC2086 — intentional word split on the space-joined service names
   docker compose up -d --no-deps $plus_services || die "docker compose up failed"
 
+  # A bundle issued again for the release already installed carries a new image under the same
+  # tag. Compose compares the service's configuration, which names the tag, not the image behind
+  # it, so it can leave the api running the image it had. Check what the api runs, and recreate
+  # it if it is not the image just verified.
+  api_cid="$(docker compose ps -q api 2>/dev/null)"
+  RUN_ID=""
+  [ -n "$api_cid" ] && RUN_ID="$(docker inspect --format '{{.Image}}' "$api_cid" 2>/dev/null)"
+  if [ "$RUN_ID" != "$WANT_ID" ]; then
+    say "  the api runs ${RUN_ID:-nothing}, not the bundle's image: recreating it ..."
+    docker compose up -d --no-deps --force-recreate api || die "docker compose up failed"
+    api_cid="$(docker compose ps -q api 2>/dev/null)"
+    RUN_ID="$(docker inspect --format '{{.Image}}' "$api_cid" 2>/dev/null)"
+    [ "$RUN_ID" = "$WANT_ID" ] || die "the api does not run the bundle's image (it runs ${RUN_ID:-nothing}) — check: docker compose logs api"
+  fi
+
   # Wait for the api before touching it (fresh image pull-up can take a moment).
   i=0
   until curl -s -o /dev/null "http://127.0.0.1:8000/health" 2>/dev/null; do

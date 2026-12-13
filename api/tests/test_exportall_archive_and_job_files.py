@@ -297,6 +297,20 @@ def test_the_two_kinds_of_value_are_told_apart_in_one_definition():
      "Watch at https://video.example.org/watch?v=abc&key= before Tuesday."),
     ("https://city.example.org/agenda?meeting=42&token=SECRET (the agenda)",
      "https://city.example.org/agenda?meeting=42&token= (the agenda)"),
+    # a key handed back after a `#`, a name percent-encoded in part, a sign-in written into an address
+    ("Back to https://app.example.org/cb#access_token=SECRET&state=x after signing in",
+     "Back to https://app.example.org/cb#access_token=&state=x after signing in"),
+    ("See https://gis.example.com/wms?api%5Fkey=SECRET&x=1 for the layer",
+     "See https://gis.example.com/wms?api%5Fkey=&x=1 for the layer"),
+    ("Sign in at https://bob:SECRET@gis.example.com/admin?x=1 before Friday",
+     "Sign in at https://gis.example.com/admin?x=1 before Friday"),
+    ("Sign in at https://SECRET@gis.example.com before Friday", "Sign in at https://gis.example.com before Friday"),
+    ("The database is postgresql://gis:SECRET@db.example.org:5432/gis for now",
+     "The database is postgresql://db.example.org:5432/gis for now"),
+    # a user name that is itself an email address, and a password with an @ in it: up to the last @
+    ("Sign in at https://bob@example.org:SECRET@gis.example.com/admin before Friday",
+     "Sign in at https://gis.example.com/admin before Friday"),
+    ("Use postgresql://gis:p@SECRET@db.example.org/gis today", "Use postgresql://db.example.org/gis today"),
 ])
 def test_a_key_is_removed_where_the_value_does_not_read_as_an_address(value, expected):
     cut, changed = lists.cut_addresses({"url": value})
@@ -309,6 +323,9 @@ def test_a_key_is_removed_where_the_value_does_not_read_as_an_address(value, exp
     "https://gis.example.com/wms?LAYERS=My Layer&monkeys=3",  # a name that only contains "key" in the middle
     "See https://a.example.org/x?id=7 and the token=abc note",  # "token=" not after ? or &
     "https://gis.example.com/wms?LAYERS=My Layer&k=SECRET",  # an unusual name: not caught, as ruled
+    "Write to bob@example.org about https://gis.example.com/maps/@main/x today",  # an @ outside the host part
+    "See https://gis.example.com/page#section-2 for more",  # a fragment that carries no key
+    "In C#key=value pairs are typed; press #hotkey=F5 to refresh",  # a # outside an address is ordinary text
 ])
 def test_a_parameter_not_named_as_a_key_is_left_as_written(value):
     assert lists.cut_addresses({"note": value}) == ({"note": value}, 0)
@@ -462,3 +479,35 @@ def test_a_layer_that_is_still_there_and_cannot_be_exported_fails_the_export_and
 def test_the_refusal_of_a_layer_names_it():
     assert "tal_0a1b2c3d" in str(LayerNotExportable("tal_0a1b2c3d"))
     assert LayerNotExportable("tal_0a1b2c3d").layer_id == "tal_0a1b2c3d"
+
+
+def test_a_long_run_of_words_that_could_start_an_address_is_read_in_one_pass():
+    """Written text is a person's: it can be long and odd. Each pattern looks at each place a bounded number of times."""
+    import time
+    odd = "a." * 50_000 + "://" + "b" * 50_000 + " " + "?a" * 50_000 + " https://h/x#" + "%41" * 50_000
+    started = time.monotonic()
+    lists.cut_addresses({"note": "word " + odd})
+    assert time.monotonic() - started < 2
+
+
+@pytest.mark.parametrize(("value", "expected"), [
+    ("https://a.example.org,https://u:SECRET@b.example.org", "https://a.example.org,https://b.example.org"),
+    ("https://u1:SECRET@a.example.org,https://u2:SECRET@b.example.org", "https://a.example.org,https://b.example.org"),
+    ("https://a.example.org|postgresql://u:SECRET@db.example.org/x", "https://a.example.org|postgresql://db.example.org/x"),
+    ("https://a.example.org/x;token=SECRET", "https://a.example.org/x;token="),
+    # a key in a path ends at the next / or at what stands between two addresses
+    ("https://h.example.org/maps;apikey=SECRET/tiles/0.png", "https://h.example.org/maps;apikey=/tiles/0.png"),
+    ("https://a.example.org/x;token=SECRET,https://b.example.org/t.png", "https://a.example.org/x;token=,https://b.example.org/t.png"),
+    # the first address ends in a digit, an underscore word or a long segment, with the second joined straight on
+    ("https://gis.example.com/rest/services/Water/FeatureServer/0https://u:SECRET@b.example.org/x",
+     "https://gis.example.com/rest/services/Water/FeatureServer/0https://b.example.org/x"),
+    ("https://gis.example.com/Water_Mainshttps://u:SECRET@b.example.org/x",
+     "https://gis.example.com/Water_Mainshttps://b.example.org/x"),
+    ("https://gis.example.com/" + "a" * 40 + "https://u:SECRET@b.example.org/x",
+     "https://gis.example.com/" + "a" * 40 + "https://b.example.org/x"),
+    # an invisible character pasted between two addresses ends a key's value too
+    ("https://a.example.org/x;token=SECRET\u200bhttps://b.example.org/y", "https://a.example.org/x;token=\u200bhttps://b.example.org/y"),
+])
+def test_two_addresses_joined_without_a_space_keep_no_sign_in(value, expected):
+    cut, changed = lists.cut_addresses({"url": value})
+    assert cut == {"url": expected} and "SECRET" not in cut["url"] and changed >= 1

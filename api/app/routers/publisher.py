@@ -23,6 +23,7 @@ from uuid import UUID
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, status
+import psycopg
 from psycopg import AsyncConnection, sql
 from psycopg import errors as pg_errors
 from psycopg.rows import dict_row
@@ -249,35 +250,117 @@ async def _create_hosted_table(
 _DELETE_WAIT = "5s"
 _PEOPLE_WAIT = "1s"
 
+_BUSY = ("A layer cannot be deleted just now: an export, a backup or a refresh is reading the data. Nothing was "
+         "changed; try again when it has finished.")
+
 
 async def _take_for_delete(conn: AsyncConnection, layer_id: str) -> None:
-    """Take everything the drop of this layer needs, for this transaction, or answer 409. An export or a backup
-    reads a layer for as long as that takes, and a drop waits for it; while it waits, everyone else who opens the
-    layer waits behind it, each holding one of the server's database connections. Asked before anything about the
-    layer is changed, so a refusal changes nothing.
+    """Take the layer for this transaction, and ask whether the people can be taken, or answer 409. An export or a
+    backup reads a layer for as long as that takes, and a drop waits for it; while it waits, everyone else who opens
+    the layer waits behind it, each holding one of the server's database connections. Asked before anything about
+    the layer is changed, so a refusal changes nothing.
 
-    The people are taken too, last and for less long: a layer's rows refer to them (who made a row, who changed
-    it), and dropping a table that refers to another takes that other as well. An export or a refresh of ANY layer
-    reads them. Left to the drop itself, that wait would end in an error after the layer's owner and shares were
-    already gone. Everyone who signs in waits behind this one, so it is given up soonest."""
+    The people are asked about too: a layer's rows refer to them (who made a row, who changed it), and dropping a
+    table that refers to another takes that other as well. An export or a refresh of ANY layer reads them. They are
+    only asked about here, inside a savepoint given back at once, because everyone who signs in waits while they are
+    held: they are taken for real just before the drop (`_drop_with_the_people`), not while the authorization
+    service answers. The savepoint stays, holding the layer only, for a drop that has to stop to go back to."""
     try:
         async with conn.cursor() as cur:
             await cur.execute(sql.SQL("SET LOCAL lock_timeout = {}").format(sql.Literal(_DELETE_WAIT)))
             await cur.execute(sql.SQL("LOCK TABLE {t}, {a} IN ACCESS EXCLUSIVE MODE").format(
                 t=sql.Identifier("assets", layer_id), a=sql.Identifier("audit", f"{layer_id}_audit")))
+            await cur.execute("SAVEPOINT layer_taken")
             await cur.execute(sql.SQL("SET LOCAL lock_timeout = {}").format(sql.Literal(_PEOPLE_WAIT)))
             await cur.execute("LOCK TABLE platform.users IN ACCESS EXCLUSIVE MODE")
+            await cur.execute("ROLLBACK TO SAVEPOINT layer_taken")
     except (pg_errors.LockNotAvailable, pg_errors.DeadlockDetected):
         await conn.rollback()
         log.info("layer_release_blocked", layer_id=layer_id, reason="being_read")
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_BUSY)
+
+
+async def _still_there(conn: AsyncConnection, tuples: list[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
+    """The owner and shares worth putting back: only those to a group or a person that still exists."""
+    groups = sorted({u[len("group:"):].split("#", 1)[0] for (u, _r, _o) in tuples if u.startswith("group:")})
+    people = sorted({u[len("user:"):] for (u, _r, _o) in tuples if u.startswith("user:") and u != "user:*"})
+    try:
+        async with conn.cursor() as cur:
+            await cur.execute("SELECT group_id FROM platform.groups WHERE group_id = ANY(%s)", (groups,))
+            live_groups = {r[0] for r in await cur.fetchall()}
+            await cur.execute("SELECT id::text FROM platform.users WHERE id::text = ANY(%s)", (people,))
+            live_people = {r[0] for r in await cur.fetchall()}
+    except psycopg.Error as exc:   # the check could not be made: put everything back rather than lose an owner
+        log.warning("layer_release_put_back_unchecked", error=exc.__class__.__name__)
+        return list(tuples)
+    kept = []
+    for t in tuples:
+        u = t[0]
+        if u.startswith("group:") and u[len("group:"):].split("#", 1)[0] not in live_groups:
+            continue
+        if u.startswith("user:") and u != "user:*" and u[len("user:"):] not in live_people:
+            continue
+        kept.append(t)
+    return kept
+
+
+async def _put_back(conn: AsyncConnection, layer_id: str, tuples: list[tuple[str, str, str]]) -> None:
+    """Write back the owner and shares a delete removed, when the delete then had to stop. Called while the layer
+    is still held, so no other delete of it can read them in between. One at a time: a write is all or nothing, and
+    one already there would otherwise keep the rest of its batch out. The first write the service does not take
+    ends it: the layer is held meanwhile, and a service that does not answer would hold it once per share."""
+    kept = await _still_there(conn, tuples)
+    done = 0
+    for t in kept:
+        try:
+            await _openfga_write([t])
+        except HTTPException:
+            break
+        done += 1
+    if done < len(kept):
+        log.warning("layer_release_put_back_incomplete", layer_id=layer_id, put_back=done,
+                    not_confirmed=[list(t) for t in kept[done:]])
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="A layer cannot be deleted just now: an export, a backup or a refresh is reading the data. Nothing "
-            "was changed; try again when it has finished.",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The layer was not deleted, but its owner and shares may not all be back. An administrator can "
+            "delete it, or share it again.",
         )
+    log.info("layer_release_put_back", layer_id=layer_id, tuples=len(kept), left_out=len(tuples) - len(kept))
 
 
-async def _drop_hosted_layer(conn: AsyncConnection, layer_id: str, actor: UUID) -> int:
+async def _drop_with_the_people(
+    conn: AsyncConnection, layer_id: str, actor: UUID, tuples: list[tuple[str, str, str]],
+) -> int:
+    """Take the people, then drop the layer. They were free a moment ago (`_take_for_delete`); if a reader has taken
+    them since, or the drop meets a save of the same layer head on, the transaction goes back to holding the layer
+    only, the owner and shares already removed are written back, and the answer is the same 409 as before anything
+    was changed. Any other database error on the way goes back the same way and is then raised as it was. The drop
+    keeps the short wait: everyone who signs in waits while the people are held."""
+    try:
+        async with conn.cursor() as cur:   # counted before the people are taken; the layer is held, so it cannot change
+            await cur.execute(sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier("assets", layer_id)))
+            n = (await cur.fetchone())[0]
+            await cur.execute(sql.SQL("SET LOCAL lock_timeout = {}").format(sql.Literal(_PEOPLE_WAIT)))
+            await cur.execute("LOCK TABLE platform.users IN ACCESS EXCLUSIVE MODE")
+        return await _drop_hosted_layer(conn, layer_id, actor, counted=n)
+    except psycopg.Error as exc:
+        busy = isinstance(exc, (pg_errors.LockNotAvailable, pg_errors.DeadlockDetected))
+        # what was removed is written down first, in case the connection itself is what failed
+        log.warning("layer_release_blocked", layer_id=layer_id,
+                    reason="being_read_at_drop" if busy else exc.__class__.__name__,
+                    error=None if busy else str(exc)[:500], removed=[list(t) for t in tuples])
+        try:
+            async with conn.cursor() as cur:
+                await cur.execute("ROLLBACK TO SAVEPOINT layer_taken")
+            await _put_back(conn, layer_id, tuples)
+        finally:
+            await conn.rollback()
+        if busy:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_BUSY)
+        raise   # anything else is still a server error; the layer is kept, with its owner and shares
+
+
+async def _drop_hosted_layer(conn: AsyncConnection, layer_id: str, actor: UUID, counted: int | None = None) -> int:
     """Delete a hosted layer — spatial OR table (decision-slot-provisioning.md unified delete on the
     V059 semantics): DROP the physical asset + its audit shadow, then delete the registry row + its
     metadata + owner-field defs. Every hosted layer is on-demand now (the slot pool is retired), so
@@ -288,8 +371,11 @@ async def _drop_hosted_layer(conn: AsyncConnection, layer_id: str, actor: UUID) 
     audit_tbl = sql.Identifier("audit", f"{layer_id}_audit")
     async with conn.cursor() as cur:
         await _set_audit_context(cur, actor)
-        await cur.execute(sql.SQL("SELECT count(*) FROM {tbl}").format(tbl=tbl))
-        n = (await cur.fetchone())[0]
+        if counted is None:
+            await cur.execute(sql.SQL("SELECT count(*) FROM {tbl}").format(tbl=tbl))
+            n = (await cur.fetchone())[0]
+        else:
+            n = counted
         await cur.execute(sql.SQL("DROP TABLE {tbl}").format(tbl=tbl))
         await cur.execute(sql.SQL("DROP TABLE {atbl}").format(atbl=audit_tbl))
         await cur.execute(
@@ -583,11 +669,16 @@ async def release_layer(
     # Delete ALL tuples on the object (owner AND any org_shared/shared_group), not just
     # owner — §Q4.
     tuples = await _openfga_read_object_tuples(f"layer:{layer_id}")
-    await _openfga_delete(tuples)
+    try:
+        await _openfga_delete(tuples)
+    except HTTPException:
+        # some batches may have gone before the service stopped answering: put back what can be, keep the 503
+        await _put_back(conn, layer_id, tuples)
+        raise
 
     # Unified delete (decision-slot-provisioning.md): every hosted layer — spatial or table — is
     # on-demand, so delete DROPs it outright. The old return-to-pool path is retired with the pool.
-    features_deleted = await _drop_hosted_layer(conn, layer_id, actor)
+    features_deleted = await _drop_with_the_people(conn, layer_id, actor, tuples)
     log.info(
         "layer_deleted",
         layer_id=layer_id,

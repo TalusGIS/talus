@@ -16,10 +16,11 @@ host name only: an address can carry a key in its query string, and a connection
 For the same reason, a value in the definition of a web map or another item that is a web address,
 something the item points at, is written with its host and path and nothing after a `?` or `#`. An
 address inside text a person wrote, such as a link in a dashboard's text, is left as it was written:
-it is that person's words, like a value in a layer's row, and the export does not edit those. One
-thing is taken out of any value, written text included: the value of a query parameter whose name
-says it is a key (`token=`, `apikey=` and the like). An address with a space or a quote in its query
-does not read as one whole value, and a key is not part of what anyone meant to write.
+it is that person's words, like a value in a layer's row, and the export does not edit those. Two
+things are taken out of any value, written text included: the value of a parameter whose name says
+it is a key (`token=`, `apikey=` and the like), after a `?` or, inside an address, after a `#`; and a
+user name or password written into an address before its host. An address with a space or a quote
+in its query does not read as one whole value, and a key is not part of what anyone meant to write.
 
 Text a person typed goes into CSV files that are likely to be opened in a spreadsheet. A cell that
 begins with a character a spreadsheet would run as a formula is written with a leading apostrophe.
@@ -126,21 +127,41 @@ def _cut_address(match: "re.Match[str]") -> str:
 # characters come with a value pasted from a web page.
 _BETWEEN_ADDRESSES = " \t\r\n,;| ​‌‍⁠﻿"
 
-# A query parameter whose name says it carries a key, and its value. The value ends where the next
-# parameter, a fragment, a space, a quote or an angle bracket begins.
-_KEY_PARAMETER = re.compile(
-    r"([?&;](?:[a-z0-9_.\-]*(?:token|key|secret|password|passwd|pwd|signature|credential)|sig|auth)=)"
-    r"[^&#;\s\"'<>\\]+",
-    re.IGNORECASE,
-)
+# A parameter whose name says it carries a key, and its value. A name may be percent-encoded in part
+# (`api%5Fkey`). The value ends where the next parameter, a fragment, a space, a quote or an angle
+# bracket begins. After a `?`, `&` or `;` anywhere; after a `#` only inside a web address (a sign-in
+# service hands its key back there), so that `C#key=` in a sentence is left alone.
+_KEY_NAME = r"(?:(?:[a-z0-9_.\-]|%[0-9a-f]{2})*(?:token|key|secret|password|passwd|pwd|signature|credential)|sig|auth)="
+_KEY_VALUE = r"[^&#;\s\"'<>\\]+"
+_KEY_PARAMETER = re.compile(rf"([?&;]{_KEY_NAME}){_KEY_VALUE}", re.IGNORECASE)
+_FRAGMENT_KEY = re.compile(rf"(#{_KEY_NAME}){_KEY_VALUE}", re.IGNORECASE)
+# In a value made only of addresses, already cut before any `?`, a key can sit only in a path (`;apikey=`):
+# its value ends at the next `/` or at what may stand between two addresses.
+_PATH_KEY = re.compile(rf"([&;]{_KEY_NAME})[^&#;/,|\s\"'<>\\\u200b\u200c\u200d\u2060\ufeff]+", re.IGNORECASE)
+
+# A user name or password written into an address of any kind (`https://`, `postgresql://`, ...)
+# before its host: everything between `://` and the LAST `@` before the first `/`, `?` or `#`, as a
+# browser reads it (a user name may itself be an email address). The scheme's length is bounded so
+# that a long run of dotted words costs one short look each.
+_SIGN_IN = re.compile(r"([a-z][a-z0-9+.\-]{0,31}://)[^\s/?#\"'<>\\]+@", re.IGNORECASE)
 
 
 def _drop_key_values(s: str) -> tuple[str, int]:
-    """`s` with the value of every query parameter named as a key removed, the name and `=` kept, and
-    how many were removed. This holds for text a person wrote too: an address that does not read as
-    one whole value, because a space or a quote sits in its query, still keeps its key out of the
-    archive, and a key is not part of what a person meant to say."""
-    return _KEY_PARAMETER.subn(r"\1", s)
+    """`s` with the value of every parameter named as a key removed, the name and `=` kept, and any
+    user name or password written into an address removed, and how many were removed. This holds
+    for text a person wrote too: an address that does not read as one whole value, because a space or
+    a quote sits in its query, still keeps its key out of the archive, and a key is not part of what a
+    person meant to say."""
+    s, signed_in = _SIGN_IN.subn(r"\1", s)
+    s, keys = _KEY_PARAMETER.subn(r"\1", s)
+    after_hash = 0
+
+    def drop(match: "re.Match[str]") -> str:
+        nonlocal after_hash
+        out, n = _FRAGMENT_KEY.subn(r"\1", match.group(0))
+        after_hash += n
+        return out
+    return _ADDRESS.sub(drop, s), signed_in + keys + after_hash
 
 
 def cut_addresses(value: Any) -> tuple[Any, int]:
@@ -153,7 +174,8 @@ def cut_addresses(value: Any) -> tuple[Any, int]:
     commas, semicolons or bars between them. That is the shape of a field an item points at, whatever
     the field is called and whichever kind of item holds it. A value that holds other words as well is
     text a person wrote, and it is returned as it is, addresses and all, except that the value of a
-    query parameter named as a key is removed from it. The count is of addresses cut and keys removed."""
+    parameter named as a key, and a user name or password written into an address, are removed from it.
+    The count is of addresses cut, keys removed and sign-ins removed."""
     changed = 0
 
     def text(s: str) -> str:
@@ -168,7 +190,12 @@ def cut_addresses(value: Any) -> tuple[Any, int]:
             cut = _cut_address(match)
             changed += cut != match.group(0)
             return cut
-        return _ADDRESS.sub(swap, s)
+        # Two addresses written with no space between them read as one, cut at the first's host only, and
+        # a key can sit in a path after a `;`: a user name or password, and a key's value, are taken out here.
+        s, signed_in = _SIGN_IN.subn(r"\1", _ADDRESS.sub(swap, s))
+        s, keys = _PATH_KEY.subn(r"\1", s)
+        changed += signed_in + keys
+        return s
 
     def walk(v: Any) -> Any:
         if isinstance(v, str):
@@ -372,7 +399,8 @@ async def _write(conn: AsyncConnection, archive: ArchiveWriter, warn: Callable[[
         warn(f"{addresses_cut} web address(es) that maps and other items point at were written "
              "without what followed a '?' or '#', or without the value of a part named as a key "
              "(such as 'token=' or 'apikey='), where an address can carry a key. The host and path are kept. "
-             "A link inside text a person wrote is left as written, apart from such a key.")
+             "A link inside text a person wrote is left as written, apart from such a key and a user name or "
+             "password written into it.")
 
     # -- metadata -----------------------------------------------------------------------------
     for m in await _rows(conn, "platform.item_metadata", "item_id"):
