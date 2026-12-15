@@ -3,6 +3,60 @@
 All notable changes to Talus GIS are documented here. Versions follow semantic
 versioning; entries describe the product surface, not internal development history.
 
+## v1.3.2 (2026-12-15)
+
+Fixes only. **A new api image and two database migrations.** No record is changed by them.
+
+### ★ Read before upgrading
+
+- **Upgrade with the command or by the standard procedure,** both in `docs/upgrade-runbook.md`, from 1.3.1, 1.3.0,
+  1.2.0 or any 1.1 release. Coming from before 1.3.0, read the 1.3.0 entry below as well.
+- **This release has two database migrations, so back up first.** The upgrade command takes its own safety copy; the
+  standard procedure starts with a backup. The migrations rebuild the index that a lookup calculation reads by.
+  Where a lookup's key field is blank in most records of a large layer, the upgrade takes longer: about 12 seconds
+  for 300,000 such records in our test, and four times that for twice as many.
+- **Talus+ needs the 1.3.2 bundle.** Keep it outside the install folder.
+
+### Fixed
+
+**Work that was lost**
+
+- **Talus Field keeps the open form** when signal comes back after the app was opened without it, and when your
+  sign-in session ends while you are working. The form was closed and what was typed lost. The pack stays open; the
+  sign-in card waits until you go back to the map list.
+
+**Saves that were refused**
+
+- **"A date plus days" that lands past the year 9999** leaves the field empty. The record could not be saved at all.
+  A result before the year 1 is empty too, where a wrong date was saved without a word.
+- **A long text in a field another layer looks up by** (over about 2,700 characters) is saved. The save was refused.
+- **A "required when" rule on a field that was later retired** no longer stops a save. A server that reached this
+  state on v1.3.0 is mended by the upgrade.
+
+**Wrong results**
+
+- **The form's preview of "a date plus days"** agrees with what is saved for a year before 100.
+
+**Slow**
+
+- **A value looked up from a large layer is read through its index.** Since v1.3.0 it was read by going through that
+  layer record by record on every save: close to half a second for each lookup on a layer of 330,000 records, which
+  could make Recalculate and large imports very slow.
+
+**Things that failed**
+
+- **Talus Field no longer stays on "Offline" after the signal is back.** The map list could go on saying Offline,
+  with Try again doing nothing, until the app was closed and opened again.
+- **A pack rebuilt while a phone downloads it** no longer ends in "ask for a rebuild" or "HTTP 409". The phone
+  fetches the new build, or says the pack is being rebuilt and carries on when you press Resume.
+- **A pack download carries on when you open a map.** It stopped after about five minutes, the list showed it as
+  paused, and Resume said it was already downloading.
+- **A Talus Field form with a date or a date-and-time field no longer slides sideways on an iPhone.** The date boxes
+  were drawn wider than the screen.
+- **Talus Field's "Changed by someone else" screen fits the phone** when a value or a field name has no place to
+  break (an asset tag, an email address): the long word wraps. The screen had to be dragged sideways to read
+  "Theirs". A photo or file with a very long name no longer pushes Remove off the screen.
+
 ## v1.3.1 (2026-12-13)
 
 Fixes only. **A new api image, and no database migration beyond v1.3.0's.**
