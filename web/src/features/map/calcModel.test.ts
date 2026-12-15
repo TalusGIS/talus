@@ -64,6 +64,21 @@ test('days: an impossible date is empty, not a guess', () => {
   assert.equal(compute({ op: 'add_days', field: 'd', days: 1 }, { d: '2026-02-30' }, 'date'), null)
 })
 
+test('days: a result outside the years 1 to 9999 is empty, as the server gives it', () => {
+  assert.equal(compute({ op: 'add_days', field: 'd', days: 60 }, { d: '9999-12-01' }, 'date'), null)
+  assert.equal(compute({ op: 'add_days', field: 'd', days: -30 }, { d: '0001-01-10' }, 'date'), null)
+  assert.equal(compute({ op: 'add_days', field: 'd', days: -9 }, { d: '0001-01-10' }, 'date'), '0001-01-01')
+  assert.equal(compute({ op: 'add_days', field: 'd', days: 5 }, { d: '0999-12-30' }, 'date'), '1000-01-04')
+})
+
+test('days: there is no year 0000, in a date read or a date written', () => {
+  // the server reads 0000-06-01 as empty, so nothing is worked out from it
+  assert.equal(compute({ op: 'add_days', field: 'd', days: 365 }, { d: '0000-06-01' }, 'date'), null)
+  assert.equal(compute({ op: 'days_between', fields: ['a', 'b'] }, { a: '0000-01-01', b: '0001-01-01' }, 'number'), null)
+  // and a number of days that is not a number gives an empty date, not the text "NaN"
+  assert.equal(compute({ op: 'add_days', field: 'd', days: Number.NaN }, { d: '2026-01-01' }, 'date'), null)
+})
+
 const ft4 = await import('./calcModel.ts')
 type F4 = Parameters<typeof ft4.applyCalculations>[0][number]
 const ft4Fields: F4[] = [

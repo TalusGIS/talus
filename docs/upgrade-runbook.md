@@ -163,6 +163,18 @@ A normal upgrade takes **well under a minute** of installer time; the backup is 
 
 ## Per-version notes
 
+### Upgrading to v1.3.2
+
+- **From 1.3.1, 1.3.0, 1.2.0 or any 1.1 release, with `scripts/talus-upgrade.sh` or by the standard procedure above.**
+  This release adds two database migrations. They change no record: they rebuild the index that a lookup calculation
+  reads by and correct three rules of calculations and forms. Back up first, as the procedure says; the upgrade
+  command takes its own safety copy. Coming from before 1.3.0, read its note below as well. The upgrade pulls a new
+  api image.
+- **Where a lookup's key field is blank in most records of a large layer, the upgrade takes longer:** about 12
+  seconds for 300,000 such records in our test, and four times that for twice as many.
+- **Talus+ needs the 1.3.2 bundle.** Apply it as step 2 of **Talus+ installs** below; an earlier bundle is refused.
+  With the upgrade command, keep the bundle outside the install folder: the upgrade replaces what is in it.
+
 ### Upgrading to v1.3.1
 
 - **From 1.3.0, 1.2.0 or any 1.1 release, with `scripts/talus-upgrade.sh` or by the standard procedure above.** This

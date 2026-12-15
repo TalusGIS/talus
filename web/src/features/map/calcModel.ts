@@ -117,16 +117,22 @@ function dayOf(v: unknown): number | null {
   const m = DAY_RE.exec(v)
   if (!m) return null
   const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])]
-  const t = Date.UTC(y, mo - 1, d)
-  const back = new Date(t)
+  if (y < 1) return null // there is no year 0000: the server reads such a date as empty
+  // setUTCFullYear, not Date.UTC: Date.UTC reads a year below 100 as 19xx, where the server reads it as written
+  const back = new Date(0)
+  back.setUTCFullYear(y, mo - 1, d)
   if (back.getUTCFullYear() !== y || back.getUTCMonth() !== mo - 1 || back.getUTCDate() !== d) return null
-  return t / 86400000
+  return back.getTime() / 86400000
 }
 
-function dayText(day: number): string {
+/** A day number as YYYY-MM-DD, or null outside 0001-01-01 .. 9999-12-31, which have no such spelling (the server
+ *  gives an empty value there too, rather than a date its own check refuses). */
+function dayText(day: number): string | null {
   const d = new Date(day * 86400000)
-  const p = (n: number): string => String(n).padStart(2, '0')
-  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}`
+  const y = d.getUTCFullYear()
+  if (!(y >= 1 && y <= 9999)) return null // written this way round so that "not a number" is empty too
+  const p = (n: number, w = 2): string => String(n).padStart(w, '0')
+  return `${p(y, 4)}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}`
 }
 
 /** One calculation's result over the record's values, or null for an empty result; `undefined` when the
