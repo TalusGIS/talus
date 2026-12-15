@@ -5,6 +5,7 @@ PostgreSQL replaces a function whole, so V127 carries `assets.fn_apply_calculati
 every calculated save, or every save, without a test noticing until then. This reads the three files and checks that
 putting the intended changes into the old bodies gives exactly the new ones.
 """
+import re
 from pathlib import Path
 
 _MIGRATIONS = Path(__file__).resolve().parents[2] / "db" / "migrations"
@@ -64,6 +65,24 @@ def test_the_validation_differs_from_v125_only_in_the_required_when_loop():
     new = _body("V127__calc_edges.sql", start)
     assert old.count(_REQUIRED_IF_BEFORE) == 1
     assert new == old.replace(_REQUIRED_IF_BEFORE, _REQUIRED_IF_AFTER)
+
+
+def test_v127_builds_no_index_itself():
+    """V127 changes what the index function makes and leaves the indexes of lookups already set up alone: V128 runs
+    straight after it, drops every earlier index and builds its own. A hash index built here first, to be dropped
+    there, took nearly four minutes where 540,000 records held the same blank key (5.7 s at 270,000), with the
+    server stopped for the upgrade."""
+    text = (_MIGRATIONS / "V127__calc_edges.sql").read_text(encoding="utf-8")
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("--"))
+    # the index function is named twice and no more: where it is defined and where its use is revoked. A third
+    # mention would be a call, however it is written (PERFORM in a DO block, a plain SELECT, another dollar tag).
+    assert len(re.findall(r"ensure_props_key_index\s*\(", code)) == 2
+    # the one CREATE INDEX is the function's own, run only when a lookup is set up
+    assert code.count("CREATE INDEX") == 1
+    assert code.index("CREATE INDEX") < code.index("$$ LANGUAGE plpgsql;")
+    # and V128 is where each lookup already set up gets its index
+    v128 = (_MIGRATIONS / "V128__lookup_index_used.sql").read_text(encoding="utf-8")
+    assert "PERFORM platform.ensure_props_key_index(r.layer, r.layer_key);" in v128
 
 
 def test_only_v128_restates_either_function_after_this():

@@ -1,6 +1,7 @@
 """V127 on a live database: a date plus days out of range, a long lookup key, a rule on a retired field.
 
-Each case fails on V126 and passes on V127. Everything happens inside ONE transaction that is always rolled back:
+Each case fails on V126 and passes on V127, but for the one on an index that is already there, which says that V127
+leaves it alone. Everything happens inside ONE transaction that is always rolled back:
 the source layer is a real table under `assets` (a lookup may only name one of those, and its index is made there),
 the layer being written a temporary table carrying the validate trigger. Nothing is ever committed. Skips without a
 database. V127_DRY_RUN_SQL=<path to V127> runs the migration's SQL inside the same rolled-back transaction first, so
@@ -182,8 +183,10 @@ def test_a_long_lookup_key_saves_and_is_found():
     assert len(defs) == 1 and ("USING hash" in defs[0] or "md5(" in defs[0]), defs
 
 
-def test_an_existing_btree_lookup_index_is_rebuilt_as_hash():
-    """What V127's loop does for a server that already has lookups: the V126 index goes, a hash index comes."""
+def test_an_existing_btree_lookup_index_is_left_as_it_is():
+    """A server that already has lookups: V127 builds nothing for them. The V126 index stays until V128, which runs
+    straight after, drops it and builds its own (test_v128_lookup_index_live.py). A hash index built here in
+    between took minutes where very many records held the same key."""
     if not _DRY_RUN:
         pytest.skip("needs V127_DRY_RUN_SQL: it makes a V126 index first, then runs the migration over it")
 
@@ -212,7 +215,7 @@ def test_an_existing_btree_lookup_index_is_rebuilt_as_hash():
 
     rows, name_q = _run(body)
     assert len(rows) == 1, rows
-    assert rows[0][0] == name_q.replace("_q_", "_h_") and "USING hash" in rows[0][1]
+    assert rows[0][0] == name_q and "USING hash" not in rows[0][1]
 
 
 # --- a required-when rule on a retired field (bug 5's mending) ------------------------------------------------------

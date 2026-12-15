@@ -17,7 +17,8 @@
 --   3. Blank keys cost nothing special. An import stores an empty cell as "", and V127's hash index put every such
 --      row in one bucket, each one added walking the chain (11.8 s to build over 300,815 blanks, measured).
 --   4. Every lookup index of an earlier kind is dropped, also one that no lookup names any more: a lookup removed
---      or pointed at another field left its index behind, and V127 only rebuilt the ones a lookup still names.
+--      or pointed at another field left its index behind. V127 builds no index, so this is also where every lookup
+--      already set up gets the one it reads by.
 --
 --   platform.ensure_props_key_index restated whole (index kind and name); assets.fn_apply_calculations restated
 --   WHOLE from V127 (the house rule for trigger bodies), changed only where marked "V128".

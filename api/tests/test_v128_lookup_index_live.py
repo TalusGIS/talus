@@ -240,8 +240,8 @@ def test_the_index_is_one_btree_on_the_md5_of_the_key_and_making_it_again_change
 
 
 def test_the_upgrade_replaces_every_earlier_index_and_drops_one_no_lookup_names():
-    """What V128's loop does on a server that has lookups: V127's index for a lookup in use is replaced, and an
-    index left behind by a lookup since removed goes."""
+    """What V128's loop does on a server that has lookups: the index a lookup in use arrives with is replaced (V126's
+    B-tree, since V127 builds none), and an index left behind by a lookup since removed goes, whatever its kind."""
     if not _DRY_RUN:
         pytest.skip("needs V128_DRY_RUN_SQL: it makes the earlier indexes first, then runs the migration over them")
 
@@ -252,11 +252,12 @@ def test_the_upgrade_replaces_every_earlier_index_and_drops_one_no_lookup_names(
         source = await _source(conn, blank_every=50)
         target = await _target(conn, source)                 # a lookup by `code` is set up
         async with conn.cursor() as cur:
-            # V127's index for the lookup in use, and V126's and V125's for keys no lookup names any more
-            await cur.execute(f'CREATE INDEX "{name(source, "h", "code")}" ON assets.{source} '
-                              "USING hash ((assets.calc_key(props -> 'code')))")
-            await cur.execute(f'CREATE INDEX "{name(source, "q", "pressure")}" ON assets.{source} '
-                              "((assets.calc_key(props -> 'pressure')))")
+            # V126's index for the lookup in use, as a released server has it; and for keys no lookup names any
+            # more, a hash index of the kind V127's function makes and V125's index
+            await cur.execute(f'CREATE INDEX "{name(source, "q", "code")}" ON assets.{source} '
+                              "((assets.calc_key(props -> 'code')))")
+            await cur.execute(f'CREATE INDEX "{name(source, "h", "pressure")}" ON assets.{source} '
+                              "USING hash ((assets.calc_key(props -> 'pressure')))")
             await cur.execute(f'CREATE INDEX "{name(source, "k", "old")}" ON assets.{source} ((props ->> \'old\'))')
             await cur.execute(Path(_DRY_RUN).read_text(encoding="utf-8"))
         before = await _rows_read(conn, source)

@@ -1,12 +1,16 @@
 -- V127 — three edges of the calculated and required-when checks.
--- Tier-2, backup-gated. Nothing in a row is changed; one kind of index is rebuilt.
+-- Tier-2, backup-gated. Nothing in a row is changed, and no index is built here (V128 builds them).
 --
 --   1. "A date plus days" that lands outside 0001-01-01 .. 9999-12-31 is empty. It used to give 10000-01-01, which
 --      the date check then refused, so the record could not be saved at all; or, before year 1, a day without its
 --      era, saved as a wrong date.
---   2. The index a lookup reads its source by is a hash index. A B-tree entry holds at most about 2,700 bytes, so a
---      longer text in a looked-up key field refused the save of that record; a hash index stores a hash, and the
---      lookup only ever asks "equal". Every lookup already set up gets the new index; the old one is dropped.
+--   2. From here platform.ensure_props_key_index makes a hash index for the key a lookup reads its source by. A
+--      B-tree entry holds at most about 2,700 bytes, so a longer text in a looked-up key field refused the save of
+--      that record; a hash index stores a hash, and the lookup only ever asks "equal". This migration builds no
+--      index for a lookup already set up: V128, which runs straight after it, drops every earlier index and builds
+--      its own for each lookup, and that is where such a lookup is mended. Building a hash index here first, to
+--      be dropped there, held the upgrade up where very many records hold the same key: a few seconds for 270,000
+--      blank keys and nearly four minutes for 540,000, measured.
 --   3. The required-when check skips a rule whose field, or whose condition field, is no longer an active field of
 --      the layer. A layer whose field was retired under such a rule refused saves over a field nobody could see.
 --
@@ -28,22 +32,6 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 REVOKE EXECUTE ON FUNCTION platform.ensure_props_key_index(text, text) FROM PUBLIC, talus_app;
-
-DO $$
-DECLARE
-    r record;
-BEGIN
-    FOR r IN
-        SELECT DISTINCT calc ->> 'layer' AS layer, calc ->> 'layerKey' AS layer_key
-        FROM platform.layer_fields
-        WHERE calc ->> 'op' = 'lookup'
-    LOOP
-        IF assets.calc_source(r.layer) IS NOT NULL AND r.layer_key ~ '^[a-z][a-z0-9_]{0,62}$' THEN
-            PERFORM platform.ensure_props_key_index(r.layer, r.layer_key);
-        END IF;
-    END LOOP;
-END;
-$$;
 
 CREATE OR REPLACE FUNCTION assets.fn_apply_calculations(p_layer text, p_props jsonb, p_op text, p_geom geometry,
                                                         p_old jsonb)
