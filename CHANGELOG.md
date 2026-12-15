@@ -12,9 +12,8 @@ Fixes only. **A new api image and two database migrations.** No record is change
 - **Upgrade with the command or by the standard procedure,** both in `docs/upgrade-runbook.md`, from 1.3.1, 1.3.0,
   1.2.0 or any 1.1 release. Coming from before 1.3.0, read the 1.3.0 entry below as well.
 - **This release has two database migrations, so back up first.** The upgrade command takes its own safety copy; the
-  standard procedure starts with a backup. The migrations rebuild the index that a lookup calculation reads by.
-  Where a lookup's key field is blank in most records of a large layer, the upgrade takes longer: about 12 seconds
-  for 300,000 such records in our test, and four times that for twice as many.
+  standard procedure starts with a backup. The migrations rebuild the index that a lookup calculation reads by:
+  under a second for a layer of 300,000 records in our test.
 - **Talus+ needs the 1.3.2 bundle.** Keep it outside the install folder.
 
 ### Fixed
