@@ -24,6 +24,7 @@ import type {
   FeatureSearchResponse,
   FieldConstraints,
   FieldValuesResponse,
+  NumberRangesResponse,
   FormConfig,
   GeoCandidate,
   Geocoder,
@@ -56,6 +57,7 @@ import type {
 } from '@/lib/api/types'
 import { slotFeatureFromList, type PublicSlotFeature } from '@/lib/api/publicFeature'
 import { plainList, refusalSentence } from '@/lib/api/refusal'
+import { withErrorCode } from '@/lib/api/errorCode'
 
 /**
  * Talus API client — a pure module. No React, no knowledge of how the access
@@ -382,6 +384,24 @@ export async function fetchFieldValues(
   })
   if (!res.ok) throw new ApiError(res.status, await errorDetail(res))
   return (await res.json()) as FieldValuesResponse
+}
+
+/** GET /layers/{id}/number-ranges/{field} — the edges that divide a numeric field into ranges: `groups`
+ *  puts about as many records in each, `steps` makes them one width. Numbers under `start` are left out. */
+export async function fetchNumberRanges(
+  layerId: string,
+  field: string,
+  ask: { classes: number; method: 'groups' | 'steps'; start: number | null },
+  accessToken: string,
+): Promise<NumberRangesResponse> {
+  const q = new URLSearchParams({ classes: String(ask.classes), method: ask.method })
+  if (ask.start !== null) q.set('start', String(ask.start))
+  const res = await fetch(`${API_BASE_URL}/layers/${layerId}/number-ranges/${encodeURIComponent(field)}?${q}`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+  })
+  if (!res.ok) throw new ApiError(res.status, await errorDetail(res))
+  return (await res.json()) as NumberRangesResponse
 }
 
 /** PUT /layers/{id}/renderer — set the layer-default renderer (owner/admin). */
@@ -4992,9 +5012,7 @@ export async function setExternalRefShares(
  * which every log record of that request carries. 4xx answers are the user's own input; no code there.
  */
 async function errorDetail(res: Response): Promise<string> {
-  const text = await errorDetailText(res)
-  const rid = res.status >= 500 ? res.headers.get('x-request-id') : null
-  return rid ? `${text} (error code ${rid.slice(0, 8)})` : text
+  return withErrorCode(res, await errorDetailText(res))
 }
 
 async function errorDetailText(res: Response): Promise<string> {
@@ -5435,8 +5453,7 @@ async function _webSourceRefusal(res: Response): Promise<WebSourceRefusal> {
   if (message === null) return new WebSourceRefusal(res.status, await errorDetail(res), reason)
   // As everywhere else: a server error carries the first part of the request's id, so a person
   // can quote it and an administrator can find the request in the log.
-  const rid = res.status >= 500 ? res.headers.get('x-request-id') : null
-  return new WebSourceRefusal(res.status, rid ? `${message} (error code ${rid.slice(0, 8)})` : message, reason)
+  return new WebSourceRefusal(res.status, withErrorCode(res, message), reason)
 }
 
 export async function checkWebSource(url: string, accessToken: string): Promise<WebSourceCheck> {

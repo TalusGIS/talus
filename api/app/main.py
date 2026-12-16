@@ -190,8 +190,11 @@ app = FastAPI(
     ),
     lifespan=lifespan,
     # Gate the interactive docs in production (Talus 32 — web-edge hardening). FastAPI serves these
-    # UNAUTHENTICATED; expose_api_docs derives OFF outside dev/test (config.py), so /docs, /redoc,
-    # and /openapi.json all 404 on a production edge — the analog of disabling a services directory.
+    # UNAUTHENTICATED; expose_api_docs derives OFF outside dev/test (config.py), so the api does not
+    # serve /docs, /redoc or /openapi.json on an installed server — the analog of disabling a services
+    # directory. (Its edge does not pass those paths to the api at all; through the edge they get the
+    # web app's page.) Nothing the product hands a client may link to them: the OGC door publishes
+    # its own short description under /api/ instead (routers/ogc.py).
     docs_url="/docs" if settings.expose_api_docs else None,
     redoc_url="/redoc" if settings.expose_api_docs else None,
     openapi_url="/openapi.json" if settings.expose_api_docs else None,
@@ -205,8 +208,9 @@ app.add_middleware(RequestIDMiddleware)
 # counted by the limiter, and its 413 carries the same headers as any other response.
 app.add_middleware(RequestBodyLimitMiddleware)
 # Anonymous-surface rate limiter (Talus 23). Added BEFORE CORS so CORS stays outermost (its
-# preflight + response headers wrap even a 429), while the limiter sits outside the routers and
-# only ever throttles token-less requests. Authenticated traffic passes straight through.
+# preflight + response headers wrap even a 429), while the limiter sits outside the routers. A
+# session the api has proven passes, a proven personal access token has a budget of its own, and other
+# requests are charged by address; OPTIONS and /health never are (ratelimit.py says which budget).
 app.add_middleware(AnonRateLimitMiddleware)
 # Security response headers (Talus 32). Added AFTER the rate limiter but BEFORE CORS, so it sits
 # just INSIDE CORS: CORS stays the outermost layer (still answers OPTIONS preflight first), while

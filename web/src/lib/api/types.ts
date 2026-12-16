@@ -81,15 +81,26 @@ export interface RendererStop {
   label?: string | null
 }
 
+/** One range of a `classBreaks` renderer: from `min` (inclusive) up to, not including, the next
+ *  range's `min`; the last has no upper end. Only the first may have no `min`, and then it has no
+ *  lower end. `label` is null unless the owner typed one (legendRows words it from the edges). */
+export interface RendererBreak {
+  min: number | null
+  color: string
+  label?: string | null
+}
+
 /** The portable layer-default symbology spec (Talus 13, persisted as platform.layers.renderer).
  * `simple` carries one `symbol.color`; `uniqueValue` carries `field` + `stops` (+ a `default`
- * «No value»/other bucket). Both the map paint and the read-only legend resolve from this; the
+ * «No value»/other bucket); `classBreaks` carries a numeric `field` + `breaks` (+ the same `default`,
+ * for records with no number and any below a first range that has a `min`). Both the map paint and the read-only legend resolve from this; the
  * future per-user saved-map override stores the SAME shape, resolved ahead of it. */
 export interface Renderer {
-  type: 'simple' | 'uniqueValue'
+  type: 'simple' | 'uniqueValue' | 'classBreaks'
   symbol?: { color: string } | null
   field?: string | null
   stops?: RendererStop[] | null
+  breaks?: RendererBreak[] | null
   default?: { color: string; label?: string | null } | null
   // NOT a visibility setting: the zoom at which a point layer's icons take over from circles
   // (AssetMap iconHandoverZoom). The name predates the visible range below.
@@ -641,6 +652,22 @@ export interface FieldValuesResponse {
   field: string
   values: string[]
   truncated: boolean
+}
+
+/** How the numbers of a field divide into ranges (GET /layers/{id}/number-ranges/{field}). `edges` lie
+ *  BETWEEN ranges, so n edges make n + 1 ranges; there are fewer than asked for when many records share
+ *  one number. */
+export interface NumberRangesResponse {
+  layer_id: string
+  field: string
+  min: number | null
+  max: number | null
+  count: number
+  blank: number
+  below: number
+  /** the lowest number at or above the start asked for (the lowest number with none); equal steps count from it */
+  first: number | null
+  edges: number[]
 }
 
 // --- catalog Data table (Talus 15) ---------------------------------------------

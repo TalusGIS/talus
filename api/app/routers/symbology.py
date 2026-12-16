@@ -9,6 +9,10 @@ Two concerns, both layer-LEVEL (not per-feature):
        existing /domains route). View-gated. Values come back as text and NULL is
        excluded — the «No value» bucket is the renderer's default, not a scanned value.
 
+  GET  /layers/{layer_id}/number-ranges/{field}
+       The edges that cut a NUMERIC field into ranges, for colouring by number range. Same
+       gate as field-values: the numbers are ones the caller can already read in the layer.
+
   PUT    /layers/{layer_id}/renderer   — set the layer-default renderer (owner/admin)
   DELETE /layers/{layer_id}/renderer   — clear it back to single-symbol fallback (owner/admin)
 
@@ -25,14 +29,15 @@ the search.py non-slot branch (decision doc §2.3).
 The relation name equals the layer_id in the assets schema uniformly (tal_xxx ->
 assets.tal_xxx, vw_xxx -> assets.vw_xxx).
 """
+import math
 import re
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from psycopg import AsyncConnection, sql
 from psycopg.types.json import Jsonb
-from pydantic import Field, BaseModel, field_validator, model_validator
+from pydantic import AfterValidator, Field, BaseModel, field_validator, model_validator
 
 from ..auth import _validated_claims, get_current_user
 from ..authz import _has_admin_role, _openfga_check, manage_allowed, view_allowed
@@ -54,6 +59,24 @@ _AUDIT_CLIENT = "portal-api"
 # as you type) asks for more via ?limit=, bounded by _VALUE_CAP_MAX.
 _VALUE_CAP = 200
 _VALUE_CAP_MAX = 2000
+
+# How many ranges a layer may be cut into. Past ten the colours cannot be told apart on a map.
+_RANGES_MIN = 2
+_RANGES_MAX = 10
+_RANGE_LABEL_MAX = 100
+_NUMERIC_COL_TYPES = frozenset(
+    {"smallint", "integer", "bigint", "numeric", "real", "double precision"}
+)
+# How far from 0 a range may start, either way (not included). The ArcGIS door writes ±1e300 for a
+# range with no end, and the map needs room below the lowest start for a record with no number: a start
+# out there would meet one of them, and the map would refuse the layer's colours.
+_EDGE_LIMIT = 1e300
+
+
+def _check_edge(v: float | None) -> float | None:
+    if v is not None and not -_EDGE_LIMIT < v < _EDGE_LIMIT:
+        raise ValueError("a range must start above -1e300 and below 1e300")
+    return v
 
 _HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
@@ -111,16 +134,32 @@ class RendererDefault(BaseModel):
     _hex = field_validator("color")(_check_hex)
 
 
+class RendererBreak(BaseModel):
+    """One range of a classBreaks renderer: from `min` (inclusive) up to, not including, the
+    next range's `min`; the last one has no upper end. Only the FIRST may leave `min` out, and
+    then it has no lower end. `label` is null unless the owner typed one — the client words an
+    unlabelled range from its edges, so a moved edge cannot leave an old label behind."""
+
+    min: float | None = Field(default=None, allow_inf_nan=False)
+    color: str
+    label: str | None = Field(default=None, max_length=_RANGE_LABEL_MAX)
+
+    _hex = field_validator("color")(_check_hex)
+    _edge = field_validator("min")(_check_edge)
+
+
 class Renderer(BaseModel):
     """The portable renderer spec (mirrors V022 / decision-13). Validated here beyond the
     DB's gross-shape CHECK: a simple renderer needs a symbol; a uniqueValue renderer needs
-    a field + at least one stop. `field`'s existence on the layer is checked in the handler
+    a field + at least one stop; a classBreaks renderer needs a numeric field + 2 to 10 ranges
+    in rising order. `field`'s existence (and type) on the layer is checked in the handler
     (it needs the DB)."""
 
-    type: Literal["simple", "uniqueValue"]
+    type: Literal["simple", "uniqueValue", "classBreaks"]
     symbol: SimpleSymbol | None = None
     field: str | None = None
     stops: list[RendererStop] | None = None
+    breaks: list[RendererBreak] | None = None
     default: RendererDefault | None = None
     # NOT a visibility setting: the zoom at which a POINT layer's icons take over from circles (wired
     # 2026-09-03). The name predates the visible range below and is kept — stored renderers and Talus
@@ -202,11 +241,23 @@ class Renderer(BaseModel):
         if self.type == "simple":
             if self.symbol is None:
                 raise ValueError("simple renderer requires `symbol`")
-        else:  # uniqueValue
+        elif self.type == "uniqueValue":
             if not self.field:
                 raise ValueError("uniqueValue renderer requires `field`")
             if not self.stops:
                 raise ValueError("uniqueValue renderer requires at least one stop")
+        else:  # classBreaks
+            if not self.field:
+                raise ValueError("classBreaks renderer requires `field`")
+            breaks = self.breaks or []
+            if not (_RANGES_MIN <= len(breaks) <= _RANGES_MAX):
+                raise ValueError(f"classBreaks renderer requires {_RANGES_MIN} to {_RANGES_MAX} ranges")
+            edges = [b.min for b in breaks]
+            if any(e is None for e in edges[1:]):
+                raise ValueError("only the first range may leave out `min`")
+            known = [e for e in edges if e is not None]
+            if any(a >= b for a, b in zip(known, known[1:])):
+                raise ValueError("ranges must be in rising order, each `min` above the one before it")
         if (
             self.visibleMinZoom is not None
             and self.visibleMaxZoom is not None
@@ -237,6 +288,14 @@ class Renderer(BaseModel):
         renderer never stores empty stops and vice-versa; plus any layer-wide style keys (c7)."""
         if self.type == "simple":
             return {"type": "simple", "symbol": self.symbol.model_dump(), **self._style()}
+        if self.type == "classBreaks":
+            return {
+                "type": "classBreaks",
+                "field": self.field,
+                "default": self.default.model_dump() if self.default else None,
+                "breaks": [b.model_dump() for b in (self.breaks or [])],
+                **self._style(),
+            }
         return {
             "type": "uniqueValue",
             "field": self.field,
@@ -251,6 +310,24 @@ class FieldValuesResponse(BaseModel):
     field: str
     values: list[str]
     truncated: bool
+
+
+class NumberRangesResponse(BaseModel):
+    layer_id: str
+    field: str
+    # The lowest and highest number in the layer, whatever `start` was asked for. Null when no
+    # record has one.
+    min: float | None
+    max: float | None
+    count: int  # records with a number
+    blank: int  # records without one
+    below: int  # records whose number is under `start`
+    # The lowest number at or above `start` (the lowest number when there is no start); equal steps are
+    # counted from it. Null when no record has one.
+    first: float | None
+    # The edges BETWEEN ranges, rising. n edges make n + 1 ranges. Fewer than asked for when many
+    # records share one number, since two ranges cannot start at the same place.
+    edges: list[float]
 
 
 class SymbolizableField(BaseModel):
@@ -345,6 +422,118 @@ async def _require_field(conn: AsyncConnection, layer_id: str, field: str) -> No
         )
         if await cur.fetchone() is None:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"no field '{field}' on {layer_id}")
+
+
+async def _number_expr(conn: AsyncConnection, layer_id: str, field: str) -> tuple[sql.Composable, dict[str, Any]]:
+    """`field` as a double precision expression over `t`, else 422: it must be symbolizable AND
+    hold numbers. An owner-defined field's key is a bound parameter; a value that is not stored
+    as a number reads as NULL, the same record the map draws in its "no value" colour.
+
+    So does a number a double cannot hold: a JSON whole number of 310 digits, a calculation's
+    product such as 1e200 x 1e200, or one so near 0 that it would round to nothing. Cast as it is,
+    such a value stops the whole read with an error. JSON and `numeric` keep numbers that size;
+    the other number types cannot hold one."""
+    await _require_field(conn, layer_id, field)
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "SELECT data_type FROM platform.layer_fields WHERE layer_id = %s AND field_key = %s AND active",
+            (layer_id, field),
+        )
+        owner = await cur.fetchone()
+        if owner is None:
+            await cur.execute(
+                "SELECT data_type FROM information_schema.columns "
+                "WHERE table_schema = 'assets' AND table_name = %s AND column_name = %s",
+                (layer_id, field),
+            )
+            column = await cur.fetchone()
+    if owner is not None and owner[0] == "number":
+        return sql.SQL(
+            "(CASE WHEN jsonb_typeof(t.props -> %(key)s) = 'number' "
+            "AND pg_input_is_valid(t.props ->> %(key)s, 'float8') THEN (t.props ->> %(key)s)::float8 END)"
+        ), {"key": field}
+    if owner is None and column is not None and column[0] == "numeric":
+        return sql.SQL("(CASE WHEN pg_input_is_valid({c}::text, 'float8') THEN {c}::float8 END)").format(
+            c=sql.Identifier("t", field)
+        ), {}
+    if owner is None and column is not None and column[0] in _NUMERIC_COL_TYPES:
+        return sql.SQL("{c}::float8").format(c=sql.Identifier("t", field)), {}
+    raise HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"field '{field}' does not hold numbers"
+    )
+
+
+def _equal_steps(low: float, high: float, classes: int) -> list[float]:
+    """The edges that cut low..high into `classes` ranges of one width, rounded to about a tenth
+    of that width so an edge reads as 33 and not 33.333333333333336."""
+    width = (high - low) / classes
+    if not (width > 0 and math.isfinite(width)):
+        return []
+    digits = 1 - math.floor(math.log10(width))
+    # + 0.0 turns a -0.0 (rounding a small negative number) into 0, so no range reads "Under -0"
+    return [round(low + width * i, digits) + 0.0 for i in range(1, classes)]
+
+
+def _usable_edges(edges: list[float], low: float) -> list[float]:
+    """Rising edges only, each above the lowest number: an edge AT it would leave an empty range.
+    An edge a saved style may not start a range at is left out too (_check_edge)."""
+    out: list[float] = []
+    for e in edges:
+        if e > (out[-1] if out else low) and -_EDGE_LIMIT < e < _EDGE_LIMIT:
+            out.append(e + 0.0)
+    return out
+
+
+async def _cut_numbers(
+    cur: Any, tbl: sql.Composable, expr: sql.Composable, params: dict[str, Any],
+    classes: int, method: str, start: float | None,
+) -> dict[str, Any]:
+    """Count the numbers of `expr` over `tbl` and cut them into ranges. `tbl` and `expr` are
+    already proven names (_assets_table, _number_expr); everything else is bound."""
+    # One read of the table: the numbers are pulled out once and everything below works on them.
+    # NaN and infinity sort above every number and would become an edge. They are not numbers a
+    # range can hold, so they count as blank.
+    #
+    # The group edges are the number at the first record of each group. percentile_disc(f) gives
+    # record ceil(f * used), so (position - 0.5) / used lands on it exactly.
+    await cur.execute(
+        sql.SQL(
+            "WITH v AS MATERIALIZED ("
+            "SELECT CASE WHEN n NOT IN ('NaN', 'Infinity', '-Infinity') THEN n END AS n "
+            "FROM (SELECT {e} AS n FROM {tbl} AS t OFFSET 0) AS raw), "
+            "c AS (SELECT min(n) AS low, max(n) AS high, count(n) AS numbers, count(*) AS records, "
+            "count(n) FILTER (WHERE n < %(start)s::float8) AS below, "
+            "min(n) FILTER (WHERE %(start)s::float8 IS NULL OR n >= %(start)s::float8) AS first FROM v) "
+            "SELECT c.*, CASE WHEN %(groups)s AND c.numbers > c.below THEN ("
+            "SELECT percentile_disc((SELECT array_agg((((c2.numbers - c2.below) * i / %(classes)s) + 0.5) "
+            "/ (c2.numbers - c2.below)::float8 ORDER BY i) "
+            "FROM c AS c2, generate_series(1, %(classes)s - 1) AS i)) WITHIN GROUP (ORDER BY n) "
+            "FROM v WHERE n IS NOT NULL AND (%(start)s::float8 IS NULL OR n >= %(start)s::float8)"
+            ") END, (SELECT min(n) FROM v WHERE n > c.first) FROM c"
+        ).format(e=expr, tbl=tbl),
+        {**params, "start": start, "classes": classes, "groups": method == "groups"},
+    )
+    low, high, numbers, records, below, first, groups, second = await cur.fetchone()
+    edges: list[float] = []
+    if groups:
+        edges = _usable_edges([float(e) for e in groups], first)
+        if not edges and second is not None:
+            # nearly every record holds the lowest number: that number, and everything above it
+            edges = _usable_edges([second], first)
+    elif method == "steps" and numbers > below:
+        # From the first number at or above the start, not from the start itself: a start of 1 that keeps
+        # out the 0s of "year not known" would otherwise make steps from 1 to 2025 and put every real year
+        # in the top range. The start still opens the first range; the answer names `first`.
+        edges = _usable_edges(_equal_steps(first, high, classes), first)
+    return {
+        "min": _no_minus_zero(low), "max": _no_minus_zero(high), "count": numbers, "blank": records - numbers,
+        "below": below, "first": _no_minus_zero(first), "edges": edges,
+    }
+
+
+def _no_minus_zero(n: float | None) -> float | None:
+    """A -0.0 (a double column can hold one) as 0, so the panel never words a number as "-0"."""
+    return None if n is None else n + 0.0
 
 
 def _assets_table(layer_id: str) -> sql.Identifier:
@@ -486,6 +675,39 @@ async def field_values(
     return FieldValuesResponse(layer_id=layer_id, field=field, values=rows[:limit], truncated=truncated)
 
 
+@router.get(
+    "/layers/{layer_id}/number-ranges/{field}",
+    response_model=NumberRangesResponse,
+    summary="The edges that cut a numeric field into ranges, for colouring by number range (view)",
+)
+async def number_ranges(
+    layer_id: str,
+    field: str,
+    classes: int = Query(default=5, ge=_RANGES_MIN, le=_RANGES_MAX),
+    method: Literal["groups", "steps"] = Query(
+        default="groups", description="groups: about as many records in each range; steps: ranges of one width"
+    ),
+    start: Annotated[
+        float | None,
+        Query(
+            allow_inf_nan=False,
+            description="Leave out numbers under this one, such as a 0 that stands for unknown",
+        ),
+        # it becomes the lowest range's start, so it is held to the same limit as a saved one
+        AfterValidator(_check_edge),
+    ] = None,
+    conn: AsyncConnection = Depends(get_db, scope="function"),
+    claims: dict | None = Depends(_validated_claims),
+    user: User = Depends(get_current_user),
+) -> NumberRangesResponse:
+    await _require_registered(conn, layer_id)
+    await _require_view_or_manage(claims, user, layer_id)
+    expr, params = await _number_expr(conn, layer_id, field)
+    async with conn.cursor() as cur:
+        cut = await _cut_numbers(cur, _assets_table(layer_id), expr, params, classes, method, start)
+    return NumberRangesResponse(layer_id=layer_id, field=field, **cut)
+
+
 @router.patch(
     "/layers/{layer_id}/renderer",
     summary="Set the layer-default renderer (owner or admin)",
@@ -501,6 +723,8 @@ async def set_renderer(
     auth_path = await _require_manage(claims, user, layer_id)
     if payload.type == "uniqueValue" and payload.field:
         await _require_field(conn, layer_id, payload.field)
+    elif payload.type == "classBreaks" and payload.field:
+        await _number_expr(conn, layer_id, payload.field)
 
     stored = payload.to_storage()
     async with conn.cursor() as cur:

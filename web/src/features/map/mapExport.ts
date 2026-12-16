@@ -11,6 +11,7 @@
 import type maplibregl from 'maplibre-gl'
 
 import type { TocItem } from '@/features/map/LayerToggle'
+import { legendRows } from '@/features/map/legendRows'
 import { symbolByName } from '@/features/map/pointIcons'
 
 /** Visibility map shape shared with LayerToggle: `visible[id] ?? true`. */
@@ -223,16 +224,13 @@ export function buildLegendEntries(items: TocItem[], visible: VisibleMap): Legen
     const c = it.config
     if (!c.canView || !(visible[c.id] ?? true)) continue
     const r = c.renderer
-    const stops = r?.type === 'uniqueValue' ? (r.stops ?? []) : []
+    const rows = legendRows(r)
     // One icon paints every class (fork C), so it rides each stop's swatch as well as the single one.
     const icon = c.geometryType === 'point' ? (r?.pointIcon ?? null) : null
-    if (stops.length > 0) {
+    if (rows.length > 0) {
       entries.push({ kind: 'header', label: c.label })
-      for (const s of stops) {
-        entries.push({ kind: 'swatch', geom: c.geometryType, color: s.color, label: s.label ?? s.value, indent: true, icon })
-      }
-      if (r?.default) {
-        entries.push({ kind: 'swatch', geom: c.geometryType, color: r.default.color, label: r.default.label ?? 'Other', indent: true, icon })
+      for (const row of rows) {
+        entries.push({ kind: 'swatch', geom: c.geometryType, color: row.color, label: row.label, indent: true, icon })
       }
     } else {
       const color = r?.type === 'simple' ? (r.symbol?.color ?? c.color) : c.color
@@ -500,7 +498,8 @@ export function composeScreenshot(
   if (hasLegend) {
     const raw = measureLegendWidth(entries, s)
     const maxW = Math.min(MAX_LEGEND_W * s, mapW * 0.45)
-    legendW = Math.round(Math.max(MIN_LEGEND_W * s, Math.min(maxW, raw)))
+    // Up, never to the nearest pixel: a column a fraction too narrow cuts the end off its longest line.
+    legendW = Math.ceil(Math.max(MIN_LEGEND_W * s, Math.min(maxW, raw))) + 1
   }
   const footerH = Math.round(FOOTER_H * s)
 

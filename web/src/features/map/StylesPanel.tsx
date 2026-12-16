@@ -6,10 +6,14 @@ import {
   fetchFieldValues,
   fetchLayerFields,
   getCustomDomain,
+  httpNote,
   setLayerRenderer,
 } from '@/lib/api'
 import type { GeometryType, Renderer, RendererStop, SymbolizableField } from '@/lib/api'
-import { RAMPS, rampColors, rampPreview } from '@/features/map/ramps'
+import { defaultRowLabel, rangesProblem } from '@/features/map/legendRows'
+import NumberRangesEditor, { type RangesDraft } from '@/features/map/NumberRangesEditor'
+import RampPicker from '@/features/map/RampPicker'
+import { RAMPS, rampColors } from '@/features/map/ramps'
 import CloseButton from '@/components/CloseButton'
 import IconPicker from '@/features/map/IconPicker'
 import { hasRange } from '@/features/map/zoomRange'
@@ -34,7 +38,6 @@ const PALETTE = [
   '#8c564b', '#e377c2', '#7f7f7f', '#bcbd22', '#17becf',
 ]
 const NO_VALUE_COLOR = '#cccccc'
-const NO_VALUE_LABEL = '«No value»'
 const CARDINALITY_SOFT = 50 // mirror the API/AGOL soft-warning threshold
 // Hard ceiling on a REBUILT stop list (decision-dashboards-polish.md §3). Well past any defensible
 // unique-value map, far short of rendering a swatch row per value of a 1,155-entry MUTCD domain.
@@ -65,7 +68,7 @@ interface StylesPanelProps {
   onClose: () => void
 }
 
-type RType = 'simple' | 'uniqueValue'
+type RType = Renderer['type']
 
 export default function StylesPanel({
   layerId,
@@ -104,6 +107,14 @@ export default function StylesPanel({
     renderer?.type === 'uniqueValue' ? (renderer.stops ?? []) : [],
   )
   const [defaultColor, setDefaultColor] = useState(renderer?.default?.color ?? NO_VALUE_COLOR)
+  // The last row's words as saved. A new field clears them: they described the old one.
+  const [savedDefaultLabel, setSavedDefaultLabel] = useState(renderer?.default?.label ?? null)
+  const [readingRanges, setReadingRanges] = useState(false)
+  const [ranges, setRanges] = useState<RangesDraft>({
+    field: renderer?.type === 'classBreaks' ? (renderer.field ?? '') : '',
+    breaks: renderer?.type === 'classBreaks' ? (renderer.breaks ?? []) : [],
+    defaultColor: renderer?.default?.color ?? NO_VALUE_COLOR,
+  })
   const [valuesLoading, setValuesLoading] = useState(false)
   const [valuesWarning, setValuesWarning] = useState<string | null>(null)
   const [rampName, setRampName] = useState('')
@@ -120,7 +131,7 @@ export default function StylesPanel({
         if (!cancelled) setFields(res.fields)
       })
       .catch((err) => {
-        if (!cancelled) setFieldsError(err instanceof ApiError ? `HTTP ${err.status}` : 'request failed')
+        if (!cancelled) setFieldsError(err instanceof ApiError ? httpNote(err) : 'request failed')
       })
     return () => {
       cancelled = true
@@ -140,8 +151,8 @@ export default function StylesPanel({
   // the Signs twin's Good->Replace ramp lost `replace` entirely (zero rows) on a re-pick.
   //
   // By design, the domain list WINS. A value present in the data but absent from the
-  // domain gets no stop and paints as the «No value» default, exactly as the bespoke path
-  // has always behaved.
+  // domain gets no stop and paints in the default colour, whose row then says so
+  // («Other or no value»).
   async function loadFieldValues(f: SymbolizableField): Promise<void> {
     setValuesLoading(true)
     setValuesWarning(null)
@@ -189,7 +200,7 @@ export default function StylesPanel({
         setValuesWarning(`${total} unique values — this may not be a useful map.`)
       setStops(next)
     } catch (err) {
-      setError(err instanceof ApiError ? `Could not load values (HTTP ${err.status})` : 'Could not load values')
+      setError(err instanceof ApiError ? `Could not load values (${httpNote(err)})` : 'Could not load values')
       setStops([])
     } finally {
       setValuesLoading(false)
@@ -198,10 +209,17 @@ export default function StylesPanel({
 
   function onPickField(f: string): void {
     setField(f)
+    setSavedDefaultLabel(null)
     setRampName('') // new value set -> back to auto palette until a ramp is chosen
     const sf = fields?.find((x) => x.field === f)
     if (sf) void loadFieldValues(sf)
   }
+
+  // Values that got no row of their own: the list was cut at the cap, or is a pick-list and a record
+  // can hold a value that is not on it. They draw in the last colour, so it may not say "no value".
+  const categoriesLeaveValuesOut =
+    stops.length >= CARDINALITY_MAX || !!fields?.find((f) => f.field === field)?.customDomain
+  const categoryDefaultLabel = defaultRowLabel(savedDefaultLabel, categoriesLeaveValuesOut)
 
   function setStopColor(value: string, color: string): void {
     setStops((prev) => prev.map((s) => (s.value === value ? { ...s, color } : s)))
@@ -239,6 +257,22 @@ export default function StylesPanel({
     let payload: Renderer
     if (rtype === 'simple') {
       payload = { type: 'simple', symbol: { color: simpleColor }, ...style, ...range }
+    } else if (rtype === 'classBreaks') {
+      const problem = ranges.field ? rangesProblem(ranges.breaks) : 'Choose a number field.'
+      if (problem) {
+        setError(problem)
+        setBusy(false)
+        return
+      }
+      payload = {
+        type: 'classBreaks',
+        field: ranges.field,
+        minZoom: null,
+        default: { color: ranges.defaultColor, label: defaultRowLabel(savedDefaultLabel, ranges.breaks[0].min !== null) },
+        breaks: ranges.breaks,
+        ...style,
+        ...range,
+      }
     } else {
       if (!field || stops.length === 0) {
         setError('Choose a field with at least one value.')
@@ -249,7 +283,7 @@ export default function StylesPanel({
         type: 'uniqueValue',
         field,
         minZoom: null,
-        default: { color: defaultColor, label: NO_VALUE_LABEL },
+        default: { color: defaultColor, label: categoryDefaultLabel },
         stops,
         ...style,
         ...range,
@@ -310,6 +344,10 @@ export default function StylesPanel({
           <input type="radio" checked={rtype === 'uniqueValue'} onChange={() => setRtype('uniqueValue')} />
           Types (unique values)
         </label>
+        <label className="styles-panel__radio">
+          <input type="radio" checked={rtype === 'classBreaks'} onChange={() => setRtype('classBreaks')} />
+          Number ranges
+        </label>
       </div>
 
       {rtype === 'simple' && (
@@ -341,31 +379,7 @@ export default function StylesPanel({
           {valuesWarning && <p className="styles-panel__warn">{valuesWarning}</p>}
 
           {!valuesLoading && stops.length > 0 && (
-            <div className="styles-panel__ramps">
-              <span className="styles-panel__muted">Color ramp</span>
-              <div className="styles-panel__ramps-row">
-                {RAMPS.map((r) => (
-                  <button
-                    key={r.name}
-                    type="button"
-                    className={`styles-panel__ramp${rampName === r.name ? ' is-selected' : ''}`}
-                    style={{ background: rampPreview(r) }}
-                    title={r.name}
-                    aria-label={`Apply ${r.name} ramp`}
-                    onClick={() => applyRamp(r.name, rampFlip)}
-                  />
-                ))}
-                <label className="styles-panel__ramp-flip" title="Reverse the ramp">
-                  <input
-                    type="checkbox"
-                    checked={rampFlip}
-                    disabled={!rampName}
-                    onChange={() => applyRamp(rampName, !rampFlip)}
-                  />
-                  Flip
-                </label>
-              </div>
-            </div>
+            <RampPicker selected={rampName} flip={rampFlip} onPick={(r, flip) => applyRamp(r.name, flip)} />
           )}
 
           {!valuesLoading && stops.length > 0 && (
@@ -385,17 +399,35 @@ export default function StylesPanel({
                 <input
                   type="color"
                   value={defaultColor}
-                  aria-label="Color for «No value»"
+                  aria-label={`Color for ${categoryDefaultLabel}`}
                   onChange={(e) => setDefaultColor(e.target.value)}
                 />
-                <span className="styles-panel__stop-label">{NO_VALUE_LABEL}</span>
+                <span className="styles-panel__stop-label">{categoryDefaultLabel}</span>
               </li>
             </ul>
           )}
         </>
       )}
 
-      {/* Layer-wide geometry style (shown per geometry, for both renderer types). */}
+      {/* Hidden, not taken away, under another type: it keeps its place and its unanswered question. */}
+      <div hidden={rtype !== 'classBreaks'}>
+        <NumberRangesEditor
+          layerId={layerId}
+          accessToken={accessToken}
+          fields={fields}
+          fieldsError={fieldsError}
+          fieldLabel={fieldLabel}
+          value={ranges}
+          savedDefaultLabel={savedDefaultLabel}
+          onChange={(next) => {
+            if (next.field !== ranges.field) setSavedDefaultLabel(null)
+            setRanges(next)
+          }}
+          onReading={setReadingRanges}
+        />
+      </div>
+
+      {/* Layer-wide geometry style (shown per geometry, for every renderer type). */}
       {geometryType === 'point' && (
         <div className="styles-panel__geom">
           <div className="styles-panel__field styles-panel__field--stack">
@@ -403,7 +435,10 @@ export default function StylesPanel({
             <IconPicker
               value={pointIcon}
               onChange={setPointIcon}
-              color={rtype === 'simple' ? simpleColor : (stops[0]?.color ?? simpleColor)}
+              color={
+                (rtype === 'uniqueValue' ? stops[0]?.color : rtype === 'classBreaks' ? ranges.breaks[0]?.color : null) ??
+                simpleColor
+              }
             />
           </div>
           {pointIcon !== null && (
@@ -541,7 +576,7 @@ export default function StylesPanel({
         <button type="button" className="btn btn--sm" onClick={onClose} disabled={busy}>
           Cancel
         </button>
-        <button type="button" className="btn btn--sm" onClick={() => void save()} disabled={busy}>
+        <button type="button" className="btn btn--sm" onClick={() => void save()} disabled={busy || (rtype === 'classBreaks' && readingRanges)}>
           {busy ? 'Saving…' : 'Save'}
         </button>
       </div>

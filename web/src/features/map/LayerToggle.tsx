@@ -4,6 +4,7 @@ import { ChevronDown, ChevronUp, Crosshair, Download, Ellipsis, Funnel, X } from
 import Caret from '@/components/Caret'
 import { GeometryIcon, LinkIcon } from '@/features/catalog/ItemTypeIcons'
 import type { LayerConfig } from '@/features/map/types'
+import { legendRows } from '@/features/map/legendRows'
 import { symbolByName } from '@/features/map/pointIcons'
 
 /**
@@ -351,8 +352,8 @@ export default function LayerToggle({
 
         const c = it.config
         const r = c.renderer
-        const stops = r?.type === 'uniqueValue' ? (r.stops ?? []) : []
-        const isUnique = stops.length > 0
+        const rows = legendRows(r)
+        const hasRows = rows.length > 0
         const rowColor = r?.type === 'simple' ? (r.symbol?.color ?? c.color) : c.color
         const canStyle = c.canManage && !!onStyle
         // The legend mark is the layer's by-geometry glyph tinted to the symbology color (point dots /
@@ -391,7 +392,6 @@ export default function LayerToggle({
             </span>
           )
 
-        const legendRows = stops.length + (r?.default ? 1 : 0)
         const legendOpen = legendShown[c.id] ?? true
         const openMenu = menuHandler(c.id)
         const kebab = kebabFor(c.id, c.label)
@@ -408,14 +408,14 @@ export default function LayerToggle({
                   checked={visible[c.id] ?? true}
                   onChange={(e) => onToggle(c.id, e.target.checked)}
                 />
-                {!isUnique && swatch(rowColor)}
-                {isUnique && (
+                {!hasRows && swatch(rowColor)}
+                {hasRows && (
                   <button
                     type="button"
                     className="layer-toggle__legend-caret"
                     aria-expanded={legendOpen}
                     aria-label={`${legendOpen ? 'Hide' : 'Show'} the legend for ${c.label}`}
-                    title={legendOpen ? 'Hide the legend' : `Show the legend (${legendRows} values)`}
+                    title={legendOpen ? 'Hide the legend' : `Show the legend (${rows.length} entries)`}
                     onClick={(e) => {
                       e.preventDefault() // inside the row's label: never the checkbox toggle
                       setLegendShown((prev) => ({ ...prev, [c.id]: !legendOpen }))
@@ -454,20 +454,17 @@ export default function LayerToggle({
               {actions(c.id, c.label, i - sketchOffset, kebab, !onOpenMenu)}
             </div>
             {rangeLine(c.id, c.label)}
-            {isUnique && legendOpen && (
+            {hasRows && legendOpen && (
               <ul className="layer-toggle__legend">
-                {stops.map((s) => (
-                  <li className="layer-toggle__legend-item" key={s.value}>
-                    {swatch(s.color)}
-                    <span>{s.label ?? s.value}</span>
+                {rows.map((row) => (
+                  <li
+                    className={`layer-toggle__legend-item${row.isDefault ? ' layer-toggle__legend-item--muted' : ''}`}
+                    key={row.key}
+                  >
+                    {swatch(row.color)}
+                    <span>{row.label}</span>
                   </li>
                 ))}
-                {r?.default && (
-                  <li className="layer-toggle__legend-item layer-toggle__legend-item--muted" key="__default">
-                    {swatch(r.default.color)}
-                    <span>{r.default.label ?? 'Other'}</span>
-                  </li>
-                )}
               </ul>
             )}
           </div>

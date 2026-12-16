@@ -2,8 +2,7 @@
 // values: categorical ramps cycle their distinct hues; sequential/diverging ramps
 // interpolate across however many values there are (right for ordinal fields like
 // condition Good->Replace). Individual stop colors stay editable after a ramp is applied.
-// NOTE: this is the unique-value ramp picker — NOT the deferred graduated renderer (which
-// bins a continuous field). Sequential ramps here are sampled across discrete classes.
+// Number ranges take the same ramps, one color per range.
 
 export interface ColorRamp {
   name: string

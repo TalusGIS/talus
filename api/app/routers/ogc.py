@@ -39,6 +39,9 @@ are the pinned rig):
   - An over-max `limit` CLAMPS to the max (QGIS has shipped hardcoded limit=1000) — never a 422.
   - Items are `application/geo+json`; everything else `application/json`; output is CRS84
     (lon/lat WGS-84 — exactly what feature_page emits), declared and not negotiable in v1.
+  - The landing page's `service-desc` link must lead to JSON that this door serves itself. QGIS will
+    not open the connection without the link, and it downloads the address and parses it before it
+    reads any layer (see _service_description).
 Spatial layers only (geom_type <> 'none'): OAPIF has no story for geometry-less tables in the
 clients we serve; tables stay on /features + exports.
 """
@@ -62,6 +65,7 @@ _CONF_CORE = "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/core"
 _CONF_GEOJSON = "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/geojson"
 _CRS84 = "http://www.opengis.net/def/crs/OGC/1.3/CRS84"
 _GEOJSON_MT = "application/geo+json"
+_OPENAPI_MT = "application/vnd.oai.openapi+json;version=3.0"
 
 _DEFAULT_LIMIT = 100
 _MAX_LIMIT = 1000  # advertised page ceiling; over-asks CLAMP here (never 400/422)
@@ -228,6 +232,85 @@ def _collection_doc(base: str, layer_id: str, title: str | None,
     return doc
 
 
+def _service_description(base: str, *, challenge: bool) -> dict[str, Any]:
+    """This door's own API description (OpenAPI 3.0), which the landing page's service-desc link names.
+
+    QGIS downloads this document before it reads any layer, and stops if it is not JSON. From it, QGIS
+    reads the page size limits in `components.parameters.limit` (to choose how many features to ask for
+    at once), the query parameters of any `/collections/<id>/items` path (it offers any form-style one
+    it does not know as a filter), and `info.contact` (copied into each layer's metadata).
+
+    It describes this door and nothing else, so the server's full API description can stay
+    unpublished. It names no collection, field or person and is the same for every caller apart from
+    the server address. Left out on purpose: `info.contact`; Talus's own version (`info.version` is
+    this document's version); `datetime`, which the door accepts and ignores; and a form style on
+    `offset`, which QGIS would offer as a filter. The page limits are the door's own constants. A test
+    keeps `paths` equal to the door's routes."""
+
+    def ref(name: str) -> dict[str, str]:
+        return {"$ref": f"#/components/parameters/{name}"}
+
+    def get(summary: str, what: str, media_type: str = "application/json",
+            parameters: list[dict[str, str]] | None = None) -> dict[str, Any]:
+        operation: dict[str, Any] = {
+            "summary": summary,
+            "responses": {"200": {"description": what, "content": {media_type: {}}}},
+        }
+        if parameters:
+            operation["parameters"] = parameters
+        return {"get": operation}
+
+    signed_in = [{"accessToken": []}, {"bearer": []}]
+    return {
+        "openapi": "3.0.3",
+        "info": {
+            "title": "Talus GIS — OGC API Features",
+            "version": "1.0.0",
+            "description": "The OGC API Features routes of this connection, and nothing else.",
+        },
+        "servers": [{"url": base}],
+        # The sign-in door asks every caller to sign in; the public door also answers without one.
+        "security": signed_in if challenge else [{}, *signed_in],
+        "paths": {
+            "/": get("Landing page", "The landing page"),
+            "/api": get("API description", "This document", _OPENAPI_MT),
+            "/conformance": get("Conformance declaration", "The conformance classes"),
+            "/collections": get("Feature collections", "The collections the caller may see"),
+            "/collections/{collectionId}": get(
+                "One collection", "The collection's metadata", parameters=[ref("collectionId")]),
+            "/collections/{collectionId}/items": get(
+                "Features", "A page of features", _GEOJSON_MT,
+                parameters=[ref("collectionId"), ref("limit"), ref("offset"), ref("bbox")]),
+            "/collections/{collectionId}/items/{featureId}": get(
+                "One feature", "The feature", _GEOJSON_MT,
+                parameters=[ref("collectionId"), ref("featureId")]),
+        },
+        "components": {
+            "parameters": {
+                "collectionId": {"name": "collectionId", "in": "path", "required": True,
+                                 "description": "A collection's id", "schema": {"type": "string"}},
+                "featureId": {"name": "featureId", "in": "path", "required": True,
+                              "description": "A feature's id", "schema": {"type": "string"}},
+                "limit": {"name": "limit", "in": "query", "required": False, "style": "form", "explode": False,
+                          "description": "Features per page; a larger number is held to the maximum",
+                          "schema": {"type": "integer", "minimum": 1, "maximum": _MAX_LIMIT,
+                                     "default": _DEFAULT_LIMIT}},
+                "offset": {"name": "offset", "in": "query", "required": False,
+                           "description": "How many features to skip; the next page's link carries it",
+                           "schema": {"type": "integer", "minimum": 0, "default": 0}},
+                "bbox": {"name": "bbox", "in": "query", "required": False, "style": "form", "explode": False,
+                         "description": "west,south,east,north in longitude and latitude",
+                         "schema": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "number"}}},
+            },
+            "securitySchemes": {
+                "accessToken": {"type": "http", "scheme": "basic",
+                                "description": "A personal access token as the password, with any user name"},
+                "bearer": {"type": "http", "scheme": "bearer"},
+            },
+        },
+    }
+
+
 def _build_ogc_router(mount: str, *, challenge: bool) -> APIRouter:
     """Build one OGC door. `mount` is its path under /api/v1; `challenge` makes an unauthenticated
     request answer `401 + WWW-Authenticate: Basic` (the SIGN-IN door) instead of the anonymous view
@@ -268,12 +351,15 @@ def _build_ogc_router(mount: str, *, challenge: bool) -> APIRouter:
             "links": [
                 {"href": base, "rel": "self", "type": "application/json", "title": "this document"},
                 # service-desc is REQUIRED by QGIS's landing parser (qgsoapiflandingpagerequest.cpp:
-                # missing rel=service-desc OR rel=data ⇒ "Missing information in response" — found
-                # against the live 3.44 rig; conformance is ironically optional there). FastAPI's own
-                # OpenAPI doc is a genuine service description; the vnd type is what findLink matches.
-                {"href": f"{request.url.scheme}://{request.url.netloc}/openapi.json",
+                # missing rel=service-desc OR rel=data ⇒ "Missing information in response";
+                # conformance is optional there), and QGIS then downloads the address and parses it as
+                # JSON before any layer. So it names THIS door's own description, never the
+                # framework's full document: an installed server does not publish that one, and its
+                # edge passes only /api/ addresses to the api, so a link anywhere else gets the web
+                # app's page and QGIS stops. The vnd type is what QGIS's link lookup matches.
+                {"href": f"{base}/api",
                  "rel": "service-desc",
-                 "type": "application/vnd.oai.openapi+json;version=3.0",
+                 "type": _OPENAPI_MT,
                  "title": "OpenAPI service description"},
                 {"href": f"{base}/conformance", "rel": "conformance", "type": "application/json",
                  "title": "conformance classes"},
@@ -281,6 +367,15 @@ def _build_ogc_router(mount: str, *, challenge: bool) -> APIRouter:
                  "title": "feature collections"},
             ],
         })
+
+    @router.get(f"{mount}/api", summary="OGC API — Features: this door's API description",
+                include_in_schema=in_schema)
+    async def ogc_api_description(
+        request: Request,
+        principal: User | None = Depends(get_optional_user),
+    ) -> Response:
+        guard(principal)
+        return _json(_service_description(_base(request, mount), challenge=challenge), media_type=_OPENAPI_MT)
 
     @router.get(f"{mount}/conformance", summary="OGC API — Features conformance declaration",
                 include_in_schema=in_schema)

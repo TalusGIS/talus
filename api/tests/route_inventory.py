@@ -226,6 +226,7 @@ ROUTES: dict[str, str] = {
     # routers/symbology.py
     "GET /layers/{layer_id}/fields": "item",
     "GET /layers/{layer_id}/field-values/{field}": "item",
+    "GET /layers/{layer_id}/number-ranges/{field}": "item",
     "PATCH /layers/{layer_id}/renderer": "item",
     "DELETE /layers/{layer_id}/renderer": "item",
     # routers/layer_forms.py
@@ -309,12 +310,14 @@ ROUTES: dict[str, str] = {
     "PUT /admin/release-check": "role:administrator",
     # routers/ogc.py
     "GET /ogc": "open",
+    "GET /ogc/api": "open",
     "GET /ogc/conformance": "open",
     "GET /ogc/collections": "item-or-public",
     "GET /ogc/collections/{layer_id}": "item-or-public",
     "GET /ogc/collections/{layer_id}/items": "item-or-public",
     "GET /ogc/collections/{layer_id}/items/{feature_id}": "item-or-public",
     "GET /ogc-auth": "sign-in",
+    "GET /ogc-auth/api": "sign-in",
     "GET /ogc-auth/conformance": "sign-in",
     "GET /ogc-auth/collections": "item",
     "GET /ogc-auth/collections/{layer_id}": "item",
@@ -432,6 +435,7 @@ OPEN_BY_DESIGN: dict[str, str] = {
     "GET /open-data/dcat": "the catalog feed for harvesters; lists only datasets that are both "
                            "published as open data and shared with the public",
     "GET /ogc": "the protocol's fixed landing document",
+    "GET /ogc/api": "the fixed description of this door's own routes, which the landing document names",
     "GET /ogc/conformance": "the protocol's fixed conformance document",
     "GET|POST /esri/rest/info": "the protocol's fixed server-information document",
     "GET|POST /esri-auth/rest/info": "the same document on the sign-in path: a desktop client reads it "

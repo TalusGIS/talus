@@ -15,10 +15,17 @@ import sys
 import uuid
 
 import structlog
+from starlette.exceptions import HTTPException
+from starlette.responses import JSONResponse
 
 from .config import settings
+from .ratelimit import loggable_path
 
 REQUEST_ID_HEADER = b"x-request-id"
+# What a person is told when the api fails in a way nothing handled; the portal adds the error code.
+FAULT_SENTENCE = "Something went wrong on the server"
+
+log = structlog.get_logger(__name__)
 
 # Credential-bearing query params, redacted from every rendered log line (decision-geocoder-
 # token-locators §Security T3, defense-in-depth). uvicorn.access logs the FULL request line —
@@ -192,13 +199,37 @@ class RequestIDMiddleware:
         structlog.contextvars.clear_contextvars()
         structlog.contextvars.bind_contextvars(request_id=request_id)
 
+        started = False
+
         async def send_with_header(message):
+            nonlocal started
             if message["type"] == "http.response.start":
+                started = True
                 message.setdefault("headers", [])
                 message["headers"].append((REQUEST_ID_HEADER, request_id.encode()))
             await send(message)
 
         try:
             await self.app(scope, receive, send_with_header)
+        except HTTPException:
+            # A refusal on purpose that nothing inside turned into an answer, such as the body
+            # ceiling's 413 raised while a body is read: the layer that raised it answers it.
+            raise
+        except Exception as exc:
+            # A fault no handler caught. Without this, the framework's last-resort layer answers it
+            # from outside every layer of ours: a plain "Internal Server Error" with no request id
+            # (so the portal shows no error code), no security or CORS headers, and the server logs
+            # it after the id is unbound. Here it is logged under the request's id, and answered
+            # with that id and through the layers outside this one. The fault's own words go to the
+            # log's traceback only; the recent-warnings ring gets its kind, and the path without a
+            # one-use download link in it.
+            log.error("unhandled_fault", error=exc.__class__.__name__,
+                      method=scope.get("method"), path=loggable_path(scope.get("path") or ""), exc_info=True)
+            if not started:
+                await JSONResponse({"detail": FAULT_SENTENCE}, status_code=500)(scope, receive, send_with_header)
+            # Raised again either way, as the framework's own layer does: it sends nothing once an answer
+            # has begun, the server still sees and logs the fault, and a test client can still have it
+            # raised into the test.
+            raise
         finally:
             structlog.contextvars.clear_contextvars()

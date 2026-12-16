@@ -555,9 +555,11 @@ def _hex_or_default(value: Any, fallback: str = "#2563eb") -> str:
 
 
 def _resolve_renderer(display_color: Any, renderer: Any) -> tuple[str, dict[str, Any], bool, bool]:
-    """platform.layers.renderer (simple | uniqueValue, symbology.py vocabulary) -> the
+    """platform.layers.renderer (simple | uniqueValue | classBreaks, symbology.py vocabulary) -> the
     generator's single color + layer-wide style extras. uniqueValue flattens to its default
-    (or first stop) color — F3 as endorsed; flattened=True adds the warn.
+    (or first stop) color — F3 as endorsed; flattened=True adds the warn. classBreaks flattens to
+    its MIDDLE range's color: its default is the "no value" gray, which would draw a whole layer of
+    good records as if they were blank.
 
     A point ICON is likewise flattened away (decision-point-icons.md fork E): carrying it would
     mean emitting a QGIS SvgMarker, shipping the SVGs inside the project package, and getting
@@ -586,6 +588,10 @@ def _resolve_renderer(display_color: Any, renderer: Any) -> tuple[str, dict[str,
         if not color:
             stops = r.get("stops") or []
             color = stops[0].get("color") if stops else None
+    elif r.get("type") == "classBreaks":
+        flattened = True
+        breaks = r.get("breaks") or []
+        color = breaks[len(breaks) // 2].get("color") if breaks else None
     return _hex_or_default(color or display_color), style, flattened, r.get("pointIcon") is not None
 
 

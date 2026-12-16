@@ -41,8 +41,8 @@ const WARNING_TEXT: Record<string, string> = {
     'A layer in the web map has a filter, but the field project shows ALL features — filters ' +
     'don’t travel yet. Crews will see the unfiltered layer.',
   renderer_flattened:
-    'A layer uses per-category colors on the web map; the field project shows it in a single ' +
-    'color (the category default).',
+    'A layer is colored by category or by number range on the web map; the field project shows it ' +
+    'in a single color.',
   point_icon_not_carried:
     'A point layer uses a map symbol on the web map; the field project draws it as a plain ' +
     'marker in the same color and size. The symbol itself does not travel yet.',

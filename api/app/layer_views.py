@@ -77,6 +77,17 @@ _SORT_DIRS = {"asc": sql.SQL("ASC"), "desc": sql.SQL("DESC")}
 # exist on a table anyway, `props` is the jsonb container (its KEYS join, not the blob), and the
 # bookkeeping pair is meaningless prefixed into another layer.
 _UNJOINABLE_COLUMNS = frozenset({"geom", "props", "row_version", "ai_provenance"})
+# Usable to match or order a join, never shown by the view: who made and last changed a joined record.
+# Every door that serves a signed-out visitor withholds `created_by` and `updated_by` by those exact
+# names, and a prefixed copy in a view would carry them past that. The picker does not offer them.
+_UNSHOWN_JOIN_COLUMNS = frozenset({"created_by", "updated_by"})
+# The names a layer's own columns and the ArcGIS door's synthesized fields take (the reserved field
+# keys, `layer_fields_key_reserved`). A joined column may not be named like one: the doors would treat
+# it as that column.
+_RESERVED_OUTPUT_NAMES = frozenset({
+    "id", "geom", "notes", "props", "row_version", "ai_provenance",
+    "created_at", "created_by", "updated_at", "updated_by", "objectid", "globalid",
+})
 
 
 # --- view name (server-generated, never user-derived) ---------------------------
@@ -284,6 +295,12 @@ def _compile_join(
     unknown = sorted({c for c in columns if c not in table_valid})
     if unknown:
         raise ValueError(f"unknown join column(s) for table {table_id!r}: {unknown}")
+    unshown = sorted({c for c in columns if c in _UNSHOWN_JOIN_COLUMNS and c in table_cols})
+    if unshown:
+        raise ValueError(
+            f"join column(s) {unshown} record who edited the table and cannot be shown in a view — "
+            "send the join without them, or clear the join"
+        )
 
     out_names: list[str] = []
     sel_items: list[sql.Composed] = []
@@ -293,6 +310,8 @@ def _compile_join(
             raise ValueError(f"duplicate join column {key!r}")
         seen.add(key)
         out = f"{alias}_{key}"
+        if out in _RESERVED_OUTPUT_NAMES:
+            raise ValueError(f"joined column name {out!r} is reserved for a layer's own column — change the alias")
         if len(out) > _MAX_IDENT:
             raise ValueError(
                 f"joined column name {out!r} exceeds {_MAX_IDENT} chars — shorten the alias"

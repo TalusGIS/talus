@@ -26,6 +26,7 @@ from ..authz import _has_admin_role, is_owner
 from ..db import get_db, get_owner_db
 from ..layer_views import (
     _UNJOINABLE_COLUMNS,
+    _UNSHOWN_JOIN_COLUMNS,
     drop_view,
     list_source_columns,
     register_view,
@@ -286,7 +287,8 @@ async def join_table_columns(
     return {
         "tableId": table_id,
         "columns": [
-            {"name": n, "type": t} for n, t in cols.items() if n not in _UNJOINABLE_COLUMNS
+            {"name": n, "type": t} for n, t in cols.items()
+            if n not in _UNJOINABLE_COLUMNS and n not in _UNSHOWN_JOIN_COLUMNS
         ],
         "fields": [
             {"key": k, "type": dt, "label": label} for k, (dt, _dom, label) in fields.items()

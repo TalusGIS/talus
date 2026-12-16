@@ -17,6 +17,7 @@
  */
 import type { ExpressionSpecification, Map as MapLibreMap } from 'maplibre-gl'
 
+import { rangeStep } from '@/features/map/symbology'
 import type { Renderer } from '@/lib/api'
 
 import type { PointSymbol } from '@/features/map/point-symbols/manifest'
@@ -167,7 +168,7 @@ export const ICON_HALO = '#ffffff'
  * `simple` yields one image id. `uniqueValue` yields a `match` over the SAME field expression
  * `resolveColor` uses, mapping each class to its own tinted image — so one icon paints N class
  * colours, which is fork C and costs nothing extra (the tint is baked, so a class is just another
- * image). Returns null when there is no icon, the manifest has not loaded, or the name is unknown.
+ * image). `classBreaks` does the same over its number ranges. Returns null when there is no icon, the manifest has not loaded, or the name is unknown.
  */
 export function resolveIconImage(
   map: MapLibreMap,
@@ -182,11 +183,17 @@ export function resolveIconImage(
   }
 
   const stops = renderer.stops ?? []
-  if (!renderer.field || stops.length === 0) {
+  const breaks = renderer.type === 'classBreaks' ? (renderer.breaks ?? []) : []
+  if (!renderer.field || (stops.length === 0 && breaks.length === 0)) {
     return ensureIconImage(map, sym, fallbackColor, ICON_HALO)
   }
   const fallbackId = ensureIconImage(map, sym, renderer.default?.color ?? fallbackColor, ICON_HALO)
   if (!fallbackId) return null
+
+  if (breaks.length > 0) {
+    const ids = breaks.map((b) => ensureIconImage(map, sym, b.color, ICON_HALO) ?? fallbackId)
+    return rangeStep(renderer, ids, fallbackId)
+  }
 
   const match: unknown[] = ['match', ['to-string', ['get', renderer.field]]]
   for (const s of stops) {

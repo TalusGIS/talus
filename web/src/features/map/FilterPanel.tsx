@@ -15,7 +15,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { HIDDEN_FIELDS, fieldLabel } from '@/features/map/fields'
-import { ApiError, fetchFieldValues, fetchLayerColumns, getCustomDomain } from '@/lib/api'
+import { ApiError, fetchFieldValues, fetchLayerColumns, getCustomDomain, httpNote } from '@/lib/api'
 import type { FilterCondition, LayerColumn } from '@/lib/api'
 import CloseButton from '@/components/CloseButton'
 import { normaliseTimeRow, rowsFromSaved, TIME_OPS, timeConditions } from '@/features/map/timeFilter'
@@ -143,7 +143,7 @@ export default function FilterPanel({
         if (!cancelled) setColumns(res.columns.filter((c) => !HIDDEN_FIELDS.has(c.name)))
       })
       .catch((err) => {
-        if (!cancelled) setColumnsError(err instanceof ApiError ? `HTTP ${err.status}` : 'request failed')
+        if (!cancelled) setColumnsError(err instanceof ApiError ? httpNote(err) : 'request failed')
       })
     return () => {
       cancelled = true

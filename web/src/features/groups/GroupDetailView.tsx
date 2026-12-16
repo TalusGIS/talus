@@ -13,6 +13,7 @@ import {
   fetchMyRasters,
   fetchMyWebMaps,
   fetchTransferTargets,
+  httpNote,
   removeGroupItem,
   removeGroupMember,
   transferGroup,
@@ -49,7 +50,7 @@ export default function GroupDetailView() {
           e instanceof ApiError
             ? e.status === 404
               ? 'This group doesn’t exist, or you don’t have access to it.'
-              : `Couldn’t load the group (HTTP ${e.status})`
+              : `Couldn’t load the group (${httpNote(e)})`
             : 'Couldn’t load the group',
         ),
       )

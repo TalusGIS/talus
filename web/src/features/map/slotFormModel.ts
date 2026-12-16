@@ -7,7 +7,7 @@
  * exactly the kind of logic that drifts between two copies. The server stays authoritative
  * (layer_props.py + the V044/V046/V048/V077 triggers); this is feedback, not enforcement.
  */
-import { ApiError, fetchLayerForm, getCustomDomain, listCustomFields } from '@/lib/api'
+import { ApiError, fetchLayerForm, getCustomDomain, httpNote, listCustomFields } from '@/lib/api'
 import type { CustomField, DomainValue, FormCondition, FormConfig } from '@/lib/api'
 import { localInputToStored, storedToLocalInput } from '@/lib/localTime'
 import { applyCalculations, filledInOnSave, isAlwaysCalculated } from '@/features/map/calcModel'
@@ -97,7 +97,7 @@ export async function loadFormFields(
 
 /** A friendly message for a failed loadFormFields. */
 export function loadFormFieldsError(e: unknown): string {
-  return e instanceof ApiError ? `Couldn’t load custom fields (HTTP ${e.status})` : 'Couldn’t load custom fields'
+  return e instanceof ApiError ? `Couldn’t load custom fields (${httpNote(e)})` : 'Couldn’t load custom fields'
 }
 
 /** What a coded field may offer right now, and how its current value stands against the rules. */

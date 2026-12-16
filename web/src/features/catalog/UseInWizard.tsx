@@ -12,6 +12,7 @@ import {
   type MyLayer,
   type PatMinted,
   type PatSummary,
+  withErrorCode,
 } from '@/lib/api'
 import { MintTokenModal } from '@/features/profile/AccessTokens'
 import { ProServerDialogNote } from '@/features/catalog/ProServerDialogNote'
@@ -265,7 +266,7 @@ function TestStep({
       } else if (res.status === 403 || res.status === 404) {
         setMsg(`Reached the server, but the layer isn’t visible with these credentials${anonNote ? ` (${anonNote})` : ''}.`)
       } else {
-        setMsg(`Server answered ${res.status} — check the URL.`)
+        setMsg(`${withErrorCode(res, `Server answered ${res.status}`)} — check the URL.`)
       }
       onResult?.(false)
     } catch {

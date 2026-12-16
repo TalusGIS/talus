@@ -234,6 +234,15 @@ The wizard's **Edit in Pro / Edit in QGIS** goals hand out the exact link + step
 - **Very large layers in QGIS**: QGIS loads the FULL object-id list at layer-open (its design;
   Pro is unaffected). Comfortable to ~1–2M features; a layer beyond that is better consumed in
   QGIS through the OGC door (which pages), or filtered server-side.
+- **Colors**: a layer added through this door opens in Pro, QGIS and ArcGIS Online with its Talus
+  style: one color, colors by category, or colors by number range, with the same legend labels. Widths,
+  dashes, fill and outline come across; point icons show as plain circles in the same color. A layer
+  colored by the categories of a date field arrives in one color. Pro and QGIS
+  copy the style when you add the layer. After that the style in your project is your own, so a style
+  saved later in Talus shows only if you add the layer again. **QGIS and number ranges:** QGIS does not
+  draw a record that falls in no range, such as one with no number or one below the lowest range's start.
+  To see those records, add a class for them in the layer's Symbology. Layers added through the OGC door
+  carry no style from Talus.
 - **AGO web maps**: adding a Talus layer to an ArcGIS Online map requires an **https**
   deployment (AGO blocks plain http as mixed content) and a **publicly shared** layer through
   the PUBLIC door (the browser's Basic prompt is not usable in the AGO viewer). The façade

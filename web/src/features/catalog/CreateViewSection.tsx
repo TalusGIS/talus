@@ -7,6 +7,7 @@ import {
   fetchJoinTableColumns,
   fetchMyLayers,
   fetchViewSourceColumns,
+  httpNote,
   listCustomFields,
 } from '@/lib/api'
 import type {
@@ -155,7 +156,7 @@ export default function CreateViewSection({
       })
       .catch((err) => {
         if (!cancelled)
-          setJoinError(err instanceof ApiError ? `Couldn’t load table columns (HTTP ${err.status})` : 'Couldn’t load table columns')
+          setJoinError(err instanceof ApiError ? `Couldn’t load table columns (${httpNote(err)})` : 'Couldn’t load table columns')
       })
     return () => {
       cancelled = true
@@ -207,7 +208,7 @@ export default function CreateViewSection({
       })
       .catch((err) => {
         if (!cancelled)
-          setLoadError(err instanceof ApiError ? `Couldn’t load columns (HTTP ${err.status})` : 'Couldn’t load columns')
+          setLoadError(err instanceof ApiError ? `Couldn’t load columns (${httpNote(err)})` : 'Couldn’t load columns')
       })
     return () => {
       cancelled = true

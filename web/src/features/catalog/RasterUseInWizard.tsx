@@ -8,6 +8,7 @@ import {
   fetchRasterExportFormats,
   type RasterExportFormat,
   type RasterSummary,
+  withErrorCode,
 } from '@/lib/api'
 import { CopyRow, MintTokenModal } from '@/features/profile/AccessTokens'
 import { ProServerDialogNote } from '@/features/catalog/ProServerDialogNote'
@@ -604,7 +605,7 @@ function TestConnection({
       } else if (res.status === 401) {
         setResult({ ok: false, msg: 'Reached the server, but the token was rejected (revoked, expired, or mistyped).' })
       } else {
-        setResult({ ok: false, msg: `Server answered ${res.status} — check the URL.` })
+        setResult({ ok: false, msg: `${withErrorCode(res, `Server answered ${res.status}`)} — check the URL.` })
       }
     } catch {
       setResult({

@@ -12,6 +12,7 @@ import {
   exportCustomFieldsCsv,
   exportCustomFieldsGpkg,
   getCustomDomain,
+  httpNote,
   importCustomFields,
   importEsriXmlFields,
   importGeopackageFields,
@@ -1168,7 +1169,7 @@ export default function CustomFieldsSection({
       .then((r) => setFields(r.fields))
       .catch((e) =>
         setLoadError(
-          e instanceof ApiError ? `Couldn’t load fields (HTTP ${e.status})` : 'Couldn’t load fields',
+          e instanceof ApiError ? `Couldn’t load fields (${httpNote(e)})` : 'Couldn’t load fields',
         ),
       )
   }

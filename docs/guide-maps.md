@@ -72,8 +72,15 @@ the layer; **Form** applies to hosted layers only.
 ## Style a layer
 
 1. Select the layer and open **Style** (or click its color swatch in the Layers panel).
-2. Choose **Single symbol** and a **Color**, or **Types (unique values)**, an **Attribute**, and a color
-   per value. **Color ramp** and **Flip** recolor every value; empty values use the **«No value»** color.
+2. Choose how the layer gets its color:
+   - **Single symbol**: one **Color** for everything.
+   - **Types (unique values)**: pick an **Attribute** and set a color per value. Use this for things that
+     come in kinds, such as zoning or material.
+   - **Number ranges**: pick a number field, and the layer is colored by range. Use this for amounts, such
+     as year built or pavement condition. See the next section.
+
+   **Color ramp** and **Flip** recolor the whole list. The last color in the list is for records with no
+   value. It reads **«Other or no value»** when records with a value can also land there.
 3. Set the geometry options:
    - Points: **Symbol** (a plain circle or a bundled icon, searchable by name or category), **Size** in
      pixels or **Scale with zoom**, and for icons **Icons from zoom** (further out, the layer draws as
@@ -84,6 +91,25 @@ the layer; **Form** applies to hosted layers only.
 
 Style is saved on the layer immediately, not on the map, so every map showing the layer changes. Unique
 values are capped at 200, with a warning above 50.
+
+### Color a layer by number range
+
+1. In **Style**, choose **Number ranges** and an **Attribute**. Only number fields are listed.
+2. Under **Divide by**, choose how the ranges are made:
+   - **Equal-sized groups** puts about the same number of records in each range. Start here: it works when
+     a few records are far larger than the rest, as with property values.
+   - **Equal steps** makes every range the same width.
+   - **Typed edges** uses the numbers you type. Changing any range's starting number switches to this.
+3. Set **Ranges**, from 2 to 10. You get fewer when many records share the same number.
+4. If a low number stands for "unknown", such as a year of 0, type the first real number in
+   **Lowest range starts at**. Records below it use the last color instead of the lowest range's.
+5. Type a label beside a range to replace its numbers in the legend, for example **Poor**.
+
+A number exactly on an edge belongs to the range above it. The ranges are set when you save. They do not
+move when the data changes; choose **Divide by** again to work them out afresh.
+
+A layer added to ArcGIS Pro or QGIS through its FeatureServer link opens with its Talus colors and legend labels. See
+`connect-desktop.md` for what carries over.
 
 ## Label a layer
 
@@ -295,8 +321,8 @@ no link to the full record, which needs a sign-in.
 ## Limits, and what the map deliberately does not do
 
 - No 3D, no routing, and no analysis or geoprocessing tools.
-- Styles are single symbol or unique values only: no graduated or class-break styles, and no opacity
-  setting for vector layers other than polygon fill.
+- Styles are single symbol, unique values or number ranges. There are no styles sized by a number, no heat
+  maps and no clustering, and no opacity setting for vector layers other than polygon fill.
 - Labels use one field; labels and filters take no expressions.
 - Print is one US Letter page with a fixed layout.
 - Layers from another server load at most 2,000 features in view; zoom in for more.

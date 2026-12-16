@@ -11,11 +11,17 @@ style: undo one thing and a named test goes red.
   * let a visitor edit or manage                        -> test_visitor_reply_stays_read_only
   * send a starred name without checking it still exists -> test_starred_field_that_no_longer_exists_gives_the_default
   * stop passing the withheld columns for a visitor      -> test_starred_editor_column_is_not_named_to_a_visitor
+  * send a category style's list of people as stored     -> test_a_list_of_people_is_not_handed_to_a_visitor
+  * compare sign-in names with regard to case            -> test_sign_in_names_are_found_whatever_their_case (live)
 
 asyncio.run(case()) idiom, as elsewhere in this suite (no pytest-asyncio).
 """
 import asyncio
+import os
 from datetime import datetime, timezone
+
+import psycopg
+import pytest
 
 from app import display_field
 from app.routers import web_maps
@@ -29,14 +35,31 @@ _LAYERS = {
     "tal_public_unchosen": ("Hydrants", "#0000aa", None, "point", True, 3857, _WHEN, None),
     "tal_public_editor":   ("Inspections", "#aa00aa", None, "point", True, 3857, _WHEN, "created_by"),
     "tal_private":         ("Staff notes", "#00aa00", None, "point", True, 3857, _WHEN, "secret_field"),
+    "tal_public_tasks":    ("Tasks", "#0a0a0a", {
+        "type": "uniqueValue", "field": "assigned_to", "default": {"color": "#cccccc", "label": "Other"},
+        "stops": [{"value": "jsmith", "label": "Jane Smith", "color": "#aa0000"},
+                  {"value": "night_crew", "label": "Night crew", "color": "#00aa00"}]},
+        "point", True, 3857, _WHEN, "title"),
+    "tal_public_zoning":   ("Zoning", "#0b0b0b", {
+        "type": "uniqueValue", "field": "zone", "stops": [{"value": "R1", "color": "#aa0000"}]},
+        "polygon", True, 3857, _WHEN, "zone"),
 }
-_PUBLIC = {"tal_public_chosen", "tal_public_unchosen", "tal_public_editor"}
+_PUBLIC = {"tal_public_chosen", "tal_public_unchosen", "tal_public_editor", "tal_public_tasks",
+           "tal_public_zoning"}
 # layer_id -> the fields the layer has today (what the database would say).
 _LIVE = {
     "tal_public_chosen": {"id", "fulladdress", "notes", "created_by"},
     "tal_public_editor": {"id", "notes", "created_by"},
     "tal_private": {"id", "secret_field"},
+    "tal_public_tasks": {"id", "title", "assigned_to"},
+    "tal_public_zoning": {"id", "zone"},
 }
+# The sign-in names the fake database knows.
+_SIGN_IN_NAMES = {"jsmith"}
+
+
+async def _names(values):
+    return {v for v in values if v in _SIGN_IN_NAMES}
 
 
 class _AsyncCM:
@@ -69,7 +92,7 @@ class _FakeConn:
         return _FakeCursor(self)
 
 
-def _run(monkeypatch, layer_ids, derived=None, live=None):
+def _run(monkeypatch, layer_ids, derived=None, live=None, name_checks=None):
     """Call _anon_layers_meta for a map naming `layer_ids`. Returns (reply, conn, ids the default was
     asked for). The real effective_display_fields runs; only its two database reads are faked:
     `live` (layer -> the fields it has today) and `derived` (layer -> its worked-out default)."""
@@ -88,7 +111,13 @@ def _run(monkeypatch, layer_ids, derived=None, live=None):
         derive_calls.append(set(ids))
         return {lid: v for lid, v in (derived or {}).items() if lid in ids}
 
+    async def fake_sign_in_names(_conn, values):
+        if name_checks is not None:
+            name_checks.append(list(values))
+        return {v for v in values if v in _SIGN_IN_NAMES}
+
     monkeypatch.setattr(web_maps, "public_object_allowed", fake_public)
+    monkeypatch.setattr(web_maps, "_sign_in_names", fake_sign_in_names)
     monkeypatch.setattr(display_field, "derive_display_fields", fake_derive)
     monkeypatch.setattr(display_field, "_live_field_names", fake_live)
     definition = {"operationalLayers": [{"kind": "layer", "layerId": lid} for lid in layer_ids]}
@@ -163,3 +192,79 @@ def test_starred_editor_column_is_not_named_to_a_visitor(monkeypatch):
     reply, _, _ = _run(monkeypatch, ["tal_public_editor"], derived={"tal_public_editor": "notes"})
     assert _by_id(reply)["tal_public_editor"]["displayField"] == "notes"
     assert "created_by" not in str(reply)
+
+
+def test_a_list_of_people_is_not_handed_to_a_visitor(monkeypatch):
+    """A task layer coloured by "assigned to" has one category per person in the organization. A
+    visitor gets the categories that are not someone's sign-in name, and no name or label of a person."""
+    reply, _, _ = _run(monkeypatch, ["tal_public_tasks"])
+    style = _by_id(reply)["tal_public_tasks"]["renderer"]
+    assert [stop["value"] for stop in style["stops"]] == ["night_crew"]
+    assert style["field"] == "assigned_to" and style["default"] == {"color": "#cccccc", "label": "Other"}
+    assert "jsmith" not in str(reply) and "Jane Smith" not in str(reply)
+    # The stored style itself is not changed for the next reader.
+    assert [stop["value"] for stop in _LAYERS["tal_public_tasks"][2]["stops"]] == ["jsmith", "night_crew"]
+
+
+def test_a_style_of_people_only_becomes_one_colour_for_a_visitor(monkeypatch):
+    style = {"type": "uniqueValue", "field": "assigned_to", "pointSize": 12,
+             "stops": [{"value": "jsmith", "label": "Jane Smith", "color": "#aa0000"}],
+             "default": {"color": "#cccccc", "label": "«No value»"}}
+    monkeypatch.setattr(web_maps, "_sign_in_names", lambda _c, values: _names(values))
+    out = asyncio.run(web_maps._visitor_styles(None, {"tal_t": style}))["tal_t"]
+    assert out == {"type": "simple", "symbol": {"color": "#cccccc"}, "pointSize": 12}
+    no_default = asyncio.run(web_maps._visitor_styles(None, {"tal_t": {**style, "default": None}}))["tal_t"]
+    assert no_default == {"type": "simple", "pointSize": 12}  # the portal then uses the layer's colour
+
+
+def test_the_last_row_stops_saying_no_value_when_people_were_left_out(monkeypatch):
+    monkeypatch.setattr(web_maps, "_sign_in_names", lambda _c, values: _names(values))
+    style = {"type": "uniqueValue", "field": "assigned_to", "default": {"color": "#cccccc", "label": "«No value»"},
+             "stops": [{"value": "jsmith", "color": "#aa0000"}, {"value": "night_crew", "color": "#00aa00"}]}
+    out = asyncio.run(web_maps._visitor_styles(None, {"tal_t": style}))["tal_t"]
+    assert out["default"] == {"color": "#cccccc", "label": "«Other or no value»"}
+    typed = {**style, "default": {"color": "#cccccc", "label": "Unassigned"}}
+    assert asyncio.run(web_maps._visitor_styles(None, {"tal_t": typed}))["tal_t"]["default"]["label"] == "Unassigned"
+
+
+def test_other_styles_are_sent_as_stored(monkeypatch):
+    checks = []
+    reply, _, _ = _run(monkeypatch, ["tal_public_zoning", "tal_public_chosen"], name_checks=checks)
+    assert _by_id(reply)["tal_public_zoning"]["renderer"] == _LAYERS["tal_public_zoning"][2]
+    assert _by_id(reply)["tal_public_chosen"]["renderer"] is None
+    assert checks == [["R1"]]  # one question for every category value on the map
+
+
+def test_a_map_with_no_category_style_asks_nothing_about_people(monkeypatch):
+    checks = []
+    _run(monkeypatch, ["tal_public_chosen", "tal_public_unchosen"], derived={}, name_checks=checks)
+    assert checks == []
+
+
+_DSN = os.environ.get("TEST_DATABASE_URL", "postgresql://talus:changeme@localhost:5432/talusgis")
+
+
+def test_sign_in_names_are_found_whatever_their_case():
+    """Live, read-only: the database's own sign-in names are found by the real query in any case,
+    and a value that is nobody's is not. Skips without a database or a user."""
+    async def case():
+        try:
+            conn = await psycopg.AsyncConnection.connect(_DSN, connect_timeout=3)
+        except Exception as exc:  # noqa: BLE001 — any connect failure -> skip
+            pytest.skip(f"no DB at {_DSN}: {exc.__class__.__name__}")
+        try:
+            async with conn.cursor() as cur:
+                await cur.execute("SELECT username FROM platform.users WHERE username ~ '[a-z]' "
+                                  "ORDER BY username LIMIT 1")
+                row = await cur.fetchone()
+            if row is None:
+                pytest.skip("no user with a sign-in name in lower-case letters in this database")
+            name = row[0]
+            nobody = "no-such-person-" + name
+            found = await web_maps._sign_in_names(conn, [name.upper(), nobody])
+            assert found == {name.upper()}
+        finally:
+            await conn.rollback()
+            await conn.close()
+
+    asyncio.run(case())

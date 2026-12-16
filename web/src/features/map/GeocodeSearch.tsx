@@ -17,6 +17,7 @@ import {
   fetchGeocodeLocators,
   fetchGeocodeSearch,
   fetchGeocodeSuggest,
+  httpNote,
 } from '@/lib/api'
 import type { GeoCandidate, GeoSuggestion } from '@/lib/api'
 import CloseButton from '@/components/CloseButton'
@@ -119,7 +120,7 @@ export default function GeocodeSearch({
         .catch((err: unknown) => {
           if (err instanceof DOMException && err.name === 'AbortError') return // superseded
           setSuggestions([])
-          setError(err instanceof ApiError ? `Search failed (HTTP ${err.status})` : 'Search failed')
+          setError(err instanceof ApiError ? `Search failed (${httpNote(err)})` : 'Search failed')
         })
         .finally(() => setBusy(false))
     }, DEBOUNCE_MS)
@@ -147,7 +148,7 @@ export default function GeocodeSearch({
         }
       } catch (err) {
         // A 5xx carries the server's own sentence and its error code (the Helper answers about that code).
-        setError(err instanceof ApiError ? (err.status >= 500 ? err.message : `Search failed (HTTP ${err.status})`) : 'Search failed')
+        setError(err instanceof ApiError ? (err.status >= 500 ? err.message : `Search failed (${httpNote(err)})`) : 'Search failed')
       } finally {
         setBusy(false)
       }

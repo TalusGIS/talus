@@ -13,6 +13,7 @@ import {
   deleteDomainValue,
   getCustomDomain,
   getDomainUsage,
+  httpNote,
   listCustomDomains,
   updateDomainValue,
 } from '@/lib/api'
@@ -73,7 +74,7 @@ export default function DomainsView() {
         setValuesLoaded(false)
       })
       .catch((e) =>
-        setLoadError(e instanceof ApiError ? `Couldn’t load domains (HTTP ${e.status})` : 'Couldn’t load domains'),
+        setLoadError(e instanceof ApiError ? `Couldn’t load domains (${httpNote(e)})` : 'Couldn’t load domains'),
       )
   }
   useEffect(() => {

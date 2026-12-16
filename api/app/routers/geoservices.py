@@ -35,6 +35,7 @@ import math
 import re
 import time
 from datetime import date, datetime, timezone
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 from urllib.parse import parse_qsl, quote
 
@@ -77,6 +78,7 @@ from .layer_query import (
     filter_value_errors,
 )
 from .ogc import _extent_bbox
+from .web_maps import _visitor_styles
 
 log = structlog.get_logger(__name__)
 
@@ -351,7 +353,7 @@ async def _layer_row(conn: AsyncConnection, layer_id: str) -> dict[str, Any]:
     async with conn.cursor() as cur:
         await cur.execute(
             "SELECT display_name, geom_type, editable, editing_enabled, attachments_enabled, "
-            "display_field, edit_add, edit_attributes, edit_geometry, edit_delete "
+            "display_field, edit_add, edit_attributes, edit_geometry, edit_delete, renderer, display_color "
             "FROM platform.layers WHERE layer_id = %s AND status = 'ready'",
             (layer_id,),
         )
@@ -363,7 +365,9 @@ async def _layer_row(conn: AsyncConnection, layer_id: str) -> dict[str, Any]:
             # V109 (decision-layer-edit-capabilities.md): the owner's four capability flags — they shape
             # `capabilities` / allowGeometryUpdates and refuse per edit in applyEdits.
             "edit_add": bool(row[6]), "edit_attributes": bool(row[7]),
-            "edit_geometry": bool(row[8]), "edit_delete": bool(row[9])}
+            "edit_geometry": bool(row[8]), "edit_delete": bool(row[9]),
+            # The layer's style and colour, for the layer document's drawingInfo.
+            "renderer": row[10], "display_color": row[11]}
 
 
 async def _feature_uuid(conn: AsyncConnection, layer_id: str, objectid: int) -> str | None:
@@ -1049,19 +1053,233 @@ async def _extent_doc(conn: AsyncConnection, layer_id: str, wkid: int | None = N
             "spatialReference": _sr_doc(wkid)}
 
 
-def _renderer(geom_type: str) -> dict[str, Any]:
-    """A minimal simple renderer per family (Talus DS blue) — required for the layer to draw with
-    default symbology in Pro/AGO; QGIS ignores it."""
-    blue = [37, 99, 235, 255]
+# --- drawingInfo: the layer's own style, in Esri's renderer vocabulary -----------------------------
+#
+# Pro, the Esri Map Viewer and QGIS all take `drawingInfo.renderer` as the starting style of a layer
+# when it is ADDED; after that the style in their project is the person's own. So this is what a Talus
+# layer looks like on first open there, and it should look like the portal. Talus's three style types
+# have Esri's names and shapes (simple, uniqueValue, classBreaks), so the work is mostly units and the
+# rules below. Esri symbol sizes are points; a Talus width or size is a screen pixel, 0.75 pt.
+
+_PX_TO_PT = 0.75
+# The portal's colour for a hosted layer that has neither a style nor a colour of its own.
+_LAYER_COLOR = "#2a9d8f"
+_POINT_OUTLINE = "#1b1b1b"
+# A range with no end. Not the largest double: a client that subtracts one bound from the other must
+# still get a finite number.
+_NO_END = 1e300
+_HEX6_RE = re.compile(r"#[0-9a-fA-F]{6}")
+_WHOLE_PG_TYPES = frozenset({"smallint", "integer", "bigint"})
+_NUMERIC_ESRI = frozenset({"esriFieldTypeSmallInteger", "esriFieldTypeInteger", "esriFieldTypeSingle",
+                           "esriFieldTypeDouble"})
+
+
+def _rgba(color: str, alpha: int = 255) -> list[int]:
+    return [int(color[1:3], 16), int(color[3:5], 16), int(color[5:7], 16), alpha]
+
+
+def _color_or(value: Any, fallback: str) -> str:
+    return value if isinstance(value, str) and _HEX6_RE.fullmatch(value) else fallback
+
+
+def _number(value: Any) -> float | None:
+    """A finite JSON number, else None (true/false are not numbers here)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        n = float(value)  # a stored whole number past a double's range raises here
+    except OverflowError:
+        return None
+    return n if math.isfinite(n) else None
+
+
+def _text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _pt(px: Any, default_pt: float) -> float:
+    n = _number(px)
+    return default_pt if n is None or not 0 <= n <= 100 else round(n * _PX_TO_PT, 2)
+
+
+def _format_edge(n: float) -> str:
+    """A number as every Talus legend writes it (the portal's `formatEdge`): at most 12 significant
+    digits, never in exponent form, and a thousands separator only from 10,000, so a year reads 1985.
+    The browser rounds the number's shortest decimal form half away from zero, so this does too."""
+    d = Decimal(repr(n))
+    if d.is_zero():
+        return "-0" if math.copysign(1.0, n) < 0 else "0"
+    q = d.quantize(Decimal(1).scaleb(d.adjusted() - 11), rounding=ROUND_HALF_UP).normalize()
+    return format(q, ",f" if abs(n) >= 10_000 else "f")
+
+
+def _range_label(breaks: list[dict[str, Any]], i: int) -> str:
+    """A range in words, as the portal's legend says it. A number exactly on an edge belongs to the
+    range above it, hence "to under". Words the owner typed win."""
+    typed = _text(breaks[i].get("label"))
+    if typed:
+        return typed
+    start = breaks[i].get("min")
+    end = breaks[i + 1].get("min") if i + 1 < len(breaks) else None
+    if start is None:
+        return "All numbers" if end is None else f"Under {_format_edge(end)}"
+    return f"{_format_edge(start)} or more" if end is None else \
+        f"{_format_edge(start)} to under {_format_edge(end)}"
+
+
+def _below(edge: float, whole: bool) -> float:
+    """The value to send for "up to, not including, `edge`". Esri counts a class's top value in the
+    class and QGIS counts both ends with the lower class winning, so an edge sent as typed would put a
+    record exactly on it one range LOWER than Talus draws it. Sending a number just below the edge, with
+    no possible record between, makes all three agree: for a whole-number column the half below (1980
+    goes as 1979.5, which also reads plainly), otherwise the next number a double can hold below it.
+    (Past 2**52 a double has no halves, so the half below would round back onto the edge.)"""
+    just_below = math.nextafter(edge, -math.inf)
+    return min(math.ceil(edge) - 0.5, just_below) if whole else just_below
+
+
+def _symbol(geom_type: str, color: str, style: dict[str, Any]) -> dict[str, Any]:
+    """One Esri simple symbol in `color`, with the layer-wide settings of the style. A point icon is
+    drawn as a plain circle: Esri's picture marker needs each icon as a PNG inside this document."""
     if geom_type == "point":
-        symbol: dict[str, Any] = {"type": "esriSMS", "style": "esriSMSCircle", "color": blue, "size": 8,
-                                  "outline": {"color": [255, 255, 255, 255], "width": 1}}
-    elif geom_type == "line":
-        symbol = {"type": "esriSLS", "style": "esriSLSSolid", "color": blue, "width": 1.5}
-    else:
-        symbol = {"type": "esriSFS", "style": "esriSFSSolid", "color": [37, 99, 235, 64],
-                  "outline": {"type": "esriSLS", "style": "esriSLSSolid", "color": blue, "width": 1}}
-    return {"renderer": {"type": "simple", "symbol": symbol}}
+        return {"type": "esriSMS", "style": "esriSMSCircle", "color": _rgba(color),
+                "size": _pt(style.get("pointSize"), 8), "angle": 0, "xoffset": 0, "yoffset": 0,
+                "outline": {"color": _rgba(_POINT_OUTLINE), "width": 0.75}}
+    if geom_type == "line":
+        dash = style.get("lineDash")
+        dash = dash if isinstance(dash, list) else []
+        kind = "esriSLSSolid" if not dash else "esriSLSDot" if dash == [1, 2] else "esriSLSDash"
+        return {"type": "esriSLS", "style": kind, "color": _rgba(color),
+                "width": _pt(style.get("lineWidth"), 1.5)}
+    opacity = _number(style.get("fillOpacity"))
+    opacity = opacity if opacity is not None and 0 <= opacity <= 1 else 0.3
+    return {"type": "esriSFS", "style": "esriSFSSolid", "color": _rgba(color, int(opacity * 255 + 0.5)),
+            "outline": {"type": "esriSLS", "style": "esriSLSSolid",
+                        "color": _rgba(_color_or(style.get("outlineColor"), color)),
+                        "width": _pt(style.get("outlineWidth"), 1.5)}}
+
+
+def _category_value(value: Any, esri_type: str) -> str:
+    """A stop's value as text that equals what this door writes for the record: a number field's
+    `3.50` is written 3.5, and a whole number without a decimal point."""
+    text = "" if value is None else str(value)
+    if esri_type not in _NUMERIC_ESRI:
+        return text
+    try:
+        n = float(text)
+    except ValueError:
+        return text
+    if not math.isfinite(n):
+        return text
+    return str(int(n)) if n.is_integer() else repr(n)
+
+
+def _drawing_info(geom_type: str, renderer: Any, display_color: Any,
+                  fields: list[dict[str, Any]], lookup: dict[str, dict[str, Any]],
+                  *, is_anon: bool) -> dict[str, Any]:
+    """The layer's stored style (symbology.py's `Renderer`) as Esri's `drawingInfo`, built only from
+    the fields this caller is given: a style on a field the caller cannot see, or one that is gone,
+    draws in one colour, as the portal does for a retired field. A stored style this cannot follow
+    (the database checks only its type) also draws in one colour: the layer must still open."""
+    r = renderer if isinstance(renderer, dict) else {}
+    layer_color = _color_or(display_color, _LAYER_COLOR)
+
+    def simple(color: str) -> dict[str, Any]:
+        return {"renderer": {"type": "simple", "symbol": _symbol(geom_type, color, r)}}
+
+    kind = r.get("type")
+    if kind == "simple":
+        symbol = r.get("symbol")
+        return simple(_color_or(symbol.get("color") if isinstance(symbol, dict) else None, layer_color))
+    if kind not in ("uniqueValue", "classBreaks"):
+        return simple(layer_color)
+
+    classes = r.get("stops") if kind == "uniqueValue" else r.get("breaks")
+    if not isinstance(r.get("field"), str) or not r["field"] or not isinstance(classes, list) or not classes:
+        return simple(layer_color)
+    default = r.get("default") if isinstance(r.get("default"), dict) else {}
+    default_color = _color_or(default.get("color"), layer_color)
+    default_label = _text(default.get("label")) or "Other"
+    if not all(isinstance(c, dict) for c in classes):
+        return simple(default_color)
+
+    # The advertised name whose stored column or owner field is the style's field. Usually the same
+    # word; the duplicate-name safeguard in _esri_fields can rename one.
+    name = next((n for n, spec in lookup.items()
+                 if spec.get("source") == r["field"] and spec.get("kind") in ("real", "props")), None)
+    field = next((f for f in fields if f["name"] == name), None) if name is not None else None
+    if field is None:
+        return simple(default_color)
+    spec = lookup[name]
+    esri_type = spec.get("esri_type", "")
+
+    if kind == "uniqueValue":
+        # Dates go out as milliseconds and stops hold the date as text: they could never match.
+        if esri_type == "esriFieldTypeDate":
+            return simple(default_color)
+        stops = classes
+        domain = field.get("domain")
+        if is_anon and isinstance(domain, dict) and domain.get("type") == "codedValue":
+            # A visitor is sent only the pick-list values the field's own list shows them: a list of
+            # people (a task's "assigned to") leaves out every sign-in name, and the categories made
+            # from that list must not put the names back.
+            shown = {str(v.get("code")) for v in domain.get("codedValues") or []}
+            stops = [s for s in stops if str(s.get("value")) in shown]
+            if not stops:
+                return simple(default_color)
+            if len(stops) < len(classes) and default_label == "«No value»":
+                default_label = "«Other or no value»"  # records with a value now take the last row too
+        infos = []
+        for stop in stops:
+            stored = "" if stop.get("value") is None else str(stop.get("value"))
+            infos.append({"value": _category_value(stop.get("value"), esri_type),
+                          "label": _text(stop.get("label")) or stored or "No value", "description": "",
+                          "symbol": _symbol(geom_type, _color_or(stop.get("color"), default_color), r)})
+        return {"renderer": {
+            "type": "uniqueValue", "field1": name, "field2": None, "field3": None, "fieldDelimiter": ", ",
+            "defaultSymbol": _symbol(geom_type, default_color, r), "defaultLabel": default_label,
+            "uniqueValueInfos": infos,
+        }}
+
+    # classBreaks: a number field, ranges in rising order with only the first allowed no start, every
+    # start inside the open ends (the save route checks most of this; a stored style that is not so is
+    # drawn in one colour).
+    raw = [b.get("min") for b in classes]
+    starts = [None if m is None else _number(m) for m in raw]
+    known = [s for s in starts if s is not None]
+    if esri_type not in _NUMERIC_ESRI or None in starts[1:] \
+            or any(m is not None and s is None for m, s in zip(raw, starts)) \
+            or any(not -_NO_END < s < _NO_END for s in known) \
+            or any(a >= b for a, b in zip(known, known[1:])):
+        return simple(default_color)
+    whole = spec.get("kind") == "real" and spec.get("pg_type") in _WHOLE_PG_TYPES
+    infos = []
+    for i, b in enumerate(classes):
+        top = _below(starts[i + 1], whole) if i + 1 < len(classes) else _NO_END
+        infos.append({"classMaxValue": top, "label": _range_label(classes, i), "description": "",
+                      "symbol": _symbol(geom_type, _color_or(b.get("color"), default_color), r)})
+    return {"renderer": {
+        "type": "classBreaks", "field": name,
+        "minValue": -_NO_END if starts[0] is None else _below(starts[0], whole),
+        "classBreakInfos": infos,
+        "defaultSymbol": _symbol(geom_type, default_color, r), "defaultLabel": default_label,
+    }}
+
+
+async def _visitor_renderer(conn: AsyncConnection | None, layer_id: str, renderer: Any,
+                            *, is_anon: bool) -> Any:
+    """The stored style as this caller may have it. A visitor gets the style a public map sends them:
+    no category whose value is someone's sign-in name, on any field. The door's own pick-list test in
+    `_drawing_info` sees only fields that carry a pick-list here, and a view's fields carry none, though
+    its categories can be built from its source's list of people. If the names cannot be looked up, a
+    visitor gets one colour rather than the stored categories."""
+    if not is_anon:
+        return renderer
+    try:
+        return (await _visitor_styles(conn, {layer_id: renderer}))[layer_id]
+    except Exception:  # noqa: BLE001 — fail toward sending less, and let the layer open
+        log.warning("esri_visitor_style_unreadable", layer_id=layer_id, exc_info=True)
+        return None
 
 
 async def _layer_doc(conn: AsyncConnection, layer_id: str, meta: dict[str, Any],
@@ -1190,7 +1408,14 @@ async def _layer_doc(conn: AsyncConnection, layer_id: str, meta: dict[str, Any],
         doc["extent"] = await _extent_doc(conn, layer_id)
         doc["hasZ"] = False
         doc["hasM"] = False
-        doc["drawingInfo"] = _renderer(geom_type)
+        try:
+            renderer = await _visitor_renderer(conn, layer_id, meta.get("renderer"), is_anon=is_anon)
+            doc["drawingInfo"] = _drawing_info(geom_type, renderer, meta.get("display_color"),
+                                               fields, lookup, is_anon=is_anon)
+        except Exception:  # noqa: BLE001 — a style this cannot read must not stop the layer opening
+            log.warning("esri_drawing_info_unreadable", layer_id=layer_id, exc_info=True)
+            doc["drawingInfo"] = _drawing_info(geom_type, None, meta.get("display_color"), fields, lookup,
+                                               is_anon=is_anon)
     return doc
 
 

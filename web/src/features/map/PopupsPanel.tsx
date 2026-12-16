@@ -13,7 +13,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 
 import { HIDDEN_FIELDS, fieldLabel } from '@/features/map/fields'
-import { ApiError, fetchLayerColumns } from '@/lib/api'
+import { ApiError, fetchLayerColumns, httpNote } from '@/lib/api'
 import type { LayerColumn, WebMapPopupConfig } from '@/lib/api'
 import CloseButton from '@/components/CloseButton'
 
@@ -83,7 +83,7 @@ export default function PopupsPanel({
         seed(res.columns)
       })
       .catch((err) => {
-        if (!cancelled) setColumnsError(err instanceof ApiError ? `HTTP ${err.status}` : 'request failed')
+        if (!cancelled) setColumnsError(err instanceof ApiError ? httpNote(err) : 'request failed')
       })
     return () => {
       cancelled = true

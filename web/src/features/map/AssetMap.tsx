@@ -28,6 +28,7 @@ import {
   fetchRasterInfo,
   fetchWebMap,
   getCustomDomain,
+  httpNote,
   identifyRasterPoint,
   importFeatures,
   listCustomFields,
@@ -119,6 +120,7 @@ import {
   type ZoomRange,
 } from '@/features/map/zoomRange'
 import { IDENTIFY_TOLERANCE_PX, keepIdentifyHits } from '@/features/map/identifyHits'
+import { afterNextDraw } from '@/features/map/tileAddress'
 import useConfirm from '@/components/useConfirm'
 import LabelsPanel, { LABEL_DEFAULTS } from '@/features/map/LabelsPanel'
 import PopupsPanel from '@/features/map/PopupsPanel'
@@ -154,7 +156,9 @@ import { useFeatureEdit } from '@/features/map/useFeatureEdit'
 import { SnapEngine } from '@/features/map/snapEngine'
 import { buildExternalLayerDef, buildSlotLayerDef, buildViewLayerDef, isSlotId, isViewId } from '@/features/map/layers'
 import {
+  rendererTileField,
   resolveColor,
+  styleFieldWasRefused,
   lineWidthOf,
   lineDashOf,
   fillOpacityOf,
@@ -968,7 +972,7 @@ export default function AssetMap({
         if (!cancelled) setCaps(Object.fromEntries(res.layers.map((l) => [l.id, l])))
       })
       .catch((err) => {
-        if (!cancelled) setCapsError(err instanceof ApiError ? `HTTP ${err.status}` : 'request failed')
+        if (!cancelled) setCapsError(err instanceof ApiError ? httpNote(err) : 'request failed')
       })
     return () => {
       cancelled = true
@@ -1738,10 +1742,12 @@ export default function AssetMap({
   // to the «No value» colour, on every hosted layer, since the baked-column built-ins retired
   // (2026-08-28). A slot styled by field now rides the dynamic tiles with that field requested
   // (the same door and validity set labels use; a props key or a real column both resolve).
-  const rendererFieldFor = (layerId: string): string | null => {
-    const r = configsRef.current.find((c) => c.id === layerId)?.renderer
-    return r?.type === 'uniqueValue' && r.field && (r.stops?.length ?? 0) > 0 ? r.field : null
-  }
+  // Layers whose styled field the tile door refused because it was retired: asked for without it.
+  const styleFieldRefusedRef = useRef<Set<string>>(new Set())
+  const rendererFieldFor = (layerId: string): string | null =>
+    styleFieldRefusedRef.current.has(layerId)
+      ? null
+      : rendererTileField(configsRef.current.find((c) => c.id === layerId)?.renderer)
   const ridesDynamicTiles = (layerId: string): boolean =>
     !externalsRef.current[layerId] &&
     (isViewId(layerId) ||
@@ -2225,17 +2231,11 @@ export default function AssetMap({
   function handleRendererSaved(layerId: string, renderer: Renderer | null): void {
     const map = mapRef.current
     const urlBefore = map ? hostedTileUrl(layerId) : null
+    styleFieldRefusedRef.current.delete(layerId) // a new style names its own field
     setCaps((prev) => (prev && prev[layerId] ? { ...prev, [layerId]: { ...prev[layerId], renderer } } : prev))
     // configsRef is rebuilt from caps on the next render; the tile-URL helpers read it NOW.
     configsRef.current = configsRef.current.map((c) => (c.id === layerId ? { ...c, renderer } : c))
     const def = layersRef.current.find((d) => d.id === layerId)
-    if (map && def && !externalsRef.current[layerId]) {
-      const urlAfter = hostedTileUrl(layerId)
-      const src = map.getSource(srcId(layerId))
-      if (urlAfter !== urlBefore && src && src.type === 'vector') {
-        ;(src as maplibregl.VectorTileSource).setTiles([urlAfter])
-      }
-    }
     if (map && def) {
       const color = resolveColor(renderer, def.color)
       // c7 — repaint the layer-wide geometry style too (width/dash/fill-opacity/outline), not just colour.
@@ -2284,6 +2284,15 @@ export default function AssetMap({
       applyPointIconLayout(map, layerId, renderer, def.color)
       // A changed default range (or icon zoom) moves the bands of every piece.
       applyLayerZoomRange(map, layerId, renderer, zoomRangesRef.current[layerId], labelsRef.current[layerId])
+    }
+    if (map && def && !externalsRef.current[layerId] && hostedTileUrl(layerId) !== urlBefore) {
+      // AFTER the next draw, never now: a new colour expression pauses the source until that draw, and
+      // MapLibre forgets a tile address changed during the pause. The layer would keep its old tiles,
+      // without the field, and show every feature in the default colour until somebody moved the map.
+      afterNextDraw(map, () => {
+        const src = map.getSource(srcId(layerId))
+        if (src?.type === 'vector') (src as maplibregl.VectorTileSource).setTiles([hostedTileUrl(layerId)])
+      })
     }
     // The docked inspector stays on the layer after a save (handoff-map-2a §1) — the float it
     // replaced used to close here.
@@ -2395,7 +2404,7 @@ export default function AssetMap({
       try {
         anonProps = await fetchPublicSlotFeature(hit.defId, hit.featureId)
       } catch (err) {
-        throw new Error(err instanceof ApiError ? `Error (HTTP ${err.status})` : 'Error loading feature', { cause: err })
+        throw new Error(err instanceof ApiError ? `Error (${httpNote(err)})` : 'Error loading feature', { cause: err })
       }
       return {
         kind: 'feature', config, props: anonProps,
@@ -2409,7 +2418,7 @@ export default function AssetMap({
     try {
       props = await config.api.fetchOne(hit.featureId, token)
     } catch (err) {
-      throw new Error(err instanceof ApiError ? `Error (HTTP ${err.status})` : 'Error loading feature', { cause: err })
+      throw new Error(err instanceof ApiError ? `Error (${httpNote(err)})` : 'Error loading feature', { cause: err })
     }
     // Attribute-edit + delete apply to ALL editable feature layers (point/line/polygon) in edit mode (c6a).
     // MOVE is point-only — line/polygon geometry editing is the terra-draw select tool (c6b) — so the popup
@@ -2505,7 +2514,7 @@ export default function AssetMap({
         const r = await identifyRasterPoint(item.rasterId, coords[0], coords[1], token)
         return { kind: 'raster', title: item.title, values: r.values, outOfBounds: r.outOfBounds }
       } catch (err) {
-        throw new Error(err instanceof ApiError ? `Error (HTTP ${err.status})` : 'Error loading value', { cause: err })
+        throw new Error(err instanceof ApiError ? `Error (${httpNote(err)})` : 'Error loading value', { cause: err })
       }
     }
     return loadFeaturePage(item.hit, coords)
@@ -2852,7 +2861,7 @@ export default function AssetMap({
       setEditing({ layerId, id, geomType: gt, geometry: seed })
     } catch (err) {
       setMapNotice(
-        err instanceof ApiError ? `Could not load shape (HTTP ${err.status})` : 'Could not load shape',
+        err instanceof ApiError ? `Could not load shape (${httpNote(err)})` : 'Could not load shape',
       )
     } finally {
       setBusy(false)
@@ -2914,7 +2923,7 @@ export default function AssetMap({
           closePopup() // hand off to the inline conflict panel
           setConflict({ kind: 'delete', layerId, id, current: r.current ?? {} })
         } else {
-          setMapError(`Delete failed (HTTP ${r.error.status})`)
+          setMapError(`Delete failed (${httpNote(r.error)})`)
         }
       },
     })
@@ -2968,7 +2977,7 @@ export default function AssetMap({
         setConflict({ ...conflict, current: err.current as Record<string, unknown> })
       } else {
         setConflict(null)
-        setMapError(err instanceof ApiError ? `Save failed (HTTP ${err.status})` : 'Save failed')
+        setMapError(err instanceof ApiError ? `Save failed (${httpNote(err)})` : 'Save failed')
       }
     } finally {
       setBusy(false)
@@ -3359,8 +3368,17 @@ export default function AssetMap({
       else delete next[layerId]
       labelsRef.current = next
       setLayerLabels(next)
-      reconcileLayerRender(layerId)
-      syncLabelLayer(layerId)
+      const map = mapRef.current
+      if (map && !externalsRef.current[layerId]) {
+        // The label layer first, the tile address after the next draw: re-adding the label layer pauses
+        // the source until that draw, and an address set now would be forgotten, leaving the tiles in
+        // view without the label field until somebody moved the map (the style save's trap, above).
+        syncLabelLayer(layerId)
+        afterNextDraw(map, () => reconcileLayerRender(layerId))
+      } else {
+        reconcileLayerRender(layerId)
+        syncLabelLayer(layerId)
+      }
     },
     [reconcileLayerRender, syncLabelLayer],
   )
@@ -4390,7 +4408,7 @@ export default function AssetMap({
     } catch (err) {
       // The fly already happened; a fetch failure just means no popup — surface it softly, don't throw.
       setMapNotice(
-        err instanceof ApiError ? `Could not open feature (HTTP ${err.status})` : 'Could not open feature',
+        err instanceof ApiError ? `Could not open feature (${httpNote(err)})` : 'Could not open feature',
       )
     }
   }
@@ -4671,6 +4689,16 @@ export default function AssetMap({
     // doesn't raise the persistent "Map error" banner. Only genuine, non-network errors surface.
     map.on('error', (e) => {
       const err = (e as { error?: Error & { status?: number } }).error
+      const failedSource = (e as { sourceId?: string }).sourceId
+      const failedLayer = configsRef.current.find((c) => srcId(c.id) === failedSource)?.id
+      if (failedLayer) {
+        void styleFieldWasRefused(err, rendererFieldFor(failedLayer)).then((refused) => {
+          if (!refused || mapRef.current !== map || styleFieldRefusedRef.current.has(failedLayer)) return
+          styleFieldRefusedRef.current.add(failedLayer)
+          const src = map.getSource(srcId(failedLayer))
+          if (src?.type === 'vector') (src as maplibregl.VectorTileSource).setTiles([hostedTileUrl(failedLayer)])
+        })
+      }
       const networkish =
         !navigator.onLine ||
         'sourceId' in (e as object) ||
@@ -5183,7 +5211,7 @@ export default function AssetMap({
         if (!cancelled)
           setMapNotice(
             err instanceof ApiError
-              ? `Could not open this map (HTTP ${err.status})`
+              ? `Could not open this map (${httpNote(err)})`
               : 'Could not open this map',
           )
       })
@@ -5622,7 +5650,7 @@ export default function AssetMap({
       if (offline) parts.push('went offline — the rest kept')
       setMapNotice(parts.join(' · '))
     } catch (err) {
-      setMapNotice(err instanceof ApiError ? `Delete failed (HTTP ${err.status})` : 'Delete failed')
+      setMapNotice(err instanceof ApiError ? `Delete failed (${httpNote(err)})` : 'Delete failed')
     } finally {
       deleteBusyRef.current = false
       setBusy(false)

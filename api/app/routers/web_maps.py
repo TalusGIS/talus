@@ -756,6 +756,67 @@ async def get_web_map(
     )
 
 
+def _category_stops(style: Any) -> list[Any] | None:
+    """The categories of a style coloured by category, else None."""
+    if isinstance(style, dict) and style.get("type") == "uniqueValue" and isinstance(style.get("stops"), list):
+        return style["stops"]
+    return None
+
+
+async def _sign_in_names(conn: AsyncConnection, values: list[str]) -> set[str]:
+    """Which of `values` are someone's sign-in name, compared without regard to case: the same test
+    the ArcGIS door applies to a pick-list it sends a visitor."""
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "SELECT v FROM unnest(%s::text[]) AS v WHERE EXISTS (SELECT 1 FROM platform.users u "
+            "WHERE u.username IS NOT NULL AND lower(u.username) = lower(v))",
+            (values,),
+        )
+        return {row[0] for row in await cur.fetchall()}
+
+
+_NO_VALUE_LABEL = "«No value»"
+_OTHER_LABEL = "«Other or no value»"
+
+
+def _with_stops(style: dict[str, Any], kept: list[Any]) -> dict[str, Any]:
+    """`style` with only the categories in `kept`. The records of a category left out take the last
+    row, so a last row saying "No value" would be untrue and says "Other or no value". With none
+    left, the layer is one colour: the style's last colour if it has one, as the ArcGIS door does."""
+    default = style.get("default") if isinstance(style.get("default"), dict) else None
+    if not kept:
+        rest = {k: v for k, v in style.items() if k not in ("type", "field", "stops", "default")}
+        color = default.get("color") if default else None
+        return {**rest, "type": "simple", **({"symbol": {"color": color}} if isinstance(color, str) else {})}
+    out = {**style, "stops": kept}
+    if default is not None and default.get("label") == _NO_VALUE_LABEL:
+        out["default"] = {**default, "label": _OTHER_LABEL}
+    return out
+
+
+async def _visitor_styles(conn: AsyncConnection, styles: dict[str, Any]) -> dict[str, Any]:
+    """Each layer's style as a signed-out visitor is sent it. A category whose value is someone's
+    sign-in name is left out, with its label. A task layer's "assigned to" list holds every person
+    in the organization, the Style tab makes one category per entry, and a public map must not hand
+    that roster to the internet; the same holds for a list of people made by hand. The records with
+    such a value take the style's last row (`_with_stops`). Every other style is sent as stored."""
+    values = sorted({str(stop["value"]) for style in styles.values() for stop in (_category_stops(style) or [])
+                     if isinstance(stop, dict) and stop.get("value") is not None})
+    names = await _sign_in_names(conn, values) if values else set()
+    if not names:
+        return styles
+    out: dict[str, Any] = {}
+    for layer_id, style in styles.items():
+        stops = _category_stops(style)
+        if stops is not None:
+            kept = [stop for stop in stops if not (isinstance(stop, dict) and stop.get("value") is not None
+                                                   and str(stop["value"]) in names)]
+            if len(kept) != len(stops):
+                style = _with_stops(style, kept)
+        out[layer_id] = style
+    return out
+
+
 async def _anon_layers_meta(conn: AsyncConnection, definition: dict) -> list[dict[str, Any]]:
     """The F0 seam (decision-map-embed.md): an anonymous opener of a PUBLIC map can't call
     /me/layers, so the map doc carries the metadata for its own vector layers — the same
@@ -796,10 +857,11 @@ async def _anon_layers_meta(conn: AsyncConnection, definition: dict) -> list[dic
     display = await effective_display_fields(
         conn, {r[0]: r[8] for r in rows}, withheld=_ANON_SCRUB_COLUMNS,
     )
+    styles = await _visitor_styles(conn, {r[0]: r[3] for r in rows})
     return [{
         "id": r[0], "canView": True, "canEdit": False, "canManage": False, "owner": False,
         "favorite": False, "editable": False, "deleteProtected": False,
-        "displayName": r[1], "displayColor": r[2], "renderer": r[3],
+        "displayName": r[1], "displayColor": r[2], "renderer": styles[r[0]],
         "geomType": r[4] or "point", "nativeStorage": bool(r[5]), "workingSrid": r[6],
         "renderMode": "features" if str(r[0]).startswith("vw_") else "tiles",
         "updated_at": r[7].isoformat() if r[7] is not None else None,

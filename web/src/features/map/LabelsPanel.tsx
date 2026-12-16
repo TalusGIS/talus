@@ -12,7 +12,7 @@
 import { useEffect, useState } from 'react'
 
 import { HIDDEN_FIELDS, fieldLabel } from '@/features/map/fields'
-import { ApiError, fetchLayerColumns } from '@/lib/api'
+import { ApiError, fetchLayerColumns, httpNote } from '@/lib/api'
 import type { LayerColumn, WebMapLabelConfig } from '@/lib/api'
 import CloseButton from '@/components/CloseButton'
 
@@ -76,7 +76,7 @@ export default function LabelsPanel({
         if (!cancelled) setColumns(res.columns.filter((c) => !HIDDEN_FIELDS.has(c.name)))
       })
       .catch((err) => {
-        if (!cancelled) setColumnsError(err instanceof ApiError ? `HTTP ${err.status}` : 'request failed')
+        if (!cancelled) setColumnsError(err instanceof ApiError ? httpNote(err) : 'request failed')
       })
     return () => {
       cancelled = true

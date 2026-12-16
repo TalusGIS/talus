@@ -53,7 +53,6 @@ import re
 import time
 
 import structlog
-from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
@@ -191,14 +190,24 @@ class _Bucket:
         self.updated = now
 
 
-class AnonRateLimitMiddleware(BaseHTTPMiddleware):
+class AnonRateLimitMiddleware:
     """Token-bucket per (key, kind). Anonymous: key = client IP, kind = 'tile'|'download'|'read'.
-    Authenticated (validated PAT): key = 'pat:<sha256>', kind = 'auth'. The per-minute setting is
-    BOTH the sustained refill rate and the burst capacity. _allow() has no awaits, so under asyncio's
-    single thread its read-modify-write is atomic — no lock needed."""
+    An unproven Bearer or token-shaped Basic credential: key = client IP, kind = 'bearer'|'pat'.
+    Authenticated (validated PAT): key = 'pat:<sha256>', kind = 'auth'. Never charged: a validated
+    Bearer (any Bearer in stub mode), OPTIONS, /health, a connection that is not HTTP, and
+    everything when the limiter is off. The per-minute setting is
+    BOTH the sustained refill rate and the burst capacity. _refusal() and _allow() have no awaits, so
+    under asyncio's single thread the read-modify-write is atomic — no lock needed.
+
+    A plain ASGI layer, not the framework's convenience base class. That class re-sends an answer's
+    body through a stream of its own, and the stream closed cleanly even when the code behind it
+    failed part-way: an answer sent in pieces with no length reached the client with a proper end, a
+    cut-short body that looked whole. (One that gives its length was caught by the server's own check.)
+    This layer either answers 429 itself or hands the request on and stays out of the way, so the
+    answer, and a fault in the middle of one, reach the server exactly as the app sent them."""
 
     def __init__(self, app) -> None:
-        super().__init__(app)
+        self.app = app
         self._buckets: dict[tuple[str, str], _Bucket] = {}
         self._last_prune = time.monotonic()
 
@@ -235,7 +244,20 @@ class AnonRateLimitMiddleware(BaseHTTPMiddleware):
             return True
         return False
 
-    async def dispatch(self, request: Request, call_next) -> Response:
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        refusal = self._refusal(Request(scope))
+        if refusal is not None:
+            await refusal(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+    def _refusal(self, request: Request) -> Response | None:
+        """The 429 to answer with, or None to hand the request on. A request that is not exempt is
+        charged to a budget and refused when that budget is spent; who may do what is never decided
+        here, but by auth, downstream."""
         # Exempt: limiter disabled, CORS preflight, health probe. Everything else is CLASSIFIED
         # below, never exempted on scheme alone.
         auth = request.headers.get("authorization", "")
@@ -244,7 +266,7 @@ class AnonRateLimitMiddleware(BaseHTTPMiddleware):
             or request.method == "OPTIONS"
             or request.url.path in _EXEMPT_PATHS
         ):
-            return await call_next(request)
+            return None
         now = time.monotonic()
         path = request.url.path
         # BEARER. A VALIDATED session token is exempt (rate-limited upstream at the IdP, short-lived).
@@ -255,7 +277,7 @@ class AnonRateLimitMiddleware(BaseHTTPMiddleware):
         # ever be recorded; it keeps the old exemption.
         if auth[:7].lower() == "bearer ":
             if settings.auth_mode == "stub" or _is_validated_bearer(auth, now):
-                return await call_next(request)
+                return None
             ip = self._client_ip(request)
             if not self._allow(ip, "bearer", settings.bearer_bootstrap_rate_per_min, now):
                 log.info("anon_rate_limited", ip=ip, kind="bearer", path=loggable_path(path))
@@ -264,7 +286,7 @@ class AnonRateLimitMiddleware(BaseHTTPMiddleware):
                     status_code=429,
                     headers={"Retry-After": "60"},
                 )
-            return await call_next(request)
+            return None
         # AUTHENTICATED TIER. A `Basic` header is the personal-access-token path (interop I-1) — the
         # desktop clients (ArcGIS Pro, QGIS), which do the heaviest legitimate work in the product.
         # It gets the elevated per-TOKEN bucket ONLY if the presented secret's hash is in the
@@ -284,7 +306,7 @@ class AnonRateLimitMiddleware(BaseHTTPMiddleware):
                         status_code=429,
                         headers={"Retry-After": "60"},
                     )
-                return await call_next(request)
+                return None
             if token_hash is not None:
                 # BOOTSTRAP. A PAT-SHAPED credential that is not (yet) in the validated cache: either
                 # the genuine first request of a desktop session, or a probe. It cannot go to the
@@ -308,7 +330,7 @@ class AnonRateLimitMiddleware(BaseHTTPMiddleware):
                         status_code=429,
                         headers={"Retry-After": "60"},
                     )
-                return await call_next(request)
+                return None
         # ANONYMOUS TIER — unchanged. Three cost classes by path: tiles (bursty, large bucket),
         # full-set /export downloads (the heaviest compute/egress lever — a tight bucket, Talus 33),
         # and everything else (reads). Malformed/other schemes land here too (fail-toward-throttled).
@@ -331,4 +353,4 @@ class AnonRateLimitMiddleware(BaseHTTPMiddleware):
                 status_code=429,
                 headers={"Retry-After": "60"},
             )
-        return await call_next(request)
+        return None

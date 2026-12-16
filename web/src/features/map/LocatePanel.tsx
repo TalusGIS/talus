@@ -15,7 +15,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Search } from 'lucide-react'
 
 import { GeometryIcon } from '@/features/catalog/ItemTypeIcons'
-import { ApiError, searchFeatures } from '@/lib/api'
+import { ApiError, httpNote, searchFeatures } from '@/lib/api'
 import type { FeatureSearchResult, GeometryType } from '@/lib/api'
 import CloseButton from '@/components/CloseButton'
 
@@ -122,7 +122,7 @@ export default function LocatePanel({ accessToken, layers, onPick, onClear, sear
         .catch((err: unknown) => {
           if (err instanceof DOMException && err.name === 'AbortError') return // superseded
           setResults([])
-          setError(err instanceof ApiError ? `Search failed (HTTP ${err.status})` : 'Search failed')
+          setError(err instanceof ApiError ? `Search failed (${httpNote(err)})` : 'Search failed')
         })
         .finally(() => setBusy(false))
     }, DEBOUNCE_MS)

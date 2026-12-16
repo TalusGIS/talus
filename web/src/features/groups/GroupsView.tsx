@@ -3,7 +3,7 @@ import { Link } from 'react-router'
 import { useAuth } from 'react-oidc-context'
 
 import { useIsPublisher } from '@/lib/auth/roles'
-import { ApiError, createGroup, fetchMyGroups } from '@/lib/api'
+import { ApiError, createGroup, fetchMyGroups, httpNote } from '@/lib/api'
 import type { GroupCard, MyGroups } from '@/lib/api'
 import { Highlight } from '@/lib/highlight'
 
@@ -44,7 +44,7 @@ export default function GroupsView() {
     fetchMyGroups(token)
       .then(setGroups)
       .catch((e) =>
-        setLoadError(e instanceof ApiError ? `Couldn’t load groups (HTTP ${e.status})` : 'Couldn’t load groups'),
+        setLoadError(e instanceof ApiError ? `Couldn’t load groups (${httpNote(e)})` : 'Couldn’t load groups'),
       )
   }
   useEffect(() => {

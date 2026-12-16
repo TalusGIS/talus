@@ -163,6 +163,15 @@ A normal upgrade takes **well under a minute** of installer time; the backup is 
 
 ## Per-version notes
 
+### Upgrading to v1.4.0
+
+- **From 1.3.2, 1.3.1, 1.3.0, 1.2.0 or any 1.1 release, with `scripts/talus-upgrade.sh` or by the standard procedure
+  above.** This release adds one database migration. It changes no record: it lets a layer's style color by number
+  range. Back up first, as the procedure says; the upgrade command takes its own safety copy. Coming from before
+  1.3.0, read its note below as well. The upgrade pulls a new api image.
+- **Talus+ needs the 1.4.0 bundle.** Apply it as step 2 of **Talus+ installs** below; an earlier bundle is refused.
+  With the upgrade command, keep the bundle outside the install folder: the upgrade replaces what is in it.
+
 ### Upgrading to v1.3.2
 
 - **From 1.3.1, 1.3.0, 1.2.0 or any 1.1 release, with `scripts/talus-upgrade.sh` or by the standard procedure above.**

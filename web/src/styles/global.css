@@ -2580,6 +2580,11 @@ body .maplibregl-map {
   max-height: none;
 }
 
+/* On a short screen the panel scrolls instead of squeezing the list of colors down to nothing. */
+.layer-inspector .styles-panel__stops {
+  min-height: 12rem;
+}
+
 /* Docked panels lose their float-era chrome: the inspector header owns title + close. */
 .layer-inspector .styles-panel__header {
   display: none;
@@ -5308,7 +5313,8 @@ button.layer-toggle__range:hover {
 
 .styles-panel__row {
   display: flex;
-  gap: 1rem;
+  flex-wrap: wrap;
+  gap: 0.3rem 1rem;
   margin-bottom: 0.6rem;
 }
 
@@ -5398,6 +5404,21 @@ button.layer-toggle__range:hover {
   background: none;
   cursor: pointer;
   flex: 0 0 auto;
+}
+
+.styles-panel__hint {
+  margin: 0 0 0.6rem;
+}
+
+/* A number range's own row: where it starts, then its label. */
+.styles-panel__edge {
+  flex: 0 0 6rem;
+  min-width: 0;
+}
+
+.styles-panel__range-label {
+  flex: 1;
+  min-width: 0;
 }
 
 .styles-panel__ramps {

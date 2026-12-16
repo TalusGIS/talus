@@ -15,7 +15,6 @@ import time
 import jwt
 import pytest
 from jwt import PyJWKClientError
-from starlette.responses import Response
 
 from app import auth, ratelimit
 from app.auth import _get_signing_key as REAL_GET_SIGNING_KEY  # conftest replaces the module attribute
@@ -43,13 +42,12 @@ def mw(monkeypatch):
 
 
 def _send(mw, req, n=1):
-    async def _next(request):
-        return Response(status_code=200)
-
-    async def _run():
-        return [(await mw.dispatch(req, _next)).status_code for _ in range(n)]
-
-    return asyncio.run(_run())
+    """The status each of n requests gets from the limiter: 200 where it hands the request on."""
+    codes = []
+    for _ in range(n):
+        refusal = mw._refusal(req)
+        codes.append(200 if refusal is None else refusal.status_code)
+    return codes
 
 
 def test_junk_bearer_is_throttled_per_address(mw):
