@@ -3,6 +3,73 @@
 All notable changes to Talus GIS are documented here. Versions follow semantic
 versioning; entries describe the product surface, not internal development history.
 
+## v1.4.0 (2026-12-17)
+
+Color a layer by number range, a layer's own colors in ArcGIS Pro and QGIS, and QGIS's OGC connection working on
+an installed server. **A new api image and one database migration.** No record is changed by it.
+
+### ★ Read before upgrading
+
+- **Upgrade with the command or by the standard procedure,** both in `docs/upgrade-runbook.md`, from 1.3.2, 1.3.1,
+  1.3.0, 1.2.0 or any 1.1 release. Coming from before 1.3.0, read the 1.3.0 entry below as well.
+- **This release has one database migration, so back up first.** The upgrade command takes its own safety copy; the
+  standard procedure starts with a backup. The migration lets a third kind of style be saved and changes no record.
+- **Talus+ needs the 1.4.0 bundle.** Keep it outside the install folder.
+
+### Added
+
+- **Color a layer by number range.** In **Style**, choose **Number ranges** and a number field, such as year built
+  or pavement condition. Talus makes the ranges from equal-sized groups or equal steps, or you type the edges; 2 to
+  10 ranges, with an optional starting number so that a placeholder such as a year of 0 is not drawn as the oldest.
+  The ranges show on the map, in the Layers panel, exports, dashboards, public maps and, with Talus+, Talus Field. A
+  QField project made from the layer takes one color and says so, as it does for categories.
+- **A layer opened in ArcGIS Pro, QGIS or ArcGIS Online through its FeatureServer link arrives in its Talus
+  colors:** one color, categories or number ranges, with the same legend words. Widths, dashes, fill and outline
+  come across; point icons arrive as plain circles. Until now every Talus layer arrived in one blue. A project that
+  already holds the layer keeps the style it has; add the layer again to take the new one. In QGIS, a record that
+  falls in no range is not drawn; `docs/connect-desktop.md` says how to add a class for it.
+
+### Security
+
+- **A public map's colors no longer give a signed-out visitor a list of your organization's people.** A layer
+  colored by a list of people, such as a task layer's "Assigned to", put every person's sign-in name and name into
+  the map's style. A visitor now sees those records under "Other or no value". Signed-in people see the map as
+  before.
+
+### Fixed
+
+**Things that failed**
+
+- **QGIS can now open a layer through the OGC API Features connection on an installed server.** The connection
+  pointed QGIS at an API description that an installed server does not publish, so QGIS stopped with "Download of
+  API page failed". Each OGC connection now publishes a short description of its own, and QGIS reads it. A
+  connection file downloaded from "Use in…" before this release works as it is.
+- **A layer stays on the map when the field its style reads is retired.** The layer vanished from the map while its
+  legend stayed. It is now drawn in its default color.
+- **A server error shows its error code.** When the server failed in a way it did not expect, the message read
+  "Request failed with status 500", or "HTTP 500" on Talus+ pages and in Talus Field, with no error code, and the
+  server's log did not file the fault under one, so neither the Helper nor an administrator could find it. The
+  message now reads "Something went wrong on the server" with the code, a page that shows a failure with its status
+  shows the code beside it ("Save failed (HTTP 500, error code 1a2b3c4d)"), and the log records the fault under it.
+
+**Wrong results**
+
+- **Talus Field, online, draws a layer colored by category in its colors.** Every record was drawn in the gray
+  "No value" color.
+- **Talus Field's datum search asks you to sign in, or download a pack, when the phone has neither.** It said it
+  needed a connection.
+- **A saved style shows its colors at once.** The layer could stay gray until the map was moved.
+- **Labels turned on show at once.** The features already in view could stay unlabeled until the map was moved.
+- **The PNG export's legend no longer cuts the end off its longest line.**
+
+### Changed
+
+- **A join view can no longer show who edited the joined table.** Its "created by" and "updated by" columns are no
+  longer offered when you make the view, and a request for them is refused; they can still be used to match the
+  join. A view made before this release that shows them keeps them.
+- **Documentation:** the maps guide describes number ranges, and the desktop guide says what carries over to Pro
+  and QGIS.
+
 ## v1.3.2 (2026-12-15)
 
 Fixes only. **A new api image and two database migrations.** No record is changed by them.
