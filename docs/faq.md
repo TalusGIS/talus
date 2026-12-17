@@ -14,10 +14,17 @@ queryable history.
 is fully transactional — two editors on different features never conflict, with no check-out,
 no versioning apparatus, and nothing to reconcile.
 
-**What if two people edit the same feature?** Talus uses optimistic concurrency: every feature
-carries a version, every save asserts it, and a save against a stale version is refused with a
-conflict (HTTP 409) rather than silently overwriting. The client refreshes and the second editor
-sees the first editor's change before making their own.
+**What if two people edit the same feature?** In the Talus web app, Talus Field and scripts that
+use the API, Talus uses optimistic concurrency: every feature carries a version, every save asserts
+it, and a save against a stale version is refused with a conflict (HTTP 409) rather than silently
+overwriting. The client refreshes and the second editor sees the first editor's change before
+making their own.
+
+**And from ArcGIS Pro, QGIS or QField?** Those clients save through the Esri-compatible
+FeatureServer door, and there the later save wins, as it does on an ArcGIS feature service without
+versioning: the Esri editing protocol carries no version for Talus to check. Their saves still
+advance the feature's version, so a web-app or Talus Field editor holding an older copy is still
+stopped, and every save is in the feature's history with who made it and when.
 
 **Where is reconcile-and-post / branch versioning?** Deliberately absent. The needs versioning
 actually serves in most municipal shops — multi-editor safety and accountability — are covered
@@ -176,8 +183,8 @@ that backup is rehearsed too.
   deliberately sheds the exotic 20% — that is what keeps it one host and one install.
 - **"Can I connect QGIS straight to the PostgreSQL database?"** No — deliberately, for everyone.
   Every read and write goes through the API doors, because the doors are where everything you
-  run Talus for lives: sharing and authorization, audit and editor tracking, conflict
-  detection, attachments, and backup coherence. A raw connection string would bypass all of it.
+  run Talus for lives: sharing and authorization, audit and editor tracking, attachments,
+  and backup coherence. A raw connection string would bypass all of it.
   QGIS connects through the standard doors instead (`docs/connect-desktop.md`), and attachments
   are managed objects — access-controlled, web- and Pro-visible, backed up with the database —
   not a path column pointing at a file share.

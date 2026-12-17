@@ -33,8 +33,10 @@ to edit two practice layers. Everything you change is erased at 3 a.m. Eastern e
   export and import as CSV, GeoPackage or Esri XML Workspace.
 - Keep your data in your local coordinate system, such as State Plane, if you choose.
 - Calculate geometry, and attach photos and documents to features.
-- Several people can edit at once. If two people change the same feature, the second save is stopped instead of
-  quietly overwriting the first, and every change records who made it, when, and what it was.
+- Several people can edit at once. In the Talus web app and Talus Field, if two people change the same feature, the
+  second save is stopped instead of quietly overwriting the first. From ArcGIS Pro, QGIS and QField the later save
+  wins, as it does on an ArcGIS feature service without versioning. Every change, from any of them, records who made
+  it, when, and what it was.
 - Turn editing on or off for each layer, and share a filtered or trimmed view of a layer without copying the data.
 
 **Maps**
