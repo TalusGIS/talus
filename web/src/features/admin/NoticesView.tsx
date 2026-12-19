@@ -28,6 +28,8 @@ export default function NoticesView() {
   const token = auth.user?.access_token ?? ''
 
   const [saved, setSaved] = useState<OrgSettings | null>(null)
+  // A save's answer was lost, and what is stored could not be read since: the notice can be saved either way.
+  const [inDoubt, setInDoubt] = useState(false)
   const [enabled, setEnabled] = useState(false)
   const [message, setMessage] = useState('')
   const [level, setLevel] = useState<BannerLevel>('info')
@@ -59,7 +61,8 @@ export default function NoticesView() {
   const messageMissing = enabled && trimmed === ''
   const dirty =
     saved !== null &&
-    (enabled !== saved.bannerEnabled ||
+    (inDoubt ||
+      enabled !== saved.bannerEnabled ||
       (trimmed || null) !== (saved.bannerMessage ?? null) ||
       level !== saved.bannerLevel)
 
@@ -78,12 +81,18 @@ export default function NoticesView() {
         token,
       )
       setSaved(next)
+      setInDoubt(false)
       setEnabled(next.bannerEnabled)
       setMessage(next.bannerMessage ?? '')
       setLevel(next.bannerLevel)
       setJustSaved(true)
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : 'Save failed')
+      // A save can be stored though its answer was lost, so what is stored is read.
+      const now = await fetchOrgSettings(token).catch(() => null)
+      if (now) setSaved(now)
+      setInDoubt(now === null)
+      if (now?.bannerEnabled === enabled && now.bannerMessage === (trimmed || null) && now.bannerLevel === level) setJustSaved(true)
+      else setError(e instanceof ApiError ? e.message : 'Save failed')
     } finally {
       setBusy(false)
     }

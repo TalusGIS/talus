@@ -40,8 +40,9 @@ Only administrators manage geocoders.
 ## How a stored token is handled
 
 You enter a token once. It is "Stored encrypted on the server and never shown again — only that a token is set (and its
-last 4 characters)." Editing later shows **Token set (…abcd)** with **Replace** and **Clear**. Tokens apply only to the
-ArcGIS type.
+last 4 characters)." Editing later shows **Token set (…abcd)** with **Replace** and **Clear**. If you change
+the address, enter the token again: Talus does not send a saved token to an address it was not entered for. Tokens apply
+only to the ArcGIS type.
 
 A **credential unavailable** badge means the server can no longer read the stored token (for example, its encryption key
 changed). Talus skips that geocoder until you re-enter the token. Testing a saved geocoder with a token uses its saved

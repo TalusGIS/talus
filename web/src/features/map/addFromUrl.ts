@@ -1,6 +1,6 @@
 import type { FilterCondition } from '@/lib/api/client'
 import type { FeatureSearchResult, LayerColumn } from '@/lib/api/types'
-import { convertEsriDateProps, esriDateFieldNames } from './esriDates'
+import { convertEsriDateProps, esriDateFieldNames, esriDateToIso } from './esriDates.ts'
 
 /**
  * Add-from-URL plumbing (decision-add-from-url.md). An EXTERNAL layer is a reference to a remote
@@ -149,18 +149,8 @@ export async function externalExtent4326(
 ): Promise<[number, number, number, number] | null> {
   if (spec.externalKind === 'xyz') return null
   if (spec.externalKind === 'geojson') {
-    if (!geojsonCache[spec.externalId]) {
-      try {
-        const res = await fetch(spec.url)
-        if (!res.ok) return null
-        const doc = (await res.json()) as GeoJSON.FeatureCollection
-        if (doc?.type === 'FeatureCollection') geojsonCache[spec.externalId] = doc
-        else return null
-      } catch {
-        return null
-      }
-    }
-    return geojsonBbox(geojsonCache[spec.externalId].features ?? [])
+    const doc = await ensureGeojsonDoc(spec, geojsonCache).catch(() => null)
+    return doc && geojsonBbox(doc.features)
   }
   const projected = await fetchArcgisExtent4326(spec.url, spec.where)
   if (projected) return projected
@@ -172,10 +162,10 @@ export async function externalExtent4326(
   }
 }
 
-async function fetchServiceJson(url: string): Promise<Record<string, unknown>> {
+async function fetchServiceJson(url: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
   let res: Response
   try {
-    res = await fetch(`${url}?f=json`)
+    res = await fetch(`${url}?f=json`, { signal })
   } catch {
     throw new Error(`Could not reach ${new URL(url).host} — the server may be down, or it doesn't allow browser access (CORS)`)
   }
@@ -184,6 +174,53 @@ async function fetchServiceJson(url: string): Promise<Record<string, unknown>> {
   const err = doc.error as { message?: string } | undefined
   if (err) throw new Error(`The service answered: ${err.message ?? 'error'}`)
   return doc
+}
+
+/** How long a layer waits for its server to describe itself before it goes on without, and how long that
+ *  question is left open in all. */
+const DESCRIPTION_WAIT_MS = 4_000
+const DESCRIPTION_LIMIT_MS = 30_000
+
+// What each layer's server says of itself, asked once per page load: the map's reads need its page
+// limit, and a pop-up its display names. A refusal is not kept, so the next need asks again.
+interface LayerMeta {
+  asked: number
+  answer: Promise<Record<string, unknown>>
+  /** The answer, once it is here. */
+  known?: Record<string, unknown>
+}
+const layerMeta = new Map<string, LayerMeta>()
+function askLayerMeta(url: string): LayerMeta {
+  const before = layerMeta.get(url)
+  if (before) return before
+  const held: LayerMeta = { asked: Date.now(), answer: fetchServiceJson(url, AbortSignal.timeout(DESCRIPTION_LIMIT_MS)) }
+  layerMeta.set(url, held)
+  held.answer.then((meta) => { held.known = meta }, () => layerMeta.delete(url))
+  return held
+}
+
+const fetchLayerMeta = (url: string): Promise<Record<string, unknown>> => askLayerMeta(url).answer
+
+/** What was asked for, or null when it fails or has not come within `ms`. */
+async function inTime<T>(answer: Promise<T>, ms: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), Math.max(0, ms))
+  })
+  try {
+    return await Promise.race([answer, late])
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** The same, or null when it is refused or has not come a few seconds after it was first asked for. What
+ *  can be shown without it must not wait for a server that answers everything else. */
+function layerMetaSoon(url: string): Promise<Record<string, unknown> | null> {
+  const { asked, answer } = askLayerMeta(url)
+  return inTime(answer, DESCRIPTION_WAIT_MS - (Date.now() - asked))
 }
 
 /** Probe a detected URL: confirm it's real, name it, and gather the wizard-card facts. Throws with a
@@ -223,14 +260,7 @@ export async function probeExternalUrl(raw: string): Promise<ExternalProbe> {
     if (!String(meta.supportedQueryFormats ?? '').toLowerCase().includes('geojson')) {
       throw new Error('This service can’t return GeoJSON (an older ArcGIS Server) — not supported yet')
     }
-    let featureCount: number | null = null
-    try {
-      const q = new URLSearchParams({ where: det.where ?? '1=1', returnCountOnly: 'true', f: 'json' })
-      const c = (await (await fetch(`${det.url}/query?${q}`)).json()) as { count?: number }
-      featureCount = typeof c.count === 'number' ? c.count : null
-    } catch {
-      /* count is a nicety */
-    }
+    const featureCount = await countArcgis(det.url, det.where ?? '1=1') // a nicety: null when it will not say
     return {
       externalKind: 'arcgis-feature',
       url: det.url,
@@ -300,20 +330,54 @@ export function geojsonBbox(features: GeoJSON.Feature[]): [number, number, numbe
 export interface ExternalTableColumn {
   name: string
   alias: string
+  /** True for an ArcGIS date, which the service sends as a number of milliseconds. */
+  date?: boolean
+}
+
+/** How long a read waits for a document another read has asked for before it asks for it as well. */
+const DOCUMENT_WAIT_MS = 30_000
+
+// GeoJSON documents on their way, by address. A document is the same for every view and every panel, so
+// reads that overlap share one download; nothing is held here once it has come or failed.
+interface DocumentRead {
+  asked: number
+  answer: Promise<GeoJSON.FeatureCollection>
+}
+const documentReads = new Map<string, DocumentRead>()
+
+async function downloadGeojson(url: string): Promise<GeoJSON.FeatureCollection> {
+  const res = await fetch(url)
+  if (!res.ok) throw new Error(`The server answered HTTP ${res.status}`)
+  const doc = (await res.json()) as GeoJSON.FeatureCollection
+  const feats = doc?.type === 'FeatureCollection' ? doc.features : [doc as unknown as GeoJSON.Feature]
+  return { type: 'FeatureCollection', features: ensureFeatureIds(feats ?? []) }
+}
+
+/** Ask for a document. `before` is an earlier download that may still end: whichever comes first is taken. */
+function askDocument(url: string, before?: DocumentRead): DocumentRead {
+  const mine = downloadGeojson(url)
+  const held: DocumentRead = { asked: Date.now(), answer: before ? Promise.any([before.answer, mine]).catch(() => mine) : mine }
+  documentReads.set(url, held)
+  const over = (): void => { if (documentReads.get(url) === held) documentReads.delete(url) }
+  held.answer.then(over, over)
+  return held
 }
 
 async function ensureGeojsonDoc(
   spec: ExternalLayerSpec,
   cache: Record<string, GeoJSON.FeatureCollection>,
 ): Promise<GeoJSON.FeatureCollection> {
-  if (!cache[spec.externalId]) {
-    const res = await fetch(spec.url)
-    if (!res.ok) throw new Error(`The server answered HTTP ${res.status}`)
-    const doc = (await res.json()) as GeoJSON.FeatureCollection
-    const feats = doc?.type === 'FeatureCollection' ? doc.features : [doc as unknown as GeoJSON.Feature]
-    cache[spec.externalId] = { type: 'FeatureCollection', features: ensureFeatureIds(feats ?? []) }
+  const held = cache[spec.externalId]
+  if (held) return held
+  const under = documentReads.get(spec.url)
+  let doc = under ? await inTime(under.answer, DOCUMENT_WAIT_MS - (Date.now() - under.asked)) : null
+  if (doc === null) {
+    // Nobody has asked for it, or that download failed or hangs. Of several reads that waited for it, the
+    // first to get here asks again and the others share that one.
+    const now = documentReads.get(spec.url)
+    doc = await (now && now !== under ? now : askDocument(spec.url, under)).answer
   }
-  return cache[spec.externalId]
+  return (cache[spec.externalId] ??= doc)
 }
 
 // esriFieldType* with no tabular value — never a grid column.
@@ -333,12 +397,12 @@ export async function fetchExternalColumns(
     }
     return { columns: keys.map((k) => ({ name: k, alias: k })), objectIdField: 'id' }
   }
-  const meta = await fetchServiceJson(spec.url)
+  const meta = await fetchLayerMeta(spec.url)
   const fields = (meta.fields as Array<{ name?: string; alias?: string; type?: string }> | undefined) ?? []
   return {
     columns: fields
       .filter((f) => f.name && !ESRI_SKIP_FIELD.test(f.type ?? ''))
-      .map((f) => ({ name: f.name as string, alias: f.alias || (f.name as string) })),
+      .map((f) => ({ name: f.name as string, alias: f.alias || (f.name as string), date: f.type === 'esriFieldTypeDate' })),
     objectIdField: typeof meta.objectIdField === 'string' ? meta.objectIdField : null,
   }
 }
@@ -379,7 +443,7 @@ export async function fetchExternalLayerColumns(
     }
     cols = Object.entries(byKey).map(([name, type]) => ({ name, type, domain: null }))
   } else {
-    const meta = await fetchServiceJson(spec.url)
+    const meta = await fetchLayerMeta(spec.url)
     const fields = (meta.fields as Array<{ name?: string; alias?: string; type?: string }> | undefined) ?? []
     cols = fields
       .filter((f) => f.name && !ESRI_SKIP_FIELD.test(f.type ?? ''))
@@ -392,6 +456,16 @@ export async function fetchExternalLayerColumns(
   }
   extColumnsMemo[spec.externalId] = cols
   return cols
+}
+
+/** The same for a pop-up, which opens without them rather than wait: null when the layer's server has not
+ *  described itself within a few seconds, or cannot. */
+export async function fetchExternalLayerColumnsSoon(
+  spec: ExternalLayerSpec,
+  cache: Record<string, GeoJSON.FeatureCollection>,
+): Promise<LayerColumn[] | null> {
+  if (spec.externalKind === 'arcgis-feature' && (await layerMetaSoon(spec.url)) === null) return null
+  return fetchExternalLayerColumns(spec, cache).catch(() => null)
 }
 
 const NUMERIC_TYPES = new Set(['bigint', 'double precision'])
@@ -503,13 +577,16 @@ export async function searchExternalLayers(
       if (!res.ok) return []
       const doc = (await res.json()) as GeoJSON.FeatureCollection & { error?: unknown }
       if (doc.error || !Array.isArray(doc.features)) return []
+      const dates = columns.filter((c) => c.type.startsWith('timestamp')).map((c) => c.name)
       return ensureFeatureIds(doc.features).map((f, i) => {
-        const props = (f.properties ?? {}) as Record<string, unknown>
+        const asSent = (f.properties ?? {}) as Record<string, unknown>
+        const props = { ...asSent }
+        for (const d of dates) if (d in props) props[d] = esriDateToIso(props[d]) // a result can be titled by one
         const bbox = geojsonBbox([f])
         return {
           layer_id: spec.externalId,
           id: String(props.id ?? i),
-          label: String(Object.values(props).find((v) => typeof v === 'string' && v) ?? spec.title),
+          label: String(Object.values(asSent).find((v) => typeof v === 'string' && v) ?? spec.title), // a word, not a date
           properties: props,
           rank: i,
           match_kind: 'exact', // external substring search — no fuzzy/wildcard tier, shown unbadged (v1 parity)
@@ -608,17 +685,125 @@ export async function fetchExternalRowGeometry(
 
 /** The raster tile template for a raster-kind external: XYZ verbatim; ArcGIS export per 256px tile
  *  via MapLibre's `{bbox-epsg-3857}` token (ImageServer speaks /exportImage, MapServer /export). */
-const ARCGIS_PAGE = 1000 // per-request page; the service may clamp lower (maxRecordCount)
+const ARCGIS_PAGE = 1000 // the most asked for at a time; less where the service's own limit is lower
+/** Pages with nothing new, one after another, before a read gives up on a service that keeps saying "more". */
+const MAX_EMPTY_PAGES = 20
+/** Pages one drawing of an area may take. */
+const MAX_AREA_PAGES = 200
+
+/** How many features a service gives at a time: its own page limit where it tells one that is lower. */
+function pageSize(meta: Record<string, unknown> | null | undefined): number {
+  const limit = meta?.maxRecordCount
+  return typeof limit === 'number' && limit >= 1 ? Math.min(ARCGIS_PAGE, Math.floor(limit)) : ARCGIS_PAGE
+}
+
+/** What a feature holds: its values and its shape. */
+const contentOf = (f: GeoJSON.Feature | undefined): string => JSON.stringify([f?.id ?? null, f?.properties ?? null, f?.geometry ?? null])
+
+/**
+ * The features of an ArcGIS layer that a query lets through, page by page, up to `cap`. `more` = there
+ * are others that were not read.
+ *
+ * Only the service's word ends the read: a page can be short, or empty, with more to come. There are two
+ * reasons for a short page, and they ask for different next pages. The service may give fewer at a time
+ * than it was asked for: the next page starts past what came. Or, for an area, it may look through as
+ * many records as it was asked for and leave out the ones outside: the next page starts past those. So
+ * the next page starts past what came, and if it brings back features already held, the service is of
+ * the second kind and the rest goes by what was asked for.
+ *
+ * In an area a feature that comes again in a later page is kept once. For a whole layer nothing is left
+ * out that way: pages do not overlap there, and two rows of a joined layer can be alike in everything.
+ * `total` is the service's own count where it was asked for: a service that never says whether there is
+ * more is then read until that many have come.
+ */
+async function readArcgisPages(
+  url: string,
+  query: Record<string, string>,
+  { cap = Infinity, total = null, signal, onProgress }: {
+    cap?: number; total?: number | null; signal?: AbortSignal; onProgress?: (fetched: number) => void
+  },
+): Promise<{ features: GeoJSON.Feature[]; more: boolean; error: string | null }> {
+  const area = 'geometry' in query
+  // The first page does not wait for the server's page limit, which matters only if there is a second.
+  const soon = layerMetaSoon(url)
+  let size = pageSize(askLayerMeta(url).known)
+  const out: GeoJSON.Feature[] = []
+  // Earlier pages by feature id. What a feature holds is compared only where an id comes again.
+  const earlier = new Map<string, { features: GeoJSON.Feature[]; contents?: Set<string> }>()
+  const cameBefore = (f: GeoJSON.Feature): boolean => {
+    const held = earlier.get(String(f?.id))
+    if (!held) return false
+    held.contents ??= new Set(held.features.map(contentOf))
+    return held.contents.has(contentOf(f))
+  }
+  let last: GeoJSON.Feature[] = []
+  let offset = 0
+  let empty = 0
+  let byAsked = false // the service counts the records it looked through, not the ones it gave
+  let mayOverlap = false // this page starts inside the stretch the last one asked for
+  for (let pages = 1; ; pages++) {
+    const q = new URLSearchParams({
+      ...query, outFields: '*', f: 'geojson', outSR: '4326', resultOffset: String(offset), resultRecordCount: String(size),
+    })
+    let page: GeoJSON.FeatureCollection & {
+      error?: { message?: string }
+      properties?: { exceededTransferLimit?: boolean }
+      exceededTransferLimit?: boolean
+    }
+    try {
+      const res = await fetch(`${url}/query?${q}`, { signal })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      page = (await res.json()) as typeof page
+    } catch (err) {
+      // On the map, the pages that did come are worth drawing.
+      if (area && out.length > 0 && !signal?.aborted) return { features: out, more: true, error: null }
+      throw err
+    }
+    if (page.error) return { features: out, more: area && out.length > 0, error: page.error.message ?? 'error' }
+    const came = Array.isArray(page.features) ? page.features : []
+    const again = !area && came.length > 0 && came.length === last.length && contentOf(came[0]) === contentOf(last[0]) && contentOf(came.at(-1)) === contentOf(last.at(-1))
+    const fresh = area ? came.filter((f) => !cameBefore(f)) : again ? [] : came
+    if (area) {
+      for (const f of fresh) {
+        const held = earlier.get(String(f?.id))
+        if (!held) earlier.set(String(f?.id), { features: [f] })
+        else {
+          held.features.push(f)
+          held.contents?.add(contentOf(f))
+        }
+      }
+    }
+    last = came
+    out.push(...fresh)
+    onProgress?.(out.length)
+    empty = fresh.length === 0 ? empty + 1 : 0
+    const more = page.exceededTransferLimit ?? page.properties?.exceededTransferLimit ?? (came.length > 0 && total !== null && out.length < total)
+    // Features, none of them new, where none could overlap: the service does not hand them out in pages.
+    const stuck = came.length > 0 && fresh.length === 0 && !mayOverlap
+    if (!more || out.length >= cap || stuck || empty >= MAX_EMPTY_PAGES || (area && pages >= MAX_AREA_PAGES)) {
+      const over = out.length > cap
+      if (over) out.length = cap
+      return { features: out, more: more || over, error: null }
+    }
+    const told = await soon
+    size = pageSize(told)
+    // Only where the limit is known: counting by what was asked, over a lower limit nobody told of, skips.
+    if (told && mayOverlap && fresh.length < came.length) byAsked = true
+    const step = came.length > 0 && !byAsked ? came.length : size
+    mayOverlap = step < size
+    offset += step
+  }
+}
 
 /** EVERY feature of an ArcGIS feature layer (or a GeoJSON document) as one FeatureCollection, for
  *  the Catalog's "Import from a URL" source.
  *  Browser-direct like every other external fetch
  *  (the no-proxy fence: the Talus server never calls the other server; the browser pages through
  *  `/query?f=geojson` and hands the result to the ordinary GeoJSON import door as an upload).
- *  Pages by resultOffset until the service stops saying exceededTransferLimit; `onProgress` reports
+ *  Reads until the service stops saying there is more, and checks the total against its count; `onProgress` reports
  *  features fetched so far; `signal` aborts between pages.
  *
- *  ★ Date fields are converted here, page by page (esriDates.ts). The service writes a date as epoch
+ *  ★ Date fields are converted here (esriDates.ts). The service writes a date as epoch
  *  milliseconds; uploaded as-is, the import door can only see a 13-digit whole number, and the
  *  first real layer copied this way had every row refused (2026-11-06). */
 export async function fetchExternalAllFeatures(
@@ -635,32 +820,29 @@ export async function fetchExternalAllFeatures(
     return { type: 'FeatureCollection', features }
   }
   if (probe.externalKind !== 'arcgis-feature') throw new Error('Only a feature layer or a GeoJSON document can be imported')
-  const out: GeoJSON.Feature[] = []
-  for (let offset = 0; ; offset += ARCGIS_PAGE) {
-    const q = new URLSearchParams({
-      where: probe.where ?? '1=1',
-      outFields: '*',
-      f: 'geojson',
-      outSR: '4326',
-      resultOffset: String(offset),
-      resultRecordCount: String(ARCGIS_PAGE),
-    })
-    const res = await fetch(`${probe.url}/query?${q}`, { signal })
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    const page = (await res.json()) as GeoJSON.FeatureCollection & {
-      error?: { message?: string }
-      properties?: { exceededTransferLimit?: boolean }
-      exceededTransferLimit?: boolean
-    }
-    if (page.error) throw new Error(`The service answered: ${page.error.message ?? 'error'}`)
-    const feats = Array.isArray(page.features) ? page.features : []
-    convertEsriDateProps(feats, probe.dateFields ?? [])
-    out.push(...feats)
-    onProgress?.(out.length)
-    const more = page.exceededTransferLimit ?? page.properties?.exceededTransferLimit ?? false
-    if (feats.length === 0 || !more) break
+  const where = probe.where ?? '1=1'
+  const expected = await countArcgis(probe.url, where, signal)
+  const { features, more, error } = await readArcgisPages(probe.url, { where }, { total: expected, signal, onProgress })
+  if (error !== null) throw new Error(`The service answered: ${error}`)
+  // A copy is made once and never corrected, so one that came up short is said now. A service that gives
+  // no count is taken at its word that there is no more.
+  if (more || (expected !== null && features.length < expected)) {
+    throw new Error(`The service gave ${features.length.toLocaleString()}${expected === null ? ' features and says there are more' : ` of the ${expected.toLocaleString()} features it counted`}, so nothing was imported. The layer may have changed while it was read. Try again.`)
   }
-  return { type: 'FeatureCollection', features: out }
+  convertEsriDateProps(features, probe.dateFields ?? [])
+  return { type: 'FeatureCollection', features }
+}
+
+/** How many features a layer holds under a filter, or null when its service does not say. */
+async function countArcgis(url: string, where: string, signal?: AbortSignal): Promise<number | null> {
+  try {
+    const q = new URLSearchParams({ where, returnCountOnly: 'true', f: 'json' })
+    const c = (await (await fetch(`${url}/query?${q}`, { signal })).json()) as { count?: number }
+    return typeof c.count === 'number' ? c.count : null
+  } catch (err) {
+    if (signal?.aborted) throw err
+    return null
+  }
 }
 
 /** A size estimate for a full copy of an ArcGIS feature layer (bytes of GeoJSON), from one sample
@@ -695,6 +877,39 @@ export function externalRasterTemplate(spec: ExternalLayerSpec): string {
 }
 
 
+/** What a read asks of a layer, whatever the view: two reads with the same question differ only in where
+ *  they look. */
+export const questionOf = (spec: ExternalLayerSpec, conds: FilterCondition[] = []): string =>
+  JSON.stringify([spec.externalKind, spec.url, spec.where ?? '', conds])
+
+/**
+ * Reads of which only the newest matters, one line of them for each key. A new read stops the one before
+ * it, and an answer that comes after a newer read has begun is dropped: otherwise a slow answer for a view
+ * the person has left is drawn over the view they are looking at.
+ *
+ * When the newest read fails, what an earlier one brought stays in use only if it answered the same
+ * `question`. Features drawn under another filter would pass for what the new one lets through, so
+ * `clear` takes them away.
+ */
+export function newestOnly(): <T>(
+  key: string, read: (signal: AbortSignal) => Promise<T>, use: (answer: T) => void, question?: string, clear?: () => void,
+) => Promise<void> {
+  const running = new Map<string, AbortController>()
+  const answered = new Map<string, string>()
+  return async (key, read, use, question = '', clear) => {
+    running.get(key)?.abort()
+    const mine = new AbortController()
+    running.set(key, mine)
+    const answer = await read(mine.signal).catch((err: unknown): never => {
+      if (running.get(key) === mine && answered.get(key) !== question) clear?.()
+      throw err
+    })
+    if (running.get(key) !== mine) return
+    answered.set(key, question)
+    use(answer)
+  }
+}
+
 /** Identify (collectFeatureHits) keys a hit on a STRING properties.id — ArcGIS f=geojson carries the
  *  OBJECTID as a numeric feature-level `id` and raw GeoJSON may have neither, so fold one in (the
  *  same pattern the filtered-slot path uses for /features' top-level ids). */
@@ -716,6 +931,7 @@ export async function fetchExternalViewport(
   cap: number,
   geojsonCache: Record<string, GeoJSON.FeatureCollection>,
   conds?: FilterCondition[], // the map's panel filter (decision-feature-filter.md) — remote-composed / in-memory
+  signal?: AbortSignal, // ends an ArcGIS read nobody waits for; a document is fetched once, for every view
 ): Promise<{ fc: GeoJSON.FeatureCollection; capped: boolean }> {
   if (spec.externalKind === 'geojson') {
     const doc = await ensureGeojsonDoc(spec, geojsonCache)
@@ -730,32 +946,16 @@ export async function fetchExternalViewport(
   }
   // arcgis-feature
   const columns = conds?.length ? await fetchExternalLayerColumns(spec, geojsonCache) : []
-  const out: GeoJSON.Feature[] = []
-  let capped = false
-  for (let offset = 0; out.length < cap; offset += ARCGIS_PAGE) {
-    const q = new URLSearchParams({
-      where: composedWhere(spec, conds, columns),
-      outFields: '*',
-      f: 'geojson',
-      outSR: '4326',
-      inSR: '4326',
-      geometry: bbox,
-      geometryType: 'esriGeometryEnvelope',
-      spatialRel: 'esriSpatialRelIntersects',
-      resultOffset: String(offset),
-      resultRecordCount: String(Math.min(ARCGIS_PAGE, cap - out.length)),
-    })
-    const res = await fetch(`${spec.url}/query?${q}`)
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    const page = (await res.json()) as GeoJSON.FeatureCollection & { properties?: { exceededTransferLimit?: boolean }; exceededTransferLimit?: boolean }
-    const feats = Array.isArray(page.features) ? page.features : []
-    out.push(...feats)
-    const more = page.exceededTransferLimit ?? page.properties?.exceededTransferLimit ?? false
-    if (feats.length === 0 || !more) break
-    if (out.length >= cap) {
-      capped = true
-      break
-    }
-  }
-  return { fc: { type: 'FeatureCollection', features: ensureFeatureIds(out) }, capped }
+  const { features, more, error } = await readArcgisPages(spec.url, {
+    where: composedWhere(spec, conds, columns),
+    inSR: '4326',
+    geometry: bbox,
+    geometryType: 'esriGeometryEnvelope',
+    spatialRel: 'esriSpatialRelIntersects',
+  }, { cap, signal })
+  // ArcGIS words most refusals as an ordinary answer with an error inside. With nothing read before it, it
+  // is a read that failed, not an area with nothing in it.
+  if (error !== null && features.length === 0) throw new Error(`The service answered: ${error}`)
+  // Stopped with more to come, at the cap or before it: zooming in is the answer to both.
+  return { fc: { type: 'FeatureCollection', features: ensureFeatureIds(features) }, capped: more }
 }

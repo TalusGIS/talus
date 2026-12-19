@@ -12,6 +12,15 @@ import {
   type PublicSharingState,
 } from '@/lib/api'
 
+/** The two policies this page owns, or some of them. */
+type Policy = Partial<Pick<OrgSettings, 'nonadminCanSharePublic' | 'nonadminCanTransferOwnership'>>
+
+/** What is chosen and is not, as far as is known, what is stored. */
+function unsaved(chosen: Policy, stored: Policy): Policy {
+  const keys = (Object.keys(chosen) as (keyof Policy)[]).filter((k) => chosen[k] !== stored[k])
+  return Object.fromEntries(keys.map((k) => [k, chosen[k]]))
+}
+
 /**
  * Admin → Sharing & access (handoff-admin-1a §3.2, split out of the Settings catch-all).
  * Two concerns, both about who may expose what, with two deliberately different save models:
@@ -23,7 +32,7 @@ import {
  *
  * The POLICY checkboxes (Talus 23/26) — may non-admin owners share publicly / transfer
  * ownership themselves. Batched under one "Save policy" button via PUT /org-settings. The
- * PUT body requires the banner fields, so the save echoes the values loaded here — the
+ * PUT body requires the banner fields, so the save reads them just before and echoes them — the
  * governance keys are what this page owns; Notices owns the banner.
  *
  * Everything admin-gated server-side; behind RequireAdmin.
@@ -32,9 +41,12 @@ export default function SharingView() {
   const auth = useAuth()
   const token = auth.user?.access_token ?? ''
 
-  const [saved, setSaved] = useState<OrgSettings | null>(null)
-  const [nonadminPublic, setNonadminPublic] = useState(false)
-  const [nonadminTransfer, setNonadminTransfer] = useState(true)
+  // The policies as they are stored, as far as is known (one left out: it is not known), and what was chosen here and is
+  // not stored yet. Only what is chosen can be sent: a box nobody touched follows what is stored and is never a change.
+  const [saved, setSaved] = useState<Policy | null>(null)
+  const [chosen, setChosen] = useState<Policy>({})
+  const nonadminPublic = chosen.nonadminCanSharePublic ?? saved?.nonadminCanSharePublic ?? false
+  const nonadminTransfer = chosen.nonadminCanTransferOwnership ?? saved?.nonadminCanTransferOwnership ?? false
   const [publicSharing, setPublicSharing] = useState<PublicSharingState | null>(null)
   const [sharingBusy, setSharingBusy] = useState(false)
   const [sharingError, setSharingError] = useState<string | null>(null)
@@ -45,23 +57,43 @@ export default function SharingView() {
   const [justSaved, setJustSaved] = useState(false)
 
   const loadedFor = useRef<string | null>(null)
+  /** The settings have been read: what was chosen here stays chosen, unless it is what is stored. */
+  function known(s: OrgSettings): void {
+    loadedFor.current = 'settings'
+    setSaved(s)
+    setChosen((c) => unsaved(c, s))
+  }
   useEffect(() => {
-    if (!token || loadedFor.current === 'settings') return // a renewed sign-in must not undo unsaved changes
+    if (!token || loadedFor.current === 'settings') return // read once; a save and the switch read them again
     let active = true
+    const overtaken = () => !active || loadedFor.current === 'settings' // the switch may have read them since
     fetchOrgSettings(token)
       .then((s) => {
-        if (!active) return
-        loadedFor.current = 'settings'
-        setSaved(s)
-        setNonadminPublic(s.nonadminCanSharePublic)
-        setNonadminTransfer(s.nonadminCanTransferOwnership)
+        if (overtaken()) return
+        known(s)
         setError(null)
       })
-      .catch((e) => active && setError(e instanceof ApiError ? e.message : 'Failed to load settings'))
-    // Its own endpoint, so its own fetch. Failure here must not blank the page — an admin
-    // who cannot read the master switch can still set the policy.
+      .catch((e) => {
+        if (!overtaken()) setError(e instanceof ApiError ? e.message : 'Failed to load settings')
+      })
+    return () => {
+      active = false
+    }
+  }, [token])
+
+  // Its own endpoint, so its own read, tried again at each renewal until it has been read. Failure here
+  // must not blank the page: an admin who cannot read the master switch can still set the policy.
+  const switchRead = useRef(false)
+  useEffect(() => {
+    if (!token || switchRead.current) return
+    let active = true
     fetchPublicSharing(token)
-      .then((ps) => active && setPublicSharing(ps))
+      .then((ps) => {
+        if (!active) return
+        switchRead.current = true
+        setPublicSharing(ps)
+        setSharingError(null)
+      })
       .catch(
         (e) =>
           active &&
@@ -89,16 +121,34 @@ export default function SharingView() {
     setSharingError(null)
     try {
       setPublicSharing(await updatePublicSharing(next, token))
+    } catch (e) {
+      if (e instanceof ApiError && e.status < 500) setSharingError(e.message) // refused, so it is as it was
+      else {
+        // It can have been changed though the answer was lost, so it is read. Until it has been, the switch is not
+        // shown: it would say Off of a server that is public.
+        setConfirmNext(null)
+        setPublicSharing(null)
+        const now = await fetchPublicSharing(token).catch(() => null)
+        setPublicSharing(now)
+        switchRead.current = now !== null // if not, it is asked for at the next renewal of the sign-in
+        if (now === null) setSharingError('The server did not answer. Public sharing may or may not have been changed. Open this page again to see.')
+        else if (now.enabled !== next) setSharingError(e instanceof ApiError ? e.message : 'Could not change public sharing')
+      }
+    }
+    try {
       // The share dialogs read the master switch out of the org-settings projection, so re-read it
       // here — otherwise this page and the rest of the portal would disagree until a reload.
-      setSaved(await fetchOrgSettings(token))
-    } catch (e) {
-      setSharingError(e instanceof ApiError ? e.message : 'Could not change public sharing')
-    } finally {
-      setSharingBusy(false)
-      setConfirmNext(null)
+      known(await fetchOrgSettings(token))
+      setError(null)
+    } catch {
+      // the policies stay as they were read; a save reads them again
     }
+    setSharingBusy(false)
+    setConfirmNext(null)
   }
+
+  // One at a time: the switch and a save both read the settings again, and an older answer would take the newer one's place.
+  const working = busy || sharingBusy
 
   /** The master switch's confirmation copy — the well-written browser-alert prompt, re-housed (§5). */
   function sharingConfirm(next: boolean) {
@@ -108,7 +158,7 @@ export default function SharingView() {
         <ConfirmDialog
           title="Turn on public sharing?"
           confirmLabel="Turn on public sharing"
-          busy={sharingBusy}
+          busy={working}
           onConfirm={() => void toggleSharing(true)}
           onCancel={() => setConfirmNext(null)}
           consequence="Turn this on only if this server is meant to be reachable by the public."
@@ -126,7 +176,7 @@ export default function SharingView() {
       <ConfirmDialog
         title="Turn off public sharing?"
         confirmLabel="Turn off public sharing"
-        busy={sharingBusy}
+        busy={working}
         onConfirm={() => void toggleSharing(false)}
         onCancel={() => setConfirmNext(null)}
         consequence={
@@ -158,39 +208,45 @@ export default function SharingView() {
     )
   }
 
-  const dirty =
-    saved !== null &&
-    (nonadminPublic !== saved.nonadminCanSharePublic ||
-      nonadminTransfer !== saved.nonadminCanTransferOwnership)
+  const dirty = Object.keys(chosen).length > 0
 
-  function edit(fn: () => void): void {
-    fn()
+  function choose(policy: Policy): void {
+    setChosen((c) => unsaved({ ...c, ...policy }, saved ?? {}))
     setJustSaved(false)
   }
 
   async function savePolicy(): Promise<void> {
-    if (saved === null) return
     setBusy(true)
     setError(null)
+    let sent: Policy | null = null
     try {
-      // The PUT body requires the banner fields — echo what this page loaded so a policy
-      // save never changes the notice (Notices owns those fields).
-      const next = await updateOrgSettings(
-        {
-          bannerEnabled: saved.bannerEnabled,
-          bannerMessage: saved.bannerMessage,
-          bannerLevel: saved.bannerLevel,
-          nonadminCanSharePublic: nonadminPublic,
-          nonadminCanTransferOwnership: nonadminTransfer,
-        },
-        token,
-      )
-      setSaved(next)
-      setNonadminPublic(next.nonadminCanSharePublic)
-      setNonadminTransfer(next.nonadminCanTransferOwnership)
+      // The PUT body requires the banner fields (Notices owns them). They are read now, not echoed from when
+      // this page was opened: a notice taken down since would go up again. Of the policies only what was chosen
+      // here is sent, so that another administrator's change to the other one stands too.
+      const now = await fetchOrgSettings(token)
+      known(now)
+      const change = unsaved(chosen, now)
+      if (Object.keys(change).length > 0) {
+        sent = change
+        known(
+          await updateOrgSettings(
+            { bannerEnabled: now.bannerEnabled, bannerMessage: now.bannerMessage, bannerLevel: now.bannerLevel, ...change },
+            token,
+          ),
+        )
+      }
       setJustSaved(true)
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : 'Save failed')
+      // A save can be stored though its answer was lost. What is stored is read; until it can be, the policies that were
+      // sent are not known, and whatever is chosen for them can be saved.
+      const now = sent && (await fetchOrgSettings(token).catch(() => null))
+      if (now) known(now)
+      else if (sent) {
+        const notKnown = Object.fromEntries(Object.keys(sent).map((k) => [k, undefined]))
+        setSaved((s) => ({ ...s, ...notKnown }))
+      }
+      if (now && sent && Object.keys(unsaved(sent, now)).length === 0) setJustSaved(true)
+      else setError(e instanceof ApiError ? e.message : 'Save failed')
     } finally {
       setBusy(false)
     }
@@ -227,7 +283,7 @@ export default function SharingView() {
               <input
                 type="checkbox"
                 checked={publicSharing.enabled}
-                disabled={sharingBusy}
+                disabled={working}
                 onChange={(e) => setConfirmNext(e.target.checked)}
               />
               <span className="switch__track" aria-hidden="true" />
@@ -277,7 +333,8 @@ export default function SharingView() {
             <input
               type="checkbox"
               checked={nonadminPublic}
-              onChange={(e) => edit(() => setNonadminPublic(e.target.checked))}
+              disabled={working}
+              onChange={(e) => choose({ nonadminCanSharePublic: e.target.checked })}
             />
             <span>Allow non-admin owners to share their layers and maps to Public Access</span>
           </label>
@@ -300,7 +357,8 @@ export default function SharingView() {
             <input
               type="checkbox"
               checked={nonadminTransfer}
-              onChange={(e) => edit(() => setNonadminTransfer(e.target.checked))}
+              disabled={working}
+              onChange={(e) => choose({ nonadminCanTransferOwnership: e.target.checked })}
             />
             <span>Allow members to transfer ownership of their own layers and maps</span>
           </label>
@@ -312,7 +370,7 @@ export default function SharingView() {
               type="button"
               className="btn btn--sm"
               onClick={() => void savePolicy()}
-              disabled={busy || !dirty}
+              disabled={working || !dirty}
             >
               {busy ? 'Saving…' : 'Save policy'}
             </button>

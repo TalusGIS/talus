@@ -140,7 +140,9 @@ export default function FilterPanel({
     let cancelled = false
     fetchLayerColumns(layerId, accessToken)
       .then((res) => {
-        if (!cancelled) setColumns(res.columns.filter((c) => !HIDDEN_FIELDS.has(c.name)))
+        if (cancelled) return
+        setColumns(res.columns.filter((c) => !HIDDEN_FIELDS.has(c.name)))
+        setColumnsError(null)
       })
       .catch((err) => {
         if (!cancelled) setColumnsError(err instanceof ApiError ? httpNote(err) : 'request failed')
@@ -380,10 +382,13 @@ export default function FilterPanel({
 
       <p className="styles-panel__muted">Show features where all of these are true:</p>
 
-      {columnsError ? (
-        <p className="sign-form__error">Could not load fields ({columnsError})</p>
-      ) : !columns ? (
-        <p className="styles-panel__muted">Loading fields…</p>
+      {/* Fields already read stay, with what is being set among them, when a later read fails. */}
+      {!columns ? (
+        columnsError ? (
+          <p className="sign-form__error">Could not load fields ({columnsError})</p>
+        ) : (
+          <p className="styles-panel__muted">Loading fields…</p>
+        )
       ) : (
         <>
           {rows.length === 0 && <p className="styles-panel__muted">No conditions — the whole layer shows.</p>}

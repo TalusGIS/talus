@@ -228,6 +228,10 @@ export default function BackupsView() {
     return next
   }, [token])
 
+  // "Back up now" goes on asking through a renewed sign-in, with the one in force.
+  const loadNow = useRef(load)
+  loadNow.current = load
+
   const reload = useCallback(async () => {
     setError(null)
     try {
@@ -239,10 +243,13 @@ export default function BackupsView() {
 
   useEffect(() => {
     void reload()
-    return () => {
-      if (pollRef.current !== null) window.clearInterval(pollRef.current)
-    }
   }, [reload])
+  useEffect(
+    () => () => {
+      if (pollRef.current !== null) window.clearInterval(pollRef.current)
+    },
+    [],
+  )
 
   // "Back up now" runs in the background (202), so after triggering we poll the catalog until a NEWER row
   // than the one we had before the click appears (or a ~90s timeout), then stop the spinner.
@@ -263,7 +270,7 @@ export default function BackupsView() {
     pollRef.current = window.setInterval(async () => {
       ticks += 1
       try {
-        const next = await load()
+        const next = await loadNow.current()
         const top = next?.backups[0]
         if (top && top.id !== prevTopId) {
           if (pollRef.current !== null) window.clearInterval(pollRef.current)
@@ -281,7 +288,7 @@ export default function BackupsView() {
         setNotice('Still running — use Refresh to check on it.')
       }
     }, 3000)
-  }, [token, busy, data, load])
+  }, [token, busy, data])
 
   // Download a backup as a set: the database dumps are a coherent unit (a restore needs data + logins +
   // sharing together), so one click fetches every dump present in the set. Each saves as its own file.

@@ -27,7 +27,8 @@
 #      plain 403, the QGIS attachment chute. Control: the owner's ordinary read_write token, the same
 #      applyEdits on LA → past the gate (a per-edit "not found", never that sentence)
 #   6. tokens are per DEVICE (f5): a second mint leaves the first live; a mint with `replaces` retires
-#      only that token; DELETE /me/field-tokens/{P1} revokes every device's;  the token is never admin (an admin's device token on a layer
+#      only that token; DELETE /me/field-tokens/{P1} by ANOTHER person leaves the owner's devices writing;
+#      by the owner it revokes every device's;  the token is never admin (an admin's device token on a layer
 #      they do not genuinely edit → 403) — SKIPPED when no admin principal can be minted
 #   7. licence WITHOUT field → mint 404
 # Requires the dev entitlement mount + paid.field + V108 (SKIP otherwise).
@@ -267,6 +268,10 @@ leg "…and says token_expired, which never wipes the pack" token_expired "$(hdr
 leg "the renewed token writes" 201 "$(code -X POST -u "talus:$DEV3" -H "$JSON" -d "$NEW" "$API/layers/$LA/features")"
 leg "the other device's token is untouched" 201 "$(code -X POST -u "talus:$DEV2" -H "$JSON" -d "$NEW" "$API/layers/$LA/features")"
 leg "replaces a token that is not the caller's for this pack → mint still 201, nothing revoked" 201 "$(code -X POST -H "Authorization: Bearer $OWNER" -H "$JSON" -d '{"packId":"'"$P1"'","replaces":"'"$(uuid)"'"}' "$MINT")"
+# the route has no id of a person or a token in it, only the pack's: it must reach the caller's own and no one else's
+leg "another person's DELETE /me/field-tokens/{pack}" 204 "$(code -X DELETE -H "Authorization: Bearer $VIEWER" "$MINT/$P1")"
+leg "…leaves the owner's device 2 writing" 201 "$(code -X POST -u "talus:$DEV2" -H "$JSON" -d "$NEW" "$API/layers/$LA/features")"
+leg "…and the owner's device 1, renewed" 201 "$(code -X POST -u "talus:$DEV3" -H "$JSON" -d "$NEW" "$API/layers/$LA/features")"
 leg "DELETE /me/field-tokens/{pack} (every device)" 204 "$(code -X DELETE -H "Authorization: Bearer $OWNER" "$MINT/$P1")"
 leg "revoked token (device 2)" 401 "$(code -X POST -u "talus:$DEV2" -H "$JSON" -d "$NEW" "$API/layers/$LA/features")"
 leg "revoked token (device 1, renewed)" 401 "$(code -X POST -u "talus:$DEV3" -H "$JSON" -d "$NEW" "$API/layers/$LA/features")"

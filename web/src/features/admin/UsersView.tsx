@@ -23,6 +23,9 @@ import {
   type SaGroup,
 } from '@/lib/api'
 import CloseButton from '@/components/CloseButton'
+import ReadFailed from '@/components/ReadFailed'
+import { LatestRead } from '@/lib/latestRead'
+import { readFault } from '@/lib/readFault'
 import { FieldDevicesAction, fieldOffboardingNote } from '@paid'
 
 /**
@@ -57,6 +60,7 @@ export default function UsersView() {
   const [notice, setNotice] = useState<string | null>(null)
   const [showCreate, setShowCreate] = useState(false)
   const [showImport, setShowImport] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null) // why the last read failed; cleared by the next good one
   const [actingOn, setActingOn] = useState<string | null>(null)
   const [editUser, setEditUser] = useState<AdminUser | null>(null)
   const [reassignUser, setReassignUser] = useState<AdminUser | null>(null)
@@ -71,18 +75,21 @@ export default function UsersView() {
     self?: boolean
   } | null>(null)
 
+  const [reads] = useState(() => new LatestRead()) // a slower answer to an earlier read must not undo a change made here
   const reload = useCallback(async () => {
     if (!token) return
+    const counts = reads.begin()
     try {
       const [us, grps] = await Promise.all([fetchUsers(token), fetchGroups(token)])
+      if (!counts()) return
       setUsers(us)
       setGroups(grps)
       setError(null)
+      setLoadError(null)
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to load users')
-      setUsers([])
+      if (counts()) setLoadError(readFault(err)) // the list already read stays: "No users yet" would be untrue
     }
-  }, [token])
+  }, [reads, token])
 
   useEffect(() => {
     void reload()
@@ -180,10 +187,14 @@ export default function UsersView() {
         </p>
       )}
 
+      {loadError !== null && (
+        <ReadFailed what="The users" why={loadError} stale={users !== null} onRetry={() => { setLoadError(null); void reload() }} />
+      )}
+
       {users !== null && users.length > 0 && <MembersSummary users={users} />}
 
       {users === null ? (
-        <p className="sa__muted">Loading…</p>
+        loadError === null && <p className="sa__muted">Loading…</p>
       ) : users.length === 0 ? (
         <p className="sa__muted">No users yet.</p>
       ) : (

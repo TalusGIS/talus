@@ -13,9 +13,10 @@ import json
 import re
 from typing import Any, Literal
 
+from psycopg import AsyncConnection
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .layer_props import PropsError, validate_props
+from .layer_props import PropsError, format_rules, validate_props, wrong_format
 
 MAX_DOC_BYTES = 64 * 1024
 MAX_GROUPS = 50
@@ -197,6 +198,19 @@ def required_by_the_form(doc: Any, key: str) -> str | None:
     cond = rules.get("requiredIf") if isinstance(rules, dict) else None
     on = cond.get("field") if isinstance(cond, dict) else None
     return on if isinstance(on, str) else None
+
+
+async def refuse_misfit_templates(conn: AsyncConnection, cfg: FormConfig, facts: dict[str, LayerFieldFacts]) -> None:
+    """A template's default must fit its field's format rule, like any other value. Only the database matches a
+    pattern (layer_props says why), so this is asked beside `validate_form_config`, by the doors that store a form."""
+    rules, names = [], []
+    for ti, t in enumerate(cfg.templates):
+        mine = format_rules(facts, t.defaults)
+        rules += mine
+        names += [f"templates[{ti}] '{t.name}'"] * len(mine)
+    misfit = await wrong_format(conn, rules)
+    if misfit:
+        raise FormConfigError([f"{names[n]}: {reason}" for n, reason in misfit.items()])
 
 
 def validate_form_config(doc: dict[str, Any], facts: dict[str, LayerFieldFacts]) -> FormConfig:

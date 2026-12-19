@@ -25,7 +25,7 @@ Only an item's owner or an administrator can manage it (sharing, metadata, setti
 ## Sign in and out
 
 1. Open your portal's address (for example `https://gis.example.org`) and choose **Sign in**. The sign-in page opens; enter your username and password, or choose your organization's sign-in button if the page shows one.
-2. To sign out, click your name at the top right and choose **Sign out**. Talus first clears its cached data from that device.
+2. To sign out, click your name at the top right and choose **Sign out**. Talus first removes the map tiles and files it kept on that device. Two things stay: what Talus Field keeps for working without a signal, and your own unsaved changes to a map.
 
 The same menu holds **Profile**. Where public access is on, visitors who are not signed in see **Home** and **Open Data**, a **New map** link that leads to sign-in, and a **Licenses** link beside **Sign in**.
 
@@ -81,7 +81,7 @@ On the **Metadata** tab, fill in **Title**, **Abstract**, **Keywords (comma-sepa
 
 1. Check that you may publish: public access is on (see "Share an item"), you manage the item, and you are an administrator, or a member of the **Open Data** group in an organization that lets non-admin owners share publicly.
 2. Complete the metadata. When it is complete and you are allowed to publish, the **Metadata** tab offers **Publish to Open Data**.
-3. On the **Open Data** tab, choose **Curate into Open Data…**, read the warning, and choose **Yes, publish publicly**. This makes the item public and lists it; the action is audited.
+3. On the **Open Data** tab, choose **Curate into Open Data…**, read the warning, and choose **Yes, publish publicly**. This makes the item public and lists it; the action is audited. If the publish could not be finished, the tab says whether the item is public now.
 4. To take it back out, choose **Remove from Open Data**. This does **not** make it private. Change that on **Sharing**.
 
 The **Open Data** page lists published layers, tables and rasters for anyone, with no sign-in. Its search covers titles, abstracts and keywords. A visitor can preview a dataset and download it:

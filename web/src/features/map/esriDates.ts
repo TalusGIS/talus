@@ -31,6 +31,14 @@ export function esriDateToIsoDay(v: unknown): unknown {
   return d.toISOString().slice(0, 10)
 }
 
+/** Epoch milliseconds → the date or the instant in ISO form, for showing where a feature is drawn live.
+ *  The time of day is kept; a value at midnight UTC is a date entered with none, and is its day alone,
+ *  so that it reads as the same day everywhere. Anything else is returned untouched. */
+export function esriDateToIso(v: unknown): unknown {
+  const day = esriDateToIsoDay(v)
+  return typeof v !== 'number' || typeof day !== 'string' ? v : v % 86_400_000 === 0 ? day : new Date(v).toISOString()
+}
+
 /** Rewrite the named date properties of each feature, in place. */
 export function convertEsriDateProps(
   features: Array<{ properties?: Record<string, unknown> | null }>,

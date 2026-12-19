@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
 import { useAuth } from 'react-oidc-context'
 
+import ReadFailed from '@/components/ReadFailed'
 import { ApiError, fetchLayerColumns, queryLayerFeatures } from '@/lib/api'
 import type { GeometryType, LayerColumn, LayerFeature } from '@/lib/api'
+import { readFault } from '@/lib/readFault'
 
 import RecordDetail from './RecordDetail'
 import RecordDrawer from './RecordDrawer'
@@ -49,13 +51,19 @@ export default function RecordDetailLoader({
   const token = auth.user?.access_token
   const [data, setData] = useState<Loaded | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0) // raised by Try again
+
+  // Another record starts empty. The same one is read again each time the sign-in renews, and stays in the
+  // drawer meanwhile, so the place in it and what was just done there are kept.
+  useEffect(() => {
+    setData(null)
+    setError(null)
+  }, [layerId, recordId])
 
   useEffect(() => {
     if (!token) return
     let active = true
     const ctrl = new AbortController()
-    setData(null)
-    setError(null)
     Promise.all([
       fetchLayerColumns(layerId, token),
       queryLayerFeatures(layerId, { filters: [`id:eq:${recordId}`], limit: 1 }, token, ctrl.signal),
@@ -64,9 +72,11 @@ export default function RecordDetailLoader({
         if (!active) return
         const feature = fc.features[0]
         if (!feature) {
+          setData(null)
           setError('record not found')
           return
         }
+        setError(null)
         setData({
           columns: cols.columns,
           properties: feature.properties,
@@ -75,15 +85,17 @@ export default function RecordDetailLoader({
       })
       .catch((e) => {
         if (!active || e?.name === 'AbortError') return
-        setError(e instanceof ApiError ? e.message : String(e))
+        // No longer this person's to see: what was read of it goes. Any other failure leaves it there.
+        if (e instanceof ApiError && (e.status === 403 || e.status === 404)) setData(null)
+        setError(readFault(e))
       })
     return () => {
       active = false
       ctrl.abort()
     }
-  }, [layerId, recordId, token])
+  }, [layerId, recordId, token, attempt])
 
-  if (error || !data) {
+  if (!data) {
     // Through the SAME shell as the loaded state (§2.1) — the two headers used to be hand-copied
     // and could drift.
     return (
@@ -120,6 +132,7 @@ export default function RecordDetailLoader({
       geomType={geomType}
       displayColor={displayColor}
       captureMap={captureMap}
+      notice={error !== null && <ReadFailed what="This record" why={error} stale onRetry={() => setAttempt((n) => n + 1)} />}
     />
   )
 }

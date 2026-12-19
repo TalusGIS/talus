@@ -19,6 +19,9 @@
 #      the wrong status in leg 2)
 #   5. canManage: the map is shared to a group holding the viewer; the viewer's token opens it (200)
 #      and is told canManage=false; control: the owner's token is told canManage=true
+#   6. the viewer, by session, revokes and then tries to remove the OWNER's token by its id -> 404 both
+#      times, as for a token that does not exist; the owner's token still opens the owner's map (200).
+#      Control: the clean-up revokes it as its owner -> 204
 #
 # Not covered here: a raster (the same code branch as the web map — `_authorize_manage` treats the
 # two alike — and it would need a GeoTIFF fixture; inv52 owns that).
@@ -139,6 +142,11 @@ else
     echo "      body: $(printf '%s' "$om" | sed '$d' | cut -c1-300)"; fail=1
   fi
 fi
+
+echo "inv53 leg 6 — a token answers to its owner alone"
+probe "the viewer revokes the owner's token"                404 -X DELETE -H "Authorization: Bearer $VIEWER" "$API/me/tokens/$OPAT_ID"
+probe "the viewer removes the owner's token from the list"  404 -X DELETE -H "Authorization: Bearer $VIEWER" "$API/me/tokens/$OPAT_ID?purge=true"
+probe "the owner's token still works"                       200 -u "talus:$OPAT" "$API/web-maps/$MID"
 
 # cleanup: tokens revoked, fixtures out (leg_cleanup is re-run harmlessly by the EXIT trap)
 probe "[cleanup] revoke the viewer's token" 204 -X DELETE -H "Authorization: Bearer $VIEWER" "$API/me/tokens/$VPAT_ID"

@@ -31,6 +31,7 @@ import {
   httpNote,
   identifyRasterPoint,
   importFeatures,
+  isGatedTileUrl,
   listCustomFields,
   queryLayerFeatures,
   setLayerRenderer,
@@ -64,9 +65,12 @@ import {
   externalExtent4326,
   externalRasterTemplate,
   fetchExternalLayerColumns,
+  fetchExternalLayerColumnsSoon,
   fetchExternalViewport,
   geojsonBbox,
   newExternalId,
+  newestOnly,
+  questionOf,
   searchExternalLayers,
 } from '@/features/map/addFromUrl'
 import type { ExternalLayerSpec } from '@/features/map/addFromUrl'
@@ -121,6 +125,7 @@ import {
 } from '@/features/map/zoomRange'
 import { IDENTIFY_TOLERANCE_PX, keepIdentifyHits } from '@/features/map/identifyHits'
 import { afterNextDraw } from '@/features/map/tileAddress'
+import { clearDraft, readDraft, writeDraft, type MapDraft } from '@/features/map/mapDraft'
 import useConfirm from '@/components/useConfirm'
 import LabelsPanel, { LABEL_DEFAULTS } from '@/features/map/LabelsPanel'
 import PopupsPanel from '@/features/map/PopupsPanel'
@@ -340,6 +345,9 @@ function applyPointIconLayout(
   map.setLayoutProperty(symbolId, 'icon-size', layout['icon-size'])
 }
 
+
+/** The first word of each path the map asks for with the person's sign-in. */
+const GATED_KINDS = ['tiles', 'tiles-dyn', 'rasters'] as const
 
 const tileUrl = (layerId: string, v: number) =>
   `${apiBaseAbsolute()}/tiles/${layerId}/{z}/{x}/{y}.pbf?v=${v}`
@@ -585,42 +593,6 @@ function freshMapSignature(basemap: Basemap): string {
       { center: DEFAULT_CENTER, zoom: DEFAULT_ZOOM },
     ),
   )
-}
-
-// Draft autosave: the saveable definition of a SAVED map the caller can
-// manage, snapshotted to this browser's localStorage a moment after changes settle, and offered back on the
-// next open of the same map (Restore / Discard). It is a per-device convenience, not a server state: a crash,
-// a tab closed past the leave warning, or an expired session no longer loses the edits. v1 = saved maps only —
-// a never-saved New Map has no identity to reopen. Every access is try/catch'd: storage can be blocked, full,
-// or private-window-empty, and the map must render identically without it.
-const DRAFT_MAX_BYTES = 2 * 1024 * 1024 // a sketch-heavy map past this is just not drafted (quota is ~5 MB)
-const draftKey = (mapId: string): string => `talus:mapDraft:${mapId}`
-function readDraft(mapId: string): { savedAt: string; definition: WebMapDefinition } | null {
-  try {
-    const raw = localStorage.getItem(draftKey(mapId))
-    if (!raw) return null
-    const d = JSON.parse(raw) as { savedAt?: unknown; definition?: unknown }
-    if (typeof d.savedAt !== 'string' || !d.definition || typeof d.definition !== 'object') return null
-    return { savedAt: d.savedAt, definition: d.definition as WebMapDefinition }
-  } catch {
-    return null
-  }
-}
-function writeDraft(mapId: string, definition: WebMapDefinition): void {
-  try {
-    const raw = JSON.stringify({ savedAt: new Date().toISOString(), definition })
-    if (raw.length > DRAFT_MAX_BYTES) return
-    localStorage.setItem(draftKey(mapId), raw)
-  } catch {
-    // storage blocked or full — the leave warning still stands; nothing else changes
-  }
-}
-function clearDraft(mapId: string): void {
-  try {
-    localStorage.removeItem(draftKey(mapId))
-  } catch {
-    // nothing to clear
-  }
 }
 
 // One identified feature: its logical LayerDef id (NOT the render-layer id), feature id, and the
@@ -919,6 +891,7 @@ export default function AssetMap({
   // authed viewer's shared-but-private content renders.
   const accessToken =
     embed && !inApp ? undefined : auth.isAuthenticated ? auth.user?.access_token : undefined
+  const person = auth.user?.profile.sub // whose unsaved changes to a map these are (mapDraft.ts)
   const isPublisher = useIsPublisher()
   // Talus 20: /map is a fresh New Map; /map/:webMapId opens a saved web map (restored below).
   // A composition surface may hand the id in as a prop instead (its own route isn't /map).
@@ -969,7 +942,9 @@ export default function AssetMap({
     }
     fetchMyLayers(accessToken)
       .then((res) => {
-        if (!cancelled) setCaps(Object.fromEntries(res.layers.map((l) => [l.id, l])))
+        if (cancelled) return
+        setCaps(Object.fromEntries(res.layers.map((l) => [l.id, l])))
+        setCapsError(null)
       })
       .catch((err) => {
         if (!cancelled) setCapsError(err instanceof ApiError ? httpNote(err) : 'request failed')
@@ -1911,6 +1886,7 @@ export default function AssetMap({
   // cap): drives the "zoom in to load more" notice. Keyed by layer id; only externals appear here —
   // hosted layers ride tiles and are never viewport-capped (decision-dynamic-mvt.md).
   const [viewCapped, setViewCapped] = useState<Record<string, boolean>>({})
+  const [newestRead] = useState(newestOnly)
   // Talus 35 — a brief "saved offline" toast after a write is queued (auto-clears).
   const [offlineFlash, setOfflineFlash] = useState(false)
   const offlineFlashTimer = useRef<number | null>(null)
@@ -1985,7 +1961,7 @@ export default function AssetMap({
   const pendingDraftRef = useRef<WebMapDefinition | null>(null)
   const [restoreNonce, setRestoreNonce] = useState(0)
   // The offer carries the draft itself: Restore must not depend on storage still holding it.
-  const [draftOffer, setDraftOffer] = useState<{ savedAt: string; definition: WebMapDefinition } | null>(null)
+  const [draftOffer, setDraftOffer] = useState<MapDraft | null>(null)
   // switchBasemap is a plain closure (reads `basemap`); ref it so the restore effect can apply a
   // saved basemap without taking switchBasemapRef as an unstable dep.
   const switchBasemapRef = useRef<(b: Basemap) => void>(() => {})
@@ -2155,7 +2131,8 @@ export default function AssetMap({
     return () => {
       map.off('idle', apply)
     }
-  }, [sketch, sketchVisible, reshapingSketchId, basemap, capsReady])
+    // mapBuilt: a saved map can be restored before the map exists, and nothing else here changes after that.
+  }, [sketch, sketchVisible, reshapingSketchId, basemap, capsReady, mapBuilt])
 
   // Ref-mirror of the validity-aware accessToken (expired session ⇒ undefined, so anon paths and
   // tile auth behave identically for a lapsed session and a true visitor). Runs before the map-init
@@ -2323,14 +2300,19 @@ export default function AssetMap({
   // fetch full props and get edit/move/delete/details. `coords` is the popup anchor (click point), for Move.
   // Rejects with a user-facing message on fetch failure; the pager renders it in the error slot.
   // Slot owner-defined field defs for popup resolution — lazily fetched once per layer (promise-cached;
-  // concurrent popup pages share the in-flight fetch). Null on failure: popupConfig degrades to raw keys.
+  // concurrent popup pages share the in-flight fetch). Null on failure, which is not kept: popupConfig
+  // degrades to raw keys for that popup.
   // Per-layer has-attachments probe (§3.1), mirroring ensureSlotFieldDefs: the promise is cached so every
   // popup page for the layer this session shares one EXISTS. Token-optional (anon-when-public); any failure
   // (incl. anon-on-private 404) resolves false → the strip renders nothing.
   function ensureHasAttachments(layerId: string): Promise<boolean> {
     const cached = hasAttachRef.current[layerId]
     if (cached) return cached
-    const p = fetchHasAttachments(layerId, tokenRef.current).catch(() => false)
+    const p = fetchHasAttachments(layerId, tokenRef.current).catch((e) => {
+      // A refusal (a visitor on a private layer) is kept. After anything else the next popup asks again.
+      if (!(e instanceof ApiError && (e.status === 403 || e.status === 404))) delete hasAttachRef.current[layerId]
+      return false
+    })
     hasAttachRef.current[layerId] = p
     return p
   }
@@ -2347,7 +2329,10 @@ export default function AssetMap({
       if (anonCached) return anonCached
       const a = fetchLayerColumns(layerId)
         .then((res): SlotFieldDefs => ({ fields: fieldDefsFromColumns(res), domainValues: {} }))
-        .catch(() => null)
+        .catch(() => {
+          delete anonSlotDefsRef.current[layerId] // the next popup asks again
+          return null
+        })
       anonSlotDefsRef.current[layerId] = a
       return a
     }
@@ -2361,12 +2346,13 @@ export default function AssetMap({
             try {
               domainValues[id] = (await getCustomDomain(id, token)).values
             } catch {
-              /* raw codes render for this domain's fields */
+              delete slotDefsRef.current[layerId] // raw codes render for this domain's fields, in this popup only
             }
           }),
         )
         return { fields: res.fields, domainValues }
       } catch {
+        delete slotDefsRef.current[layerId] // the next popup asks again: labels must not stay raw until a reload
         return null
       }
     })()
@@ -2384,10 +2370,14 @@ export default function AssetMap({
     const popupCfg = popupsRef.current[hit.defId]
     const slotDefs = isSlotId(hit.defId) ? await ensureSlotFieldDefs(hit.defId) : null
     if (config.isView || (config.geometryType === 'polygon' && !isSlotId(config.id))) {
+      // A reference layer's display names, and which of its numbers are dates, are its own server's to
+      // say. Without an answer the pop-up still opens, with the names and values as they are.
+      const ext = externalsRef.current[hit.defId]
+      const extCols = ext ? await fetchExternalLayerColumnsSoon(ext, extGeojsonCacheRef.current) : null
       return {
         kind: 'feature', config, props: hit.props,
-        ...popupTitleFor(config, hit.props, popupCfg, slotDefs),
-        rows: popupRowsFor(config, hit.props, popupCfg, slotDefs),
+        ...popupTitleFor(config, hit.props, popupCfg, slotDefs, extCols),
+        rows: popupRowsFor(config, hit.props, popupCfg, slotDefs, extCols),
         canEdit: false, canMove: false, canDelete: false, onEdit: noop, onMove: noop, onDelete: noop,
       }
     }
@@ -2977,7 +2967,9 @@ export default function AssetMap({
         setConflict({ ...conflict, current: err.current as Record<string, unknown> })
       } else {
         setConflict(null)
-        setMapError(err instanceof ApiError ? `Save failed (${httpNote(err)})` : 'Save failed')
+        // a refusal says what is wrong in the server's words; a fault has only its code to give
+        const why = err instanceof ApiError ? (err.status < 500 ? `: ${err.message}` : ` (${httpNote(err)})`) : ''
+        setMapError(`Save failed${why}`)
       }
     } finally {
       setBusy(false)
@@ -3032,7 +3024,8 @@ export default function AssetMap({
   // Externals are the LAST GeoJSON-rendered layer kind: hosted views / filtered / labeled layers all
   // ride dynamic MVT now (decision-dynamic-mvt.md), so this refresh no longer touches them.
   // Stable ([] deps): reads refs + the passed-in map only, so registerLayerOnMap stays stable too.
-  // Transient/offline fetch failures leave the existing data on the map (no flicker, no banner).
+  // Transient/offline fetch failures, and a server's refusals, leave the existing data on the map (no
+  // flicker, no banner) while it answers the same question for another view.
   const refreshExternalLayer = useCallback(async (map: maplibregl.Map, layerId: string): Promise<void> => {
     const src = map.getSource(srcId(layerId))
     if (!src || src.type !== 'geojson') return
@@ -3043,18 +3036,27 @@ export default function AssetMap({
     if (!inRange(rangeInForce(zoomRangesRef.current[layerId], null), map.getZoom())) return
     const eb = map.getBounds()
     const ebbox = `${eb.getWest()},${eb.getSouth()},${eb.getEast()},${eb.getNorth()}`
+    const conds = filtersRef.current[layerId]
+    const draw = (fc: GeoJSON.FeatureCollection, capped: boolean): void => {
+      ;(src as maplibregl.GeoJSONSource).setData(fc)
+      setViewCapped((prev) => ((prev[layerId] ?? false) === capped ? prev : { ...prev, [layerId]: capped }))
+    }
     try {
       // The map's panel filter rides along (rail parity): remote-composed where for arcgis,
       // in-memory predicate for geojson.
-      const { fc, capped } = await fetchExternalViewport(
-        ext, ebbox, VIEW_FEATURE_CAP, extGeojsonCacheRef.current, filtersRef.current[layerId],
+      // Only the newest view's answer is drawn; an older read still running is stopped.
+      await newestRead(
+        layerId,
+        (signal) => fetchExternalViewport(ext, ebbox, VIEW_FEATURE_CAP, extGeojsonCacheRef.current, conds, signal),
+        ({ fc, capped }) => draw(fc, capped),
+        questionOf(ext, conds),
+        () => draw({ type: 'FeatureCollection', features: [] }, false),
       )
-      ;(src as maplibregl.GeoJSONSource).setData(fc)
-      setViewCapped((prev) => ((prev[layerId] ?? false) === capped ? prev : { ...prev, [layerId]: capped }))
     } catch {
-      // remote hiccup/offline — keep whatever is already drawn.
+      // remote hiccup/offline/refusal, or stopped for a newer view: newestRead has kept what is drawn, or
+      // cleared it where it was drawn for another filter.
     }
-  }, [])
+  }, [newestRead])
 
   // Register one layer's source + render layer(s) + click/cursor handlers on the map.
   // Lifted verbatim out of the original load loop so it can be called both at initial
@@ -4204,7 +4206,7 @@ export default function AssetMap({
     setSavedFlash(true)
     setBookmarksDirty(false) // a successful save persists the bookmarks too
     baselineSigRef.current = defSignature(currentDefinition()) // what was just saved IS the new baseline
-    if (savedMap) clearDraft(savedMap.id) // the draft is now redundant with the server
+    if (savedMap) clearDraft(person, savedMap.id) // the draft is now redundant with the server
     setDraftOffer(null)
     window.setTimeout(() => setSavedFlash(false), 1800)
   }
@@ -4295,7 +4297,7 @@ export default function AssetMap({
     // Same tile auth the live map uses (AssetMap init transformRequest is the source of truth) so the
     // offscreen high-DPI render can fetch gated MVT/raster tiles.
     const transformRequest: maplibregl.RequestTransformFunction = (url) => {
-      if (url.startsWith(apiBaseAbsolute()) && (url.includes('/tiles/') || url.includes('/tiles-dyn/') || url.includes('/rasters/'))) {
+      if (isGatedTileUrl(url, apiBaseAbsolute(), GATED_KINDS)) {
         const token = tokenRef.current
         return token ? { url, headers: { Authorization: `Bearer ${token}` } } : { url }
       }
@@ -4470,10 +4472,11 @@ export default function AssetMap({
       attributionControl: { compact: true },
       transformRequest: (url) => {
         // Auth-gated MVT vector tiles AND raster tilejson/tiles (V045+) are fetched with the bearer
-        // token. Match by origin + path fragment so it catches BOTH the unversioned `/rasters/...`
-        // tilejson the SPA requests AND the `/api/v1/rasters/.../tiles/...` URLs the tilejson points
-        // at. MapLibre calls this for every request.
-        if (url.startsWith(apiBaseAbsolute()) && (url.includes('/tiles/') || url.includes('/tiles-dyn/') || url.includes('/rasters/'))) {
+        // token. MapLibre calls this for every request, including ones to an address somebody else
+        // chose (a reference layer), so isGatedTileUrl decides: this API, and a tile or raster path.
+        // It covers BOTH the unversioned `/rasters/...` tilejson the SPA requests AND the
+        // `/api/v1/rasters/.../tiles/...` URLs the tilejson points at.
+        if (isGatedTileUrl(url, apiBaseAbsolute(), GATED_KINDS)) {
           const token = tokenRef.current
           return token ? { url, headers: { Authorization: `Bearer ${token}` } } : { url }
         }
@@ -4949,7 +4952,8 @@ export default function AssetMap({
       window.clearTimeout(timer)
       map.off('moveend', onMoveEnd)
     }
-  }, [selectedDefs, externals, refreshExternalLayer])
+    // mapBuilt: a saved map can be restored before the map exists, and its layers do not change after that.
+  }, [selectedDefs, externals, refreshExternalLayer, mapBuilt])
 
   // Keep the map's draw order in sync with `selected` after a reorder or a fresh add (new layers
   // register on top of the GL stack; restack re-applies the TOC order — selected[0] on top).
@@ -5157,9 +5161,9 @@ export default function AssetMap({
         if (fromDraft) {
           baselineSigRef.current = '__draft__' // never equal to a real signature: dirty until saved
         } else if (accessToken && wm.canManage) {
-          const d = readDraft(wm.id)
+          const d = readDraft(person, wm.id)
           if (d && defSignature(d.definition) !== baselineSigRef.current) setDraftOffer(d)
-          else if (d) clearDraft(wm.id) // a draft that matches what's saved is just noise
+          else if (d) clearDraft(person, wm.id) // a draft that matches what's saved is just noise
         }
         const skipped = vskipped
         setMapNotice(
@@ -5218,7 +5222,7 @@ export default function AssetMap({
     return () => {
       cancelled = true
     }
-  }, [webMapId, capsReady, accessToken, caps, restoreNonce])
+  }, [webMapId, capsReady, accessToken, person, caps, restoreNonce])
 
   // Plain /map = a fresh empty New Map: clear any previously-opened saved-map state (so leaving a
   // saved map via the "New Map" nav doesn't keep its layers/title around).
@@ -5294,8 +5298,8 @@ export default function AssetMap({
     if (!savedMap || !mapEditable || !accessToken || draftOffer !== null) return
     const id = savedMap.id
     const t = window.setTimeout(() => {
-      if (dirtyCheckRef.current()) writeDraft(id, currentDefinition())
-      else clearDraft(id)
+      if (dirtyCheckRef.current()) writeDraft(person, id, currentDefinition())
+      else clearDraft(person, id)
     }, 2000)
     return () => window.clearTimeout(t)
     // currentDefinition reads the same inputs listed here; it is a stable closure over refs + state.
@@ -5309,7 +5313,7 @@ export default function AssetMap({
     setRestoreNonce((n) => n + 1)
   }
   function discardDraft(): void {
-    if (savedMap) clearDraft(savedMap.id)
+    if (savedMap) clearDraft(person, savedMap.id)
     setDraftOffer(null)
   }
   // The map's filterable vector layers (TOC order) for the rail Filter tool's layer picker.
@@ -5905,8 +5909,7 @@ export default function AssetMap({
           ) && (
             <div className="map__notice" role="status">
               <span>
-                Showing the first {VIEW_FEATURE_CAP.toLocaleString()} features in view — zoom in to load
-                more.
+                There may be more features in view than are shown. Zoom in to load them.
               </span>
             </div>
           )}
@@ -6364,9 +6367,9 @@ export default function AssetMap({
         </div>
       )}
 
-      {/* Talus 35 — honest offline context: editing is online-only, and the map shows only what the
-          service worker cached while you were online (the vector basemap and never-visited areas may
-          be blank until reconnect). Dismissible (re-arms on the next offline episode). */}
+      {/* Talus 35 — honest offline context: editing is online-only, and the map shows only what this page
+          has loaded (other areas are blank until reconnect). Dismissible (re-arms on the next offline
+          episode). */}
       {!online && !offlineNoticeDismissed && (
         <div className="map__notice map__notice--offline-map" role="status">
           <span>Offline — viewing only (areas you’ve already loaded). Reconnect to edit.</span>

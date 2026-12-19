@@ -20,6 +20,9 @@ The desktop protocols (OGC API Features, GeoServices, WMTS, WCS) are each listed
 path anyone may try, and once at a `...-auth` path that challenges a caller who sent no credential.
 Every route is also answered, for now, at the unversioned root; that copy is the same handler behind
 the same dependencies and is not listed separately.
+
+A role, or a sign-in, says who may use a route. It does not say on whose things. So a route listed with
+one of those words that takes an id is also named in ASKS_WHOSE_IT_IS or in SAME_FOR_EVERYONE below.
 """
 
 ROUTES: dict[str, str] = {
@@ -464,3 +467,38 @@ ROLE_CHECKED_IN_HANDLER: frozenset[str] = frozenset({
     "POST /custom-fields/preview-import",
     "POST /external-refs",
 })
+
+# Routes listed by a role or as "sign-in" whose answer depends on whose thing the id names: another
+# person who may use the route is refused, or told there is no such thing. The word above does not say
+# that, and a call with a made-up id does not show it, since everyone is told "not found" about that. So
+# the test checks that the handler asks, and each needs a negative test that calls it on a real one as
+# somebody else.
+ASKS_WHOSE_IT_IS: frozenset[str] = frozenset({
+    "PUT /sql-connections/{cid}",
+    "DELETE /sql-connections/{cid}",  # its owner, or an administrator
+    "POST /sql-connections/{cid}/test",
+    "GET /sql-connections/{cid}/catalog",
+    "GET /sql-connections/{cid}/catalog/{schema}/{table}",
+    "GET /sql-pulls/{pid}",
+    "DELETE /sql-pulls/{pid}",  # its owner, or an administrator
+    "PUT /sql-pulls/{pid}/schedule",
+    "POST /sql-pulls/{pid}/run",
+    "GET /sql-pull-runs/{rid}",
+    "POST /sql-pull-runs/{rid}/cancel",  # its owner, or an administrator
+    "GET /web-sources/{source_id}",
+    "DELETE /web-sources/{source_id}",  # its owner, or an administrator
+    "PUT /web-sources/{source_id}/schedule",
+    "POST /web-sources/{source_id}/run",
+    "GET /web-source-runs/{run_id}",
+    "POST /web-source-runs/{run_id}/cancel",
+    "POST /web-maps/{map_id}/field-project",  # a map the caller may view
+    "DELETE /me/tokens/{token_id}",
+})
+
+# Routes of the same kind that answer everyone the word admits alike, and why that is right.
+SAME_FOR_EVERYONE: dict[str, str] = {
+    "GET /custom-domains/{domain_id}": "a pick-list is readable by every account",
+    "GET /custom-domains/{domain_id}/usage": "a pick-list is readable by every account; the answer names only "
+                                             "the layers the caller can view",
+    "DELETE /me/favorites/{item_type}/{item_id}": "takes away the caller's own star and touches nothing else",
+}

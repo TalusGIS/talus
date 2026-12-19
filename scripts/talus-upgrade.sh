@@ -39,7 +39,8 @@
 #
 # WHAT GOING BACK LOSES: anything entered between the new release starting and the copy being put
 # back. Stored files are not part of the copy unless --with-files is given: a file added in that
-# time stays on disk, a file deleted in that time stays deleted.
+# time stays on disk, a file deleted in that time stays deleted. With --with-files they go back too, and
+# with them every backup made in that time that is kept on this server.
 #
 # THE COPY IS NOT A BACKUP. It sits on the same disk as the server. Take a backup first
 # (Admin -> Backups & recovery -> "Back up now"), as docs/upgrade-runbook.md says.
@@ -48,7 +49,18 @@
 # upgrades and goes back runs detached from the terminal and writes to a log, which is shown as it
 # grows. Losing the terminal (a dropped SSH session) therefore cannot stop a copy or a restore half
 # way: the work finishes on its own and the log says how it ended. Ctrl-C is a request: the step in
-# progress finishes, then the old release is put back.
+# progress finishes, then the old release is put back. With --no-rollback that holds until the installer
+# starts; from then on the new release is left as it is.
+#
+# ONE RUN AT A TIME: a run may stand at its question for a week while another upgrades the server. So
+# once the question is answered it is asked again whether another run is at work or did not finish,
+# whether the server is as it was, and whether it passes its check; and the detached part asks the first
+# two once more before it changes anything.
+#
+# WHAT MAY STOP THE WAY BACK THAT HAPPENS BY ITSELF. The server is then on a release that failed, so it
+# goes back unless that would surely leave it worse: the copy is damaged, the image the volumes are
+# copied with is gone, or an image the old release cannot start without is gone and cannot be fetched.
+# What cannot be found out does not stop it.
 #
 # A GIT CHECKOUT is upgraded with git: the tag is fetched from the checkout's own remote if it is not
 # there yet, and checked out with every tracked file made the release's (local changes to tracked
@@ -62,7 +74,7 @@
 #       3 the new release failed and the old one was put back · 4 the server needs attention
 #
 # bash 3.2-safe (no declare -A, mapfile, ${var,,}). Needs docker with compose v2, jq, python3,
-# rsync, tar, setsid (and git and runuser on a git checkout) — on a Linux server all but rsync and
+# rsync, tar, setsid, flock (and git and runuser on a git checkout) — on a Linux server all but rsync and
 # jq come with the system or with Docker.
 
 set -u
@@ -83,11 +95,15 @@ envval() { grep -E "^$2=" "$1/.env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d
 owner_of() { ls -lnd "$1" 2>/dev/null | awk '{print $3":"$4}'; }
 uid_of()   { ls -lnd "$1" 2>/dev/null | awk '{print $3}'; }
 
+# The folder a path leads to, with every link followed. An install may be reached by a link, and then one
+# folder has two names; what belongs to it is compared by this one.
+real() { [ -n "$1" ] && ( cd "$1" 2>/dev/null && pwd -P ); }
+
 # git, in the install folder, as the folder's owner. git refuses a repository that belongs to
 # someone else, and run as root it would leave root's files inside a checkout its owner must be able
-# to use afterwards.
+# to use afterwards. The owner of the folder itself: a link to it can belong to somebody else.
 owner_git() {
-  o_uid="$(uid_of "$INSTALL")"
+  o_uid="$(uid_of "$(real "$INSTALL")")"
   if [ "$o_uid" = "0" ]; then git -C "$INSTALL" "$@"; return $?; fi
   o_name="$(id -nu "$o_uid" 2>/dev/null)" || return 1
   o_home="$(getent passwd "$o_name" 2>/dev/null | cut -d: -f6)"
@@ -169,30 +185,70 @@ confirm_source() {
 entry_die() { echo "talus-upgrade: $*" >&2; [ -n "${WORK:-}" ] && [ -d "$WORK" ] && rm -rf "$WORK"; exit 1; }
 
 # The newest safety copy that belongs to an install: a real folder (not a link), written by root,
-# whose record names this install folder.
+# whose record names this install folder, by whichever path that leads to it.
 copy_is_ours() { # <copy dir> <install dir>
   [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/MANIFEST" ] || return 1
   [ "$(uid_of "$1/MANIFEST")" = "0" ] || return 1
   [ "$(sed -n 1p "$1/MANIFEST")" = "$MAGIC" ] || return 1
-  [ "$(sed -n 's/^install_dir=//p' "$1/MANIFEST" | head -1)" = "$2" ]
+  of="$(sed -n 's/^install_dir=//p' "$1/MANIFEST" | head -1)"
+  case "$of" in /*) of="$(real "$of")" ;; *) return 1 ;; esac
+  [ -n "$of" ] && [ "$of" = "$(real "$2")" ]
+}
+# The work folders beside an install, one a line: beside the folder itself, and beside the link it was
+# reached by, where an older release's copy of this script put them. Each by its real name and once, since
+# two names may be one folder. A link in such a place is nothing this command made, and is left out.
+work_folders() { # <install dir>
+  for at in "$(real "$1")" "$1"; do
+    for d in "$(dirname "$at")/$(basename "$at")".upgrade-*; do [ ! -d "$d" ] || [ -L "$d" ] || real "$d"; done
+  done | sort -u
 }
 newest_copy() { # <install dir>
-  found=""
-  for d in "$(dirname "$1")/$(basename "$1")".upgrade-*; do
+  work_folders "$1" | while IFS= read -r d; do
     # Only a copy that still holds its volumes can be put back; a folder left by a run that already
     # went back holds logs only.
-    if copy_is_ours "$d" "$1" && [ -d "$d/volumes" ]; then found="$d"; fi
-  done
-  printf '%s' "$found"
+    if copy_is_ours "$d" "$1" && [ -d "$d/volumes" ]; then
+      printf '%s\t%s\n' "$(sed -n 's/^taken=//p' "$d/MANIFEST" | head -1)" "$d"
+    fi
+  done | LC_ALL=C sort | tail -1 | cut -f2-
+}
+# How far a run got, as it wrote it down. On a full disk the word can be lost, and the file is left empty. Then the
+# copy's own record says it: with a line there for every volume, the copy was whole and the run had gone on, to an
+# end that nobody can read. The copy is compared with that record before anything is touched.
+state_of() { # <work folder>
+  st="$(cat "$1/STATE" 2>/dev/null)"
+  if [ -z "$st" ] && [ -s "$1/VOLUMES" ] && [ -d "$1/volumes" ]; then
+    st=attention
+    while read -r key name; do grep -q "^volume $key $name ." "$1/MANIFEST" 2>/dev/null || st=""; done < "$1/VOLUMES"
+  fi
+  printf '%s' "$st"
+}
+# Can this folder be put back: is it this install's copy, with its volumes, and taken to the end?
+is_whole_copy() { # <folder> <install dir>
+  copy_is_ours "$1" "$2" && [ -d "$1/volumes" ] || return 1
+  case "$(state_of "$1")" in upgraded|upgrading|checking|going-back|put-back|attention) return 0 ;; *) return 1 ;; esac
+}
+# The newest work folder beside an install, whole or not, by the time in its name; with "begun", the
+# newest of a run that was told to go ahead (its settings were written). This run's own is left out.
+newest_work() { # <install dir> [begun]
+  own="$(real "${WORK:-}")"
+  work_folders "$1" | grep -E '\.upgrade-[0-9]{8}-[0-9]{6}$' | while IFS= read -r d; do
+    [ "$d" != "$own" ] && [ "$(uid_of "$d")" = "0" ] || continue
+    [ -z "${2:-}" ] || [ -e "$d/META" ] || continue
+    printf '%s\t%s\n' "${d##*.upgrade-}" "$d"
+  done | LC_ALL=C sort | tail -1 | cut -f2-
+}
+# Was the run of this work folder cut off before its copy was whole? It left no result and no later state.
+was_cut_off() { # <folder>
+  [ -n "$1" ] && [ -e "$1/META" ] && [ ! -s "$1/RESULT" ] || return 1
+  case "$(state_of "$1")" in ""|copying) return 0 ;; *) return 1 ;; esac
 }
 
 # Is this a work folder this command made for an install? A real folder (not a link), root's, beside
 # the install and named the way this command names them. The mark is a file in the install folder,
 # so the folder it names is looked at before anything is said about it.
 work_is_ours() { # <folder> <install dir>
-  [ "$(dirname "$1")" = "$(dirname "$2")" ] || return 1
-  case "$(basename "$1")" in "$(basename "$2")".upgrade-*) : ;; *) return 1 ;; esac
-  [ -d "$1" ] && [ ! -L "$1" ] && [ "$(uid_of "$1")" = "0" ]
+  [ -d "$1" ] && [ ! -L "$1" ] && [ "$(uid_of "$1")" = "0" ] || return 1
+  work_folders "$2" | grep -qxF -- "$(real "$1")"
 }
 
 # Is the detached part that a work folder belongs to still running? Its process number alone does not
@@ -209,14 +265,17 @@ work_is_running() { # <folder>
 
 # What the folder a mark names says about the upgrade that left the mark. One word:
 #   complete   it holds a whole safety copy of this install
+#   back       the old release has been put back from it already, and the copy may have been removed since
 #   running    the copy is being taken now
 #   unchanged  the copy was never finished. The server is changed only once the copy is whole, so
 #              nothing on it had been changed and there is nothing to put back
 #   unknown    it is gone, or it is not a folder this command made for this install
 mark_says() { # <folder> <install dir>
   work_is_ours "$1" "$2" || { echo unknown; return 0; }
-  if [ -f "$1/MANIFEST" ] && [ "$(cat "$1/STATE" 2>/dev/null)" != "copying" ]; then
-    if copy_is_ours "$1" "$2"; then echo complete; else echo unknown; fi
+  # No word at all, beside a record that is not whole, is a copy that was cut off as well.
+  if [ -f "$1/MANIFEST" ] && case "$(state_of "$1")" in ""|copying) false ;; esac; then
+    if ! copy_is_ours "$1" "$2"; then echo unknown
+    else case "$(state_of "$1")" in put-back|rolled-back) echo back ;; *) echo complete ;; esac; fi
     return 0
   fi
   if work_is_running "$1"; then echo running; else echo unchanged; fi
@@ -229,17 +288,82 @@ mark_unchanged() { # <folder>
   {
     echo "talus-upgrade: an earlier upgrade stopped while it was taking its safety copy. Nothing on this server was changed."
     echo "  The release that was installed is still installed, and there is nothing to put back."
-    echo "  If the services are stopped, start them, in $INSTALL, with:  docker compose --profile edge up -d"
+    echo "  If the services are stopped, start them, in $INSTALL, with:  sudo docker compose --profile edge up -d"
     echo "  The unfinished copy is at $1. It is of no use and can be deleted:  sudo rm -rf $1"
-    echo "  When the services are running, the upgrade can be run again."
+    echo "  When the services are running, the upgrade can be run again. An older safety copy is offered again only once that folder is deleted."
   } >&2
+}
+
+running_says() { # <folder>
+  l=upgrade.log; [ ! -f "$1/rollback.log" ] || l=rollback.log
+  echo "talus-upgrade: an upgrade or a way back is running on this server now. Follow it with:  sudo tail -f $1/$l" >&2
+}
+
+# The folder the mark names. Nothing, if there is no mark, or if it is empty: a disk that was full or a
+# power cut can leave one that names no run. A run makes the file and then fills it, so one that is empty
+# may be being written this moment, and is looked at twice.
+mark_names() {
+  [ ! -f "$MARK" ] || [ -s "$MARK" ] || sleep 1
+  sed -n 1p "$MARK" 2>/dev/null
+}
+
+# Said when the mark is empty and the newest work folder holds no whole copy of a run that had gone on. The
+# mark is written before the services are stopped, and the server is changed only once the copy is whole.
+# So nothing but the services was touched, and an older copy would take away what was entered since it was
+# made for the sake of services that only need to be started.
+only_begun_says() { # <the last line>
+  {
+    echo "talus-upgrade: an upgrade or a way back was cut off as it began, and left an empty notice in the install folder: the power failed, or the disk was full. Nothing but the services was changed, so there is nothing to put back."
+    echo "  1. If the services are stopped, start them, in $INSTALL, with:  sudo docker compose --profile edge up -d"
+    echo "  2. Check the server with:  sudo scripts/talus-doctor.sh"
+    echo "  3. When it passes, remove the notice:  sudo rm $MARK"
+    echo "  $1"
+  } >&2
+}
+
+# May a new upgrade start? Not while the install carries another run's mark: that run is at work, or it
+# did not finish. Says which, and what to do.
+no_other_upgrade() {
+  [ -f "$MARK" ] || return 0
+  W="$(mark_names)"; [ -f "$MARK" ] || return 0
+  if [ -z "$W" ]; then
+    # An empty mark belongs to the newest run. If that run had gone on, it is spoken of below as if named.
+    W="$(newest_work "$INSTALL")"
+    if ! is_whole_copy "$W" "$INSTALL" || [ "$(state_of "$W")" = "upgraded" ]; then
+      only_begun_says "Then run the upgrade again."
+      return 1
+    fi
+  fi
+  if work_is_running "$W"; then running_says "$W"; return 1; fi
+  case "$(mark_says "$W" "$INSTALL")" in
+    # A copy that was never finished means nothing was changed: there is nothing to put back, so
+    # this is said plainly, and the administrator is not sent to --rollback.
+    unchanged) mark_unchanged "$W" ;;
+    # Nor when the old release is back already. What the mark stood for is over, so it goes here.
+    back)
+      rm -f "$MARK"
+      {
+        echo "talus-upgrade: an earlier upgrade was not kept, and release $(sed -n 's/^from_version=//p' "$W/MANIFEST") is already back on this server. There is nothing to put back."
+        [ "$(state_of "$W")" = "rolled-back" ] || echo "  It was not seen to pass its check."
+        echo "  If the services are stopped, start them, in $INSTALL, with:  sudo docker compose --profile edge up -d"
+        echo "  Then check the server with:  sudo scripts/talus-doctor.sh"
+        echo "  When it passes, the upgrade can be run again."
+      } >&2 ;;
+    *)
+      echo "talus-upgrade: an earlier upgrade did not finish. Put the old release back first:" >&2
+      echo "    sudo bash $W/talus-upgrade.sh --rollback" >&2
+      echo "Going back puts the server as it was when that upgrade began; anything entered since then is lost." >&2
+      echo "If the server was instead repaired by hand and passes sudo scripts/talus-doctor.sh, this notice is the file" >&2
+      echo "$MARK: delete it, then run the upgrade again." >&2 ;;
+  esac
+  return 1
 }
 
 entry() {
   case "${1:-}" in -h|--help) usage; exit 0 ;; esac
   [ "$(id -u)" = "0" ] || { echo "talus-upgrade: run it with sudo (it stops and starts services, and reads .env)" >&2; exit 1; }
 
-  WANT_ROLLBACK=0; TARBALL=""; INSTALL=""
+  WANT_ROLLBACK=0; TARBALL=""; INSTALL=""; WORK=""
   case "${1:-}" in
     --rollback) WANT_ROLLBACK=1; shift ;;
     -*|"") : ;;
@@ -273,47 +397,47 @@ entry() {
   MARK="$INSTALL/$MARK_NAME"
 
   if [ "$WANT_ROLLBACK" -eq 1 ]; then
-    if [ -f "$MARK" ]; then
-      # A mark names the copy its own upgrade made, and that is the only copy offered. An older copy
-      # is never taken in its place: it would carry the server back past everything entered since
-      # the upgrade before, which is not what was asked for.
-      COPY="$(sed -n 1p "$MARK")"
+    # A mark names the copy its own upgrade made, and that is the only copy offered. An older copy
+    # is never taken in its place: it would carry the server back past everything entered since
+    # the upgrade before, which is not what was asked for. The same holds when the mark is empty, and
+    # when it was cleared after a run that was cut off: then the newest work folder decides.
+    COPY="$(mark_names)"; LAST="$(newest_work "$INSTALL" begun)"
+    if [ -n "$COPY" ]; then
       case "$(mark_says "$COPY" "$INSTALL")" in
-        complete)  : ;;
-        running)   echo "talus-upgrade: an upgrade is running on this server now. Follow it with:  tail -f $COPY/upgrade.log" >&2; exit 1 ;;
+        complete|back) : ;;
+        running)   running_says "$COPY"; exit 1 ;;
         unchanged) mark_unchanged "$COPY"; exit 1 ;;
         *)         echo "talus-upgrade: an earlier upgrade did not finish, and its safety copy is not at $COPY any more, or is not one this command made. An older copy is never put back in its place, and this command changed nothing. If the server is not working, the way back is your backup (docs/dr-restore-runbook.md)." >&2; exit 1 ;;
       esac
+    elif [ -f "$MARK" ]; then
+      COPY="$(newest_work "$INSTALL")"
+      is_whole_copy "$COPY" "$INSTALL" \
+        || { only_begun_says "No older safety copy is put back in this state: it would take away everything entered since that copy was made."; exit 1; }
+      echo "talus-upgrade: the notice in the install folder is empty, so it does not say which safety copy it belongs to. This is the newest, and it is whole."
+    elif was_cut_off "$LAST"; then
+      # A run that is starting this moment has not written its number down yet.
+      work_is_running "$LAST" || sleep 2
+      if work_is_running "$LAST"; then running_says "$LAST"; else mark_unchanged "$LAST"; fi
+      exit 1
     else
       COPY="$(newest_copy "$INSTALL")"
       [ -n "$COPY" ] || { echo "talus-upgrade: no safety copy for $INSTALL was found beside it. There is nothing to go back to; the way back is your backup (docs/dr-restore-runbook.md)." >&2; exit 1; }
     fi
     [ -f "$COPY/talus-upgrade.sh" ] || { echo "talus-upgrade: the safety copy at $COPY has no copy of this script" >&2; exit 1; }
-    exec bash "$COPY/talus-upgrade.sh" --part2-rollback --work "$COPY" --install-dir "$INSTALL" -- "$@"
+    # The copy's own script compares the folder with the one it recorded, so it is given that name.
+    exec bash "$COPY/talus-upgrade.sh" --part2-rollback --work "$COPY" \
+      --install-dir "$(sed -n 's/^install_dir=//p' "$COPY/MANIFEST" | head -1)" -- "$@"
   fi
 
-  if [ -f "$MARK" ]; then
-    W="$(sed -n 1p "$MARK")"
-    # A copy that was never finished means nothing was changed: there is nothing to put back, so
-    # this is said plainly, and the administrator is not sent to --rollback.
-    if [ "$(mark_says "$W" "$INSTALL")" = "unchanged" ]; then mark_unchanged "$W"; exit 1; fi
-    if work_is_running "$W"; then
-      echo "talus-upgrade: an upgrade is running on this server now. Follow it with:  tail -f $W/upgrade.log" >&2
-    else
-      echo "talus-upgrade: an earlier upgrade did not finish. Put the old release back first:" >&2
-      echo "    sudo bash $W/talus-upgrade.sh --rollback" >&2
-      echo "Going back puts the server as it was when that upgrade began; anything entered since then is lost." >&2
-      echo "If the server was instead repaired by hand and passes scripts/talus-doctor.sh, this notice is the file" >&2
-      echo "$MARK: delete it, then run the upgrade again." >&2
-    fi
-    exit 1
-  fi
+  no_other_upgrade || exit 1
 
   for t in python3 tar; do command -v "$t" >/dev/null 2>&1 || { echo "talus-upgrade: $t is needed and was not found" >&2; exit 1; }; done
   STAMP="$(date '+%Y%m%d-%H%M%S')"
-  WORK="$(dirname "$INSTALL")/$(basename "$INSTALL").upgrade-$STAMP"
+  # Beside the install folder itself, also when it was reached by a link: there every name leads to it.
+  AT="$(real "$INSTALL")"
+  WORK="$(dirname "$AT")/$(basename "$AT").upgrade-$STAMP"
   # A plain mkdir: it fails if anything is already there, so nobody can have prepared this place.
-  mkdir "$WORK" 2>/dev/null || { WORK=""; echo "talus-upgrade: cannot create the work folder beside the install ($(dirname "$INSTALL"))" >&2; exit 1; }
+  mkdir "$WORK" 2>/dev/null || { WORK=""; echo "talus-upgrade: cannot create the work folder beside the install ($(dirname "$AT"))" >&2; exit 1; }
   chmod 700 "$WORK"
 
   UNPACKED_HERE=0; GIT_REF=""
@@ -398,6 +522,53 @@ print("unknown" if a is None or b is None else "newer" if b > a else "same" if b
 
 api_pin() { awk '$1=="image:" && $2 ~ /talus-api@sha256:/ {print $2; exit}' "$1/docker-compose.yml" 2>/dev/null; }
 
+# The release in the install folder: its version and the api image it names.
+release_on() { printf '%s %s' "$(json_version "$INSTALL")" "$(api_pin "$INSTALL")"; }
+
+# What this run's checks were about, in one line: the release, how it was installed, and what Docker makes
+# of the install folder (the project, the image of each service, the volumes). Talus+ applied since the
+# checks, or a new way of installing, shows in no version number.
+server_now() {
+  printf '%s|%s|' "$(release_on)" "$(envval "$INSTALL" TALUS_INSTALL_MODE)"
+  dc config --format json 2>/dev/null | jq -c '[.name, ([.services // {} | to_entries[] | "\(.key) \(.value.image)"] | sort), ([.volumes // {} | to_entries[] | "\(.key) \(.value.name)"] | sort)]' 2>/dev/null
+}
+changed_says() {
+  now="$(json_version "$INSTALL")"
+  if [ "$now" != "$OLD_VER" ]; then printf '%s' "it was on release ${OLD_VER:-?} when this run checked it, and it is on ${now:-?} now."
+  else printf '%s' "it is on release ${OLD_VER:-?} as before, but it is not set up as it was when this run checked it (Talus+ was applied since, for example)."; fi
+}
+
+# One run at a time, from the answer to its question until its detached part has ended. The lock is the
+# system's own: it goes when the last program that holds it ends, however that ends, so it never has to
+# be told from one a dead run left behind. It lies on a file beside the install folder, which an upgrade
+# replaces the contents of, and only root can open that file, so no other account can hold it. The file
+# is empty and stays: two runs must never lock two different ones. Where a lock cannot be had (a folder
+# on a network share) the mark alone decides.
+take_turn() {
+  at="$(real "$INSTALL")"; LOCK="$(dirname "$at")/.$(basename "$at").upgrade-lock"
+  command -v flock >/dev/null 2>&1 || return 0
+  # Only where there is nothing at all: to open a pipe that someone put there would wait for ever.
+  [ -e "$LOCK" ] || [ -L "$LOCK" ] || ( umask 077; set -C; : > "$LOCK" ) 2>/dev/null
+  [ -f "$LOCK" ] && [ ! -L "$LOCK" ] && [ "$(uid_of "$LOCK")" = "0" ] || return 0
+  exec 9< "$LOCK" || return 0
+  flock -n 9 2>/dev/null; [ $? -ne 1 ]
+}
+
+# The mark, taken in one step that only one run can win: the shell makes the file, or fails because it is
+# there. Then read back. One that this run made and could not fill (no room on the disk) is taken away
+# again: left there, it would hold every later run and name nothing. Then it is put on the disk itself,
+# before anything on the server is touched, so that a power cut cannot bring it back empty. Only the file
+# and its folder: a plain sync waits for every disk, also for a network share that is gone.
+take_mark() {
+  if [ -e "$MARK" ] || [ -L "$MARK" ]; then return 1; fi
+  ( set -C; exec 8> "$MARK" || exit 2; printf '%s\n' "$WORK" >&8; exit 0 ) 2>/dev/null
+  [ $? -eq 2 ] && return 1
+  if [ "$(sed -n 1p "$MARK" 2>/dev/null)" = "$WORK" ]; then sync "$MARK" "$WORK/STATE" "$INSTALL" 2>/dev/null; return 0; fi
+  [ -s "$MARK" ] || rm -f "$MARK"
+  return 1
+}
+NO_MARK="This run could not write its notice in the install folder. The disk may be full, the folder may not be writable, or another run was first."
+
 # The highest migration number a release carries, as a plain integer ("" if it cannot be read).
 tree_head() {
   h="$(ls "$1"/db/migrations/V*.sql 2>/dev/null | sed 's|.*/V||; s|__.*||' | grep -E '^[0-9]+$' | sort -n | tail -1)"
@@ -422,6 +593,80 @@ fingerprint() { # <volume name or absolute path>
 }
 
 set_state() { printf '%s\n' "$1" > "$WORK/STATE"; }
+
+# Are the images on this server that the way back needs: those the old release starts from, and the one
+# the volumes are copied with? All of them: the services are started with one command, and it starts none
+# if a single image is missing, be it one that only the server's own settings name. Which they are was
+# written down when the server was checked, from Docker's own reading of the install folder. The copy is
+# not asked: it lies elsewhere, and a file that the server's own settings name by a path out of the
+# install folder is not found from there. (On a Talus+ server docker-compose.yml alone names an api image
+# that is never fetched, so that file is not enough.)
+# A missing image is fetched if it can be, so a server that reaches the registry is not held up by a
+# clean-up of old images. The Talus+ image is in its bundle and in no registry, so none is asked for it.
+# Changes nothing. If one is surely missing, returns 1 with the reason in WHY_NOT. If the copy has no such
+# list and Docker cannot read the copy, nothing is known to be missing: CANNOT_TELL says so, and 0.
+images_are_here() {
+  rel="${FROM:+release $FROM}"; rel="${rel:-the old release}"; WHY_NOT=""; CANNOT_TELL=""; gone=""; plus=""
+  docker ps -q >/dev/null 2>&1 || { WHY_NOT="Docker does not answer on this server, and nothing can be put back without it."; return 1; }
+  refs="$(cat "$WORK/IMAGES" 2>/dev/null)"
+  if [ -z "$refs" ]; then
+    refs="$( ( cd "$WORK/tree" && docker compose --profile edge config --format json 2>"$WORK/docker-said" ) | images_in | sort -u)"
+    [ -n "$refs" ] || CANNOT_TELL="It could not be checked that every image $rel needs is on this server: the safety copy has no list of them, and Docker cannot read the settings inside the copy. Docker says:
+$(tail -3 "$WORK/docker-said" 2>/dev/null | sed 's/^/      /')
+  If that is about a file outside the install folder, it is found again once the install folder is back, and nothing is wrong. If an image turns out to be missing, the services do not start until it is fetched or loaded; nothing more is lost by that."
+    rm -f "$WORK/docker-said"
+  fi
+  for ref in $refs; do
+    docker image inspect "$ref" >/dev/null 2>&1 && continue
+    case "$ref" in talus-api-plus:*) plus="$ref"; continue ;; esac
+    say "  fetching $ref, which $rel needs"
+    docker pull -q "$ref" >/dev/null 2>&1 || gone="$gone
+      $ref$(asked_by "$ref")"
+  done
+  [ -z "$gone" ] || WHY_NOT="These images are not on this server and could not be fetched, and $rel cannot be started without them:$gone
+  The usual causes: this server cannot reach the registry (proxy, egress filter, no internet), or the registry wants a sign-in (sudo docker login ghcr.io)."
+  if [ -n "$plus" ]; then
+    v="${plus#*:}"; v="${v%-plus}"
+    WHY_NOT="${WHY_NOT:+$WHY_NOT
+  }The image $plus is not on this server, and $rel cannot be started without it. It comes only with the Talus+ bundle for that release. In $INSTALL, check that bundle, unpack it, and load the image from it:
+      sudo scripts/talus-setup.sh --plus /path/to/talus-plus-$v.tar.gz --check
+      tar xzf /path/to/talus-plus-$v.tar.gz
+      sudo docker load -i talus-plus-$v/images/talus-api-plus-$v.tar"
+  fi
+  [ -z "$WHY_NOT" ] || return 1
+  docker image inspect "$HELPER_IMG" >/dev/null 2>&1 \
+    || { WHY_NOT="The image used to copy volumes is no longer on this server."; return 1; }
+}
+# Which settings file names an image, for the person who has to find it.
+asked_by() { # <image>
+  where="$WORK/tree"; [ -d "$where" ] || where="$INSTALL"
+  by="$( cd "$where" && grep -lF -- "$1" *.yml *.yaml 2>/dev/null | tr '\n' ' ' )"
+  [ -z "$by" ] || printf '   (asked for by %s)' "${by% }"
+}
+# The images in Docker's merged configuration, one a line; a service the server builds itself has none to fetch.
+images_in() { jq -r '.services[]? | select(.build | not) | .image // empty' 2>/dev/null; }
+
+# Does the copy hold every volume, and is each still what was taken? Asked after the images, for it is
+# read with one of them. 1: it is damaged. 2: it could not be read, which says nothing about it.
+# And the files of the install folder that the old release cannot start without: putting the folder back takes
+# away every file the copy does not have, so a copy without .env would take the server's passwords and its
+# encryption key. An empty file is no file. A link counts as there: it can lead nowhere from inside the copy and
+# be right in its place. The server's own settings file and Talus+'s are asked for only where .env names them.
+copy_is_whole() {
+  named=":$(envval "$WORK/tree" COMPOSE_FILE):"
+  for f in .env docker-compose.yml install.sh docker-compose.override.yml compose.plus.fragment.yml; do
+    case "$f" in *.override.yml|*.fragment.yml) case "$named" in *":$f:"*) : ;; *) continue ;; esac ;; esac
+    [ -s "$WORK/tree/$f" ] || [ -L "$WORK/tree/$f" ] \
+      || { WHY_NOT="The copy of the install folder is not whole: $f is missing from $WORK/tree, or is empty."; return 1; }
+  done
+  while read -r key name; do
+    want="$(sed -n "s/^volume $key $name //p" "$WORK/MANIFEST" | head -1)"
+    got=gone; [ -d "$WORK/volumes/$key" ] && got="$(fingerprint "$WORK/volumes/$key")"
+    [ -n "$got" ] || { WHY_NOT="The copy of $key could not be read: Docker did not run the command that reads it. The copy itself may be whole."; return 2; }
+    [ -n "$want" ] && [ "$got" = "$want" ] \
+      || { WHY_NOT="The copy of $key is missing or no longer matches what was recorded when it was taken."; return 1; }
+  done < "$WORK/VOLUMES"
+}
 
 # Does the sign-in service answer at its address, asked the way a browser asks it? A name is asked
 # for at this machine itself; an address is used as it is. Checked here as well as by the doctor,
@@ -466,20 +711,31 @@ follow() {
   ( trap '' INT; exec tail -n +1 -f "$LOG" 2>/dev/null ) &
   TAILPID=$!
   ASKED=0
-  trap 'if [ "$ASKED" -eq 0 ]; then ASKED=1; [ -n "${WPID:-}" ] && kill -TERM "$WPID" 2>/dev/null; echo; echo "(Ctrl-C: the step in progress will finish, then the old release is put back. Closing this window is safe: the work goes on, and the log is $LOG)"; fi' INT
+  THEN="then the old release is put back."
+  [ "${NO_ROLLBACK:-0}" = "1" ] && THEN="then it stops. If the new release was not started yet, the old one is started again. If it was, it is left as it is (--no-rollback)."
+  trap 'if [ "$ASKED" -eq 0 ]; then ASKED=1; [ -n "${WPID:-}" ] && kill -TERM "$WPID" 2>/dev/null; echo; echo "(Ctrl-C: the step in progress will finish, $THEN Closing this window is safe: the work goes on, and the log is $LOG)"; fi' INT
   i=0; while [ ! -s "$WORK/PID" ] && [ "$i" -lt 40 ]; do sleep 0.5; i=$((i+1)); done
   WPID="$(cat "$WORK/PID" 2>/dev/null)"
   while [ -n "$WPID" ] && kill -0 "$WPID" 2>/dev/null; do sleep 1; done
   sleep 1; kill "$TAILPID" 2>/dev/null; wait "$TAILPID" 2>/dev/null
   trap - INT
   rc="$(cat "$WORK/RESULT" 2>/dev/null)"
-  case "$rc" in 0|3|4) return "$rc" ;; *) echo "talus-upgrade: the detached part ended without a result — read $LOG" >&2; return 4 ;; esac
+  case "$rc" in 0|1|3|4) return "$rc" ;; *) echo "talus-upgrade: the detached part ended without a result — read $LOG" >&2; return 4 ;; esac
 }
 
 launch() { # <worker flag>
-  : > "$LOG"; chmod 600 "$LOG"
+  # On a full disk the detached part could write neither its mark nor a word of why it did not begin. Asked
+  # before anything is removed here, which would make a little room, and for enough to work with.
+  dd if=/dev/zero of="$WORK/room" bs=1024 count=256 2>/dev/null; full=$?; rm -f "$WORK/room"
+  if [ "$full" -ne 0 ]; then
+    echo >&2; echo "REFUSED — nothing on this server was changed." >&2
+    echo "  There is no room to work in $WORK: the disk is full, or cannot be written. Free some space and run this again." >&2
+    return 1
+  fi
   rm -f "$WORK/PID" "$WORK/RESULT"
+  : > "$LOG"; chmod 600 "$LOG"
   setsid bash "$WORK/talus-upgrade.sh" "$1" "$WORK" </dev/null >>"$LOG" 2>&1 &
+  exec 9<&-      # the detached part holds the turn now, and ends it
   follow
 }
 
@@ -491,6 +747,14 @@ refuse() {
   echo >&2; echo "REFUSED — nothing on this server was changed." >&2; echo "  $*" >&2
   [ -n "${WORK:-}" ] && [ -d "$WORK" ] && rm -rf "$WORK"
   exit 1
+}
+
+not_without_images() {
+  case "$WHY_NOT" in "Docker does not answer"*) refuse "$WHY_NOT Put that right, then run this again." ;; esac
+  how="Put that right"
+  case "$WHY_NOT" in *"could not be fetched"*) how="Put the missing image on this server, or, if a settings file of your own asks for it and it is not needed, take its service out of that file" ;; esac
+  refuse "$WHY_NOT
+  The upgrade stops the services, and with an image missing none of them could be started again, so it does not begin. $how, then run this again."
 }
 
 part2() {
@@ -512,7 +776,7 @@ part2() {
     case "$1" in
       --plus)        [ $# -ge 2 ] || { rm -rf "$WORK"; echo "--plus needs the bundle's path" >&2; exit 2; }; PLUS="$2"; shift 2 ;;
       --sha256|--commit) [ $# -ge 2 ] || { rm -rf "$WORK"; echo "$1 needs a value" >&2; exit 2; }; shift 2 ;;   # settled before the hand-over
-      --install-dir) shift 2 ;;
+      --install-dir) [ $# -ge 2 ] || { rm -rf "$WORK"; echo "--install-dir needs a folder" >&2; exit 2; }; shift 2 ;;
       --with-files)  WITH_FILES=1; shift ;;
       --no-rollback) NO_ROLLBACK=1; shift ;;
       --yes)         YES=1; shift ;;
@@ -539,7 +803,7 @@ part2() {
   [ "$GIT_REF" != "-" ] || GIT_REF=""
   if [ -d "$INSTALL/.git" ]; then
     [ -n "$GIT_REF" ] || refuse "this install is a git checkout, so it is upgraded with git: give the release's tag in place of a tarball, for example  sudo scripts/talus-upgrade.sh v1.2.3"
-    command -v runuser >/dev/null 2>&1 || [ "$(uid_of "$INSTALL")" = "0" ] || command -v sudo >/dev/null 2>&1 \
+    command -v runuser >/dev/null 2>&1 || [ "$(uid_of "$(real "$INSTALL")")" = "0" ] || command -v sudo >/dev/null 2>&1 \
       || refuse "runuser (or sudo) is needed to run git as the owner of the install folder."
   fi
   say "  install: $INSTALL   (installed with: ./install.sh $FLAGS)"
@@ -548,7 +812,7 @@ part2() {
   for f in install.sh docker-compose.yml scripts/talus-setup.sh scripts/talus-doctor.sh web/dist/index.html web/package.json; do
     [ -f "$RELEASE/$f" ] || refuse "this is not a Talus release ($f is missing from it)."
   done
-  NEW_PIN="$(api_pin "$RELEASE")"; OLD_PIN="$(api_pin "$INSTALL")"
+  NEW_PIN="$(api_pin "$RELEASE")"
   [ -n "$NEW_PIN" ] || refuse "this is not a Talus release (its docker-compose.yml names no api image by digest)."
   OLD_VER="$(json_version "$INSTALL")"; NEW_VER="$(json_version "$RELEASE")"
   [ -n "$NEW_VER" ] || refuse "this is not a Talus release (its version cannot be read)."
@@ -573,6 +837,13 @@ part2() {
     say "  release: $NEW_VER  (unpacked at $RELEASE)"
   fi
   say "  from $OLD_VER to $NEW_VER"
+  # Putting a release in place removes everything in the install folder that is not the release's or the
+  # server's own settings. A release unpacked in there would remove itself while it is being copied.
+  case "$(real "$RELEASE")/" in
+    "$(real "$INSTALL")"/*) refuse "the new release is unpacked inside the install folder, and the upgrade replaces what is in that folder. Move it out first, and run it from there:
+      mv $RELEASE $(dirname "$INSTALL")/talus-$NEW_VER
+      sudo $(dirname "$INSTALL")/talus-$NEW_VER/scripts/talus-upgrade.sh --install-dir $INSTALL" ;;
+  esac
 
   # The server as it is now.
   step "The server must pass its own check first"
@@ -591,6 +862,7 @@ part2() {
   CFG="$(dc config --format json 2>/dev/null)"
   PROJECT="$(printf '%s' "$CFG" | jq -r '.name // empty' 2>/dev/null)"
   [ -n "$PROJECT" ] || refuse "docker compose could not read this install's configuration."
+  SERVER="$(server_now)"
   HEAD_DB="$(db_head)"; HEAD_NEW="$(tree_head "$RELEASE")"
   for h in "$HEAD_DB" "$HEAD_NEW"; do
     case "$h" in
@@ -637,7 +909,7 @@ except Exception: pass' "$PLUS")"
     if docker image inspect "$ref" >/dev/null 2>&1; then continue; fi
     say "  fetching $ref"
     docker pull -q "$ref" >/dev/null 2>&1 \
-      || refuse "could not fetch $ref. The usual causes: this server cannot reach the registry (proxy, egress filter, no internet), or the registry wants a sign-in (docker login ghcr.io)."
+      || refuse "could not fetch $ref. The usual causes: this server cannot reach the registry (proxy, egress filter, no internet), or the registry wants a sign-in (sudo docker login ghcr.io)."
   done
   say "  every image the release names is on this server"
 
@@ -646,6 +918,11 @@ except Exception: pass' "$PLUS")"
   PGC="$(dc ps -q postgres 2>/dev/null | head -1)"
   HELPER_IMG="$(docker inspect --format '{{.Image}}' "$PGC" 2>/dev/null)"
   [ -n "$HELPER_IMG" ] || refuse "the database's container was not found."
+  # Every image of the installed release, its own and those the server's own settings name. A server can run
+  # with one missing, but from the first stop on it could not be started again, upgraded or not. So a missing
+  # one is fetched now, or the upgrade does not begin.
+  printf '%s' "$CFG" | images_in | sort -u > "$WORK/IMAGES"; FROM="$OLD_VER"
+  images_are_here || not_without_images
   : > "$WORK/VOLUMES"
   total_kb=0
   printf '%s' "$CFG" | jq -r '.volumes // {} | to_entries[] | "\(.key) \(.value.name)"' > "$WORK/volumes.all"
@@ -693,16 +970,29 @@ except Exception: pass' "$PLUS")"
     read -r ans || ans=""
     case "$ans" in y|Y|yes|YES|Yes) : ;; *) refuse "you answered no." ;; esac
   fi
+  # The question may have stood here for a week, and what was checked above is as old. So it is asked again
+  # what could have changed: another run, the server's release and settings, and its own check.
+  take_turn || refuse "another upgrade, or a way back, is running on this server now. Wait until it has ended, then run this again. What holds it can be seen with:  sudo fuser -v $LOCK"
+  no_other_upgrade || { rm -rf "$WORK"; exit 1; }
+  say "  checking the server once more before it is stopped"
+  [ "$(server_now)" = "$SERVER" ] || refuse "this server has changed: $(changed_says) Run this again, and it will check the server as it is."
+  images_are_here || not_without_images
+  out="$(cd "$INSTALL" && bash scripts/talus-doctor.sh 2>&1)" \
+    || { printf '%s\n' "$out" | grep -E '^  FAIL ' >&2; refuse "this server passed its check when this run began, and does not pass it now. The lines above say why. Put that right, then run this again."; }
+  signin_answers || refuse "the sign-in service answered when this run began, and does not answer now. Get sign-in working first, then run this again."
 
   {
     printf 'INSTALL=%q\nRELEASE=%q\nPLUS=%q\nFLAGS=%q\nGIT_REF=%q\n' "$INSTALL" "$RELEASE" "$PLUS" "$FLAGS" "$GIT_REF"
     printf 'OLD_VER=%q\nNEW_VER=%q\nHEAD_NEW=%q\nPROJECT=%q\nHELPER_IMG=%q\n' "$OLD_VER" "$NEW_VER" "$HEAD_NEW" "$PROJECT" "$HELPER_IMG"
-    printf 'HAS_PLUS=%q\nWITH_FILES=%q\nNO_ROLLBACK=%q\nUNPACKED_HERE=%q\n' "$HAS_PLUS" "$WITH_FILES" "$NO_ROLLBACK" "$UNPACKED_HERE"
+    printf 'HAS_PLUS=%q\nWITH_FILES=%q\nNO_ROLLBACK=%q\nUNPACKED_HERE=%q\nSERVER=%q\n' "$HAS_PLUS" "$WITH_FILES" "$NO_ROLLBACK" "$UNPACKED_HERE" "$SERVER"
   } > "$WORK/META"
   chmod 600 "$WORK/META"
   trap - INT TERM
-  launch --worker
-  exit $?
+  launch --worker; rc=$?
+  # Refused: what it says was shown, and nothing was changed. But never a folder that holds a copy: this
+  # window may have been suspended for a week, and the result it reads be that of a later run in there.
+  [ "$rc" -ne 1 ] || [ -e "$WORK/MANIFEST" ] || rm -rf "$WORK"
+  exit "$rc"
 }
 
 # ---------------------------------------------------------------------------------------------------
@@ -740,6 +1030,41 @@ needs_attention() {
   finish 4
 }
 
+# The same, when the copy itself cannot be used: nobody is sent back to it.
+no_way_back() { # <why>
+  set_state attention
+  echo
+  echo "RESULT: THIS SERVER NEEDS ATTENTION."
+  echo "  $1"
+  echo "  So the old release was not put back, and cannot be from this copy ($WORK). The way back is your backup (docs/dr-restore-runbook.md)."
+  echo "  This log: $LOG"
+  finish 4
+}
+
+# The detached part was started, and finds that it must not change anything.
+not_begun() { # <what did not happen> <why>
+  echo; echo "RESULT: $1 — nothing on this server was changed."
+  echo "  $2"
+  finish 1
+}
+
+# The old release is back, whole, and is not well. The copy has done its work, so nobody is sent to put it
+# back a second time: by the time they do, the server is in use.
+back_but_unwell() { # <what is wrong>
+  # The mark goes too: what it stood for is over, and an upgrade asks for a server that passes its check
+  # in any case, before its question and after.
+  rm -f "$MARK"
+  echo
+  echo "RESULT: RELEASE ${OLD_VER:-the old release} IS BACK ON THIS SERVER, AND THE SERVER NEEDS ATTENTION."
+  echo "  $1"
+  echo "  If the services are stopped, start them, in $INSTALL, with:  sudo docker compose --profile edge up -d"
+  echo "  Then check the server with:  sudo scripts/talus-doctor.sh"
+  echo "  The safety copy is still at $WORK. It has been put back, and is not needed to repair the server."
+  echo "  Putting it back again would lose everything entered from now on. Remove it when the check passes:  sudo rm -rf $WORK"
+  echo "  This log: $LOG"
+  finish 4
+}
+
 # Put the copy back and start the old release. Never interrupted: from here a request to stop is
 # ignored, because half a restore is the one state worse than either release.
 go_back() { # <why>
@@ -760,16 +1085,19 @@ go_back() { # <why>
   say "  the service states and logs of the release being replaced are kept at $WORK/failed/services.txt"
 
   # Everything that can refuse is asked first, while the services are still as they were, so that a
-  # refusal leaves the server running whatever it was running. The copy must hold every volume, and
-  # still be what was taken, before any service is removed or any volume is emptied.
-  docker image inspect "$HELPER_IMG" >/dev/null 2>&1 \
-    || needs_attention "The image used to copy volumes is no longer on this server, so nothing was put back and no service was stopped."
-  while read -r key name; do
-    want="$(sed -n "s/^volume $key $name //p" "$WORK/MANIFEST" | head -1)"
-    got=""; [ -d "$WORK/volumes/$key" ] && got="$(fingerprint "$WORK/volumes/$key")"
-    [ -n "$want" ] && [ "$got" = "$want" ] \
-      || needs_attention "The copy of $key is missing or no longer matches what was recorded when it was taken, so nothing was put back and no service was stopped."
-  done < "$WORK/VOLUMES"
+  # refusal leaves the server running whatever it was running. The images the old release starts from
+  # must be here, and the copy must hold every volume and still be what was taken, before any service
+  # is removed or any volume is emptied. Only what is known to be wrong stops it.
+  if [ "$CAN_GO_BACK" != "1" ]; then
+    as_left="So nothing was put back, and the server is as the failed upgrade left it."
+    # Docker may be starting again (an update of its own package does that), and that is no reason to give up.
+    i=0; until docker ps -q >/dev/null 2>&1 || [ "$i" -ge 60 ]; do sleep 2; i=$((i+1)); done
+    images_are_here || needs_attention "$WHY_NOT
+  $as_left"
+    [ -z "$CANNOT_TELL" ] || say "  $CANNOT_TELL"
+    copy_is_whole; case $? in 0) : ;; 1) no_way_back "$WHY_NOT" ;; *) needs_attention "$WHY_NOT
+  $as_left" ;; esac
+  fi
 
   ids="$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT")"
   # shellcheck disable=SC2086
@@ -789,33 +1117,40 @@ go_back() { # <why>
   say "  the install folder"
   rsync -a --delete --exclude "/$MARK_NAME" "$WORK/tree/" "$INSTALL/" \
     || needs_attention "Putting back the install folder failed."
+  # From here the old release is what this server has, whatever its check says.
+  set_state put-back
 
   step "Starting the old release"
-  dc up -d >/dev/null 2>&1 || dc up -d || needs_attention "The old release's services did not start."
+  dc up -d >/dev/null 2>&1 || dc up -d || back_but_unwell "The old release was put back, but its services did not start. The lines above say why."
   if ! doctor_until_ok 300; then
-    needs_attention "The old release was put back and started, but talus-doctor still reports the problems above."
+    back_but_unwell "The old release was put back and started, but talus-doctor still reports the problems above."
   fi
   rm -f "$MARK"
-  # The copy has just been put back whole, so it holds nothing the server does not. Keep the logs.
-  rm -rf "$WORK/tree" "$WORK/volumes" "$WORK/release"
+  # The copy has just been put back whole, so it holds nothing the server does not. Keep the logs. The word goes
+  # first: cut off while it is being removed, the copy is not whole any more and must not be offered again.
   set_state rolled-back
+  rm -rf "$WORK/tree" "$WORK/volumes" "$WORK/release"
 }
 
 worker() {
   WORK="$1"
   # shellcheck disable=SC1090,SC1091
   . "$WORK/META"
-  LOG="$WORK/upgrade.log"; MARK="$INSTALL/$MARK_NAME"
+  LOG="$WORK/upgrade.log"; MARK="$INSTALL/$MARK_NAME"; FROM="$OLD_VER"
   echo $$ > "$WORK/PID"
-  STOP=0
-  trap 'STOP=1; echo "(asked to stop: this step will finish, then the old release is put back)"' TERM INT
+  STOP=0; STARTED=0; CAN_GO_BACK=0; THEN="the old release is put back"
+  trap 'STOP=1; echo "(asked to stop: this step will finish, then $THEN)"' TERM INT
   trap '' HUP
   T0=$SECONDS
   say "talus-upgrade — $(date -u '+%Y-%m-%d %H:%M:%SZ') — $INSTALL — from ${OLD_VER:-?} to $NEW_VER"
 
+  # ---- asked once more, by the part that changes things. The mark is what makes it this run's turn.
+  no_other_upgrade || not_begun "NOT UPGRADED" "The lines above say why."
+  [ "$(server_now)" = "$SERVER" ] || not_begun "NOT UPGRADED" "It has changed: $(changed_says) Run this again."
+
   # ---- stop, and take the copy. Nothing is changed yet: a failure here only restarts the services.
   set_state copying
-  printf '%s\n' "$WORK" > "$MARK"
+  take_mark || { no_other_upgrade; not_begun "NOT UPGRADED" "$NO_MARK"; }
   undo_copying() { # <why>
     echo; echo "  $1"
     echo "  Nothing was changed. Removing what was copied, then starting the services again."
@@ -845,7 +1180,7 @@ worker() {
     else
       echo "  The services did not all start again. The lines above say why."
     fi
-    echo "  If the services are stopped, start them, in $INSTALL, with:  docker compose --profile edge up -d"
+    echo "  If the services are stopped, start them, in $INSTALL, with:  sudo docker compose --profile edge up -d"
     echo "  Then check the server with:  sudo scripts/talus-doctor.sh"
     echo "  What was copied has been removed. This log is all that is left of the attempt: $LOG  (remove it with: sudo rm -rf $WORK)"
     finish 4
@@ -877,14 +1212,24 @@ worker() {
   done < "$WORK/VOLUMES"
   chmod 600 "$WORK/MANIFEST"
   say "  the copy is at $WORK  ($(du -sh "$WORK" 2>/dev/null | cut -f1))"
+  # Put on the disk itself before the server is changed. Until then much of it is in memory only, and a power cut
+  # in the next half minute would leave a half upgraded server beside a copy that cannot be put back. Only the disk
+  # the copy is on; where the system cannot do this, the upgrade goes on without it.
+  sync -f "$WORK/MANIFEST" 2>/dev/null
   [ "$STOP" -eq 0 ] || undo_copying "Stopped at your request."
 
   # ---- from here the server is being changed: any failure puts the copy back.
   failed() { # <why>
-    if [ "$NO_ROLLBACK" = "1" ]; then
+    # --no-rollback keeps a failed release to be looked at. A request to stop that comes before the new
+    # release was started leaves nothing to look at, only a server with every service stopped, and nobody
+    # can have entered anything since the copy: so then the old release is put back all the same.
+    if [ "$NO_ROLLBACK" = "1" ] && { [ "$STARTED" -eq 1 ] || [ "$STOP" -eq 0 ]; }; then
       set_state attention
-      echo; echo "RESULT: THE NEW RELEASE FAILED, AND WAS LEFT AS IT IS (--no-rollback)."
+      if [ "$1" = "$ASKED_TO_STOP" ]; then echo; echo "RESULT: STOPPED, AND THE NEW RELEASE WAS LEFT AS IT IS (--no-rollback)."
+      else echo; echo "RESULT: THE NEW RELEASE FAILED, AND WAS LEFT AS IT IS (--no-rollback)."; fi
       echo "  $1"
+      [ -n "$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT")" ] \
+        || echo "  Every service is stopped, so nobody can use this server until the old release is put back or the new one is started."
       echo "  To put release ${OLD_VER:-the old release} back:  sudo bash $WORK/talus-upgrade.sh --rollback"
       echo "  This log: $LOG"
       finish 4
@@ -900,7 +1245,9 @@ worker() {
     finish 3
   }
 
+  ASKED_TO_STOP="Stopped at your request."
   set_state upgrading
+  sync "$WORK/STATE" 2>/dev/null
   step "Putting release $NEW_VER in place"
   if [ -n "${GIT_REF:-}" ]; then
     # A git checkout: every tracked file becomes the release's. Files git does not track (.env, the
@@ -909,7 +1256,7 @@ worker() {
       || failed "git could not check out the tag $GIT_REF."
     say "  done (git checkout of $GIT_REF)"
   else
-    own="$(owner_of "$INSTALL")"
+    own="$(owner_of "$(real "$INSTALL")")"      # the folder's, not that of a link it was reached by
     # The three excludes are the server's own files: its secrets and settings, the IP-mode overlay,
     # and the Talus+ fragment. Everything else becomes the release's.
     rsync -a --delete --chown="$own" --exclude "/.env" --exclude "/docker-compose.override.yml" \
@@ -917,21 +1264,22 @@ worker() {
       || failed "The new release's files could not be put in place."
     say "  done"
   fi
-  [ "$STOP" -eq 0 ] || failed "Stopped at your request."
+  [ "$STOP" -eq 0 ] || failed "$ASKED_TO_STOP"
 
+  STARTED=1; [ "$NO_ROLLBACK" != "1" ] || THEN="the new release is left as it is (--no-rollback)"
   step "Running the installer:  ./install.sh $FLAGS"
   # shellcheck disable=SC2086 — FLAGS is the installer's own flag list
   ( cd "$INSTALL" && ./install.sh $FLAGS ) </dev/null
   rc=$?
   [ "$rc" -eq 0 ] || failed "The installer ended with an error (exit $rc); its output is above."
-  [ "$STOP" -eq 0 ] || failed "Stopped at your request."
+  [ "$STOP" -eq 0 ] || failed "$ASKED_TO_STOP"
 
   if [ "$HAS_PLUS" = "1" ]; then
     step "Applying the Talus+ bundle"
     ( cd "$INSTALL" && bash scripts/talus-setup.sh --plus "$PLUS" ) </dev/null
     rc=$?
     [ "$rc" -eq 0 ] || failed "Applying the Talus+ bundle ended with an error (exit $rc); its output is above."
-    [ "$STOP" -eq 0 ] || failed "Stopped at your request."
+    [ "$STOP" -eq 0 ] || failed "$ASKED_TO_STOP"
   fi
 
   set_state checking
@@ -945,14 +1293,16 @@ worker() {
   run_id="$(docker inspect --format '{{.Image}}' "$(dc ps -q api 2>/dev/null | head -1)" 2>/dev/null)"
   [ -n "$want_id" ] && [ "$run_id" = "$want_id" ] || failed "The api is not running the image this release names."
   say "  the api runs the image the release names"
-  [ "$STOP" -eq 0 ] || failed "Stopped at your request."
+  [ "$STOP" -eq 0 ] || failed "$ASKED_TO_STOP"
 
   # ---- kept.
   rm -f "$MARK"
   set_state upgraded
   [ "$UNPACKED_HERE" = "1" ] && rm -rf "$WORK/release"
-  for d in "$(dirname "$INSTALL")/$(basename "$INSTALL")".upgrade-*; do
-    [ "$d" != "$WORK" ] || continue
+  # An older copy goes only while this run's own is there: one way back is always kept.
+  this="$(real "$WORK")"
+  [ -n "$this" ] && [ -d "$WORK/volumes" ] && copy_is_ours "$WORK" "$INSTALL" && work_folders "$INSTALL" | while IFS= read -r d; do
+    [ "$d" != "$this" ] || continue
     if copy_is_ours "$d" "$INSTALL"; then rm -rf "$d" && say "  removed the copy from the upgrade before this one: $d"; fi
   done
   echo
@@ -971,7 +1321,7 @@ worker() {
 # ---------------------------------------------------------------------------------------------------
 
 part2_rollback() {
-  WORK="" INSTALL="" YES=0
+  WORK="" INSTALL="" YES=0 NO_ROLLBACK=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --work) WORK="$2"; shift 2 ;;
@@ -983,56 +1333,105 @@ part2_rollback() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --yes) YES=1; shift ;;
-      --install-dir) shift 2 ;;
+      # WORK is the safety copy here, so nothing is cleared away.
+      --install-dir) [ $# -ge 2 ] || { echo "--install-dir needs a folder" >&2; exit 2; }; shift 2 ;;
       *) echo "talus-upgrade: unknown option with --rollback: $1" >&2; exit 2 ;;
     esac
   done
   LOG="$WORK/rollback.log"; MARK="$INSTALL/$MARK_NAME"
   copy_is_ours "$WORK" "$INSTALL" || { echo "talus-upgrade: $WORK is not a safety copy of $INSTALL" >&2; exit 1; }
-  if work_is_running "$WORK"; then
-    echo "talus-upgrade: an upgrade or a way back is running now. Follow it with:  tail -f $LOG" >&2; exit 1
-  fi
-  STATE="$(cat "$WORK/STATE" 2>/dev/null)"
+  if work_is_running "$WORK"; then running_says "$WORK"; exit 1; fi
+  STATE="$(state_of "$WORK")"
   FROM="$(sed -n 's/^from_version=//p' "$WORK/MANIFEST")"; TO="$(sed -n 's/^to_version=//p' "$WORK/MANIFEST")"
   TAKEN="$(sed -n 's/^taken=//p' "$WORK/MANIFEST")"
   case "$STATE" in
-    rolled-back|not-started) echo "talus-upgrade: release ${FROM:-the old release} was already put back from this copy; there is nothing to do." >&2; exit 1 ;;
-    upgraded|upgrading|checking|going-back|attention) : ;;
-    *) echo "talus-upgrade: the copy at $WORK was never completed (its state is '${STATE:-none}'), so it cannot be put back. If the services are stopped, start them with: docker compose --profile edge up -d" >&2; exit 1 ;;
+    # A notice that a power cut left beside a copy that is used up stands for nothing any more.
+    rolled-back|not-started) [ "$(mark_names)" != "$WORK" ] || rm -f "$MARK"
+      echo "talus-upgrade: release ${FROM:-the old release} was already put back from this copy; there is nothing to do." >&2; exit 1 ;;
+    upgraded|upgrading|checking|going-back|put-back|attention) : ;;
+    *) echo "talus-upgrade: the copy at $WORK was never completed (its state is '${STATE:-none}'), so it cannot be put back. If the services are stopped, start them with: sudo docker compose --profile edge up -d" >&2; exit 1 ;;
   esac
   for t in docker jq rsync setsid; do command -v "$t" >/dev/null 2>&1 || { echo "talus-upgrade: $t is needed and was not found" >&2; exit 1; }; done
+
+  # Asked before the question, while a refusal still changes nothing: without these the old release
+  # cannot start, and everything entered since would be gone for nothing.
+  HELPER_IMG="$(sed -n 's/^helper_image=//p' "$WORK/MANIFEST")"; WHY_NOT=""
+  images_are_here || { echo >&2; echo "REFUSED — nothing on this server was changed." >&2; echo "  $WHY_NOT" >&2; echo "  When that is put right, run this again." >&2; exit 1; }
+  SEEN="$(release_on) $STATE $(mark_now)"; export SEEN
 
   step "Going back to release ${FROM:-the old release}"
   say "  The copy was taken $TAKEN, before the upgrade to $TO, and is at $WORK."
   say "  It puts back the databases, sign-in, permissions and the install folder exactly as they were then."
-  if [ "$STATE" = "upgraded" ]; then
-    say "  EVERYTHING ENTERED SINCE THEN WILL BE LOST: edits, new layers and maps, new accounts, shares."
-    if [ "$(sed -n 's/^with_files=//p' "$WORK/MANIFEST")" = "1" ]; then
-      say "  Stored files (photos, rasters, backups) go back to the copy as well."
-    else
-      say "  Stored files are not in the copy: a file added since stays on disk, a file deleted since stays deleted."
-    fi
-    say "  The newer release is not copied first. If you might want it again, take a backup before going on."
+  if [ "$STATE" = "put-back" ]; then
+    say "  Release ${FROM:-the old release} is already back on this server: this copy was put back once, and the server was not"
+    say "  seen to pass its check then. Going on puts the same copy back once more."
   fi
+  # Said whatever state the copy is in. Only the state "upgraded" says that the new release was kept, but a
+  # server can have been in use after any of the others: repaired by hand, restarted during its check, or
+  # on the old release that was already put back.
+  FILES="$(sed -n 's/^with_files=//p' "$WORK/MANIFEST")"; but=""; [ "$FILES" != "1" ] || but=" but the backups made since"
+  say "  EVERYTHING ENTERED SINCE THEN WILL BE LOST: edits, new layers and maps, new accounts, shares."
+  [ "$STATE" = "upgraded" ] || say "  (If nobody has entered anything since then, nothing is lost$but.)"
+  if [ "$FILES" = "1" ]; then
+    say "  Stored files go back to the copy as well: every photo, raster and BACKUP added to this server since then is deleted."
+    if [ -f "$INSTALL/compose.plus.fragment.yml" ] || [ -f "$WORK/tree/compose.plus.fragment.yml" ]; then
+      say "  The Talus+ license is among the stored files: one added since then must be added again afterwards."
+    fi
+    say "  What is on this server now is not copied first. If you might want it again, take a backup before going on, and"
+    say "  keep it off this server, or it is deleted with the rest. In Admin -> Backups & recovery, either set a Destination"
+    say "  off this server and then press Back up now, or press Back up now and then Download (that saves the databases, not"
+    say "  the photos and rasters)."
+  else
+    say "  Stored files are not in the copy: a file added since stays on disk, a file deleted since stays deleted."
+    say "  What is on this server now is not copied first. If you might want it again, take a backup before going on."
+    say "  Afterwards that backup is not listed in Admin -> Backups & recovery, because the list goes back too. Its files are"
+    say "  still where your backups go: the folder talus-backups on the storage volume, unless you set another destination."
+  fi
+  [ -z "$CANNOT_TELL" ] || say "  $CANNOT_TELL"
   if [ "$YES" -ne 1 ]; then
     [ -t 0 ] || { echo "talus-upgrade: not run at a terminal; add --yes to go ahead without the question" >&2; exit 1; }
     printf '\nType the word  back  to go ahead: '
     read -r ans || ans=""
     [ "$ans" = "back" ] || { echo "Nothing was changed."; exit 1; }
   fi
-  printf '%s\n' "$WORK" > "$MARK"
+  # The question may have stood here for a week.
+  take_turn || { echo "talus-upgrade: an upgrade, or another way back, is running on this server now. This run changed nothing. What holds it can be seen with:  sudo fuser -v $LOCK" >&2; exit 1; }
+  as_seen || { echo >&2; echo "REFUSED — nothing on this server was changed." >&2; echo "  $NOT_AS_SEEN" >&2; exit 1; }
   launch --worker-rollback
   exit $?
 }
+
+# Is everything still as it was when the question was asked: the copy whole and in the same state, the same
+# release on the server, and no other run's mark? Another run may have gone back or upgraded since, and the
+# copy may be used up or gone.
+NOT_AS_SEEN="Another upgrade or way back has changed this server or the safety copy since this run looked at them. Run it again to see what there is to go back to now."
+as_seen() {
+  copy_is_ours "$WORK" "$INSTALL" && [ -d "$WORK/volumes" ] || return 1
+  [ "$(release_on) $(state_of "$WORK") $(mark_now)" = "${SEEN:-}" ] || return 1
+  case "$(mark_now)" in none|empty|"$WORK") return 0 ;; *) return 1 ;; esac
+}
+mark_now() { if [ -f "$MARK" ]; then m="$(mark_names)"; printf '%s' "${m:-empty}"; else printf none; fi; }
 
 worker_rollback() {
   WORK="$1"
   # shellcheck disable=SC1090,SC1091
   . "$WORK/META"
-  LOG="$WORK/rollback.log"; MARK="$INSTALL/$MARK_NAME"
-  echo $$ > "$WORK/PID"
+  LOG="$WORK/rollback.log"; MARK="$INSTALL/$MARK_NAME"; FROM="$OLD_VER"
+  echo $$ > "$WORK/PID"; CAN_GO_BACK=0
   trap '' TERM INT HUP
   say "talus-upgrade --rollback — $(date -u '+%Y-%m-%d %H:%M:%SZ') — $INSTALL — back to ${OLD_VER:-the old release}"
+  as_seen || not_begun "NOT PUT BACK" "$NOT_AS_SEEN"
+  # Asked before the mark is written and the state changed, so that a refusal leaves both as they were.
+  images_are_here || not_begun "NOT PUT BACK" "$WHY_NOT"
+  copy_is_whole; case $? in
+    0) : ;;
+    1) not_begun "NOT PUT BACK" "$WHY_NOT The way back is your backup (docs/dr-restore-runbook.md), unless what is missing was only moved out of the copy: then put it back there and run this again." ;;
+    *) not_begun "NOT PUT BACK" "$WHY_NOT Check that Docker is running, then run this again." ;;
+  esac
+  CAN_GO_BACK=1
+  # The mark of an upgrade that did not finish names this copy already, and stays. An empty one goes.
+  [ -s "$MARK" ] || rm -f "$MARK"
+  [ "$(mark_names)" = "$WORK" ] || take_mark || not_begun "NOT PUT BACK" "$NO_MARK"
   go_back "asked for with --rollback"
   echo
   echo "RESULT: PUT BACK — this server is on release ${OLD_VER:-the old release}, as it was when the copy was taken."

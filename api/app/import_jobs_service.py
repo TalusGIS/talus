@@ -1169,12 +1169,11 @@ async def _mark_failed(conn: AsyncConnection, job_id: str, reason: str) -> None:
 async def process_job(conn: AsyncConnection, job: dict[str, Any]) -> None:
     """Parse the staged file in batches through the E4 machinery. Never raises — a bad job
     is marked failed with an honest first line; the loop lives on (the worker discipline)."""
-    from psycopg import errors as pg_errors
     from psycopg import sql
     from psycopg.types.json import Jsonb
 
     from .audit_context import set_audit_context
-    from .layer_props import PropsError, active_field_defs, as_text, validate_props
+    from .layer_props import ROW_REFUSALS, PropsError, active_field_defs, as_text, format_rules, validate_props, wrong_format
     from .routers.layer_features import _ingest_geom_expr, _slot_table, _storage_srid
     from .routers.layer_fields import _sanitize_key
 
@@ -1247,6 +1246,17 @@ async def process_job(conn: AsyncConnection, job: dict[str, Any]) -> None:
             nonlocal inserted, failed, processed
             if not batch:
                 return True
+            # Which rows break a format rule is asked of the database once for the batch. Left to the insert, one
+            # such row would cost the whole batch a second writing, row by row.
+            rules: list[tuple[str, str, str]] = []
+            of_row: list[dict[str, Any]] = []
+            for r in batch:
+                if r["error"] is None:
+                    mine = format_rules(field_defs, r["props"])
+                    rules += mine
+                    of_row += [r] * len(mine)
+            for n, reason in (await wrong_format(conn, rules)).items():
+                of_row[n]["error"] = f"{of_row[n]['error']}; {reason}" if of_row[n]["error"] else reason
             valid: list[dict[str, Any]] = []
             for r in batch:
                 if r["error"] is not None:
@@ -1273,7 +1283,7 @@ async def process_job(conn: AsyncConnection, job: dict[str, Any]) -> None:
                 if params:
                     try:
                         await cur.executemany(query, params)
-                    except (pg_errors.CheckViolation, pg_errors.InternalError_, pg_errors.DataError):
+                    except ROW_REFUSALS:
                         # fall back ROW-PER-TRANSACTION so one bad row costs one verdict, not
                         # the batch — and prior good rows survive (audit GUCs are txn-local,
                         # so the context is re-set inside every row's transaction).
@@ -1285,11 +1295,11 @@ async def process_job(conn: AsyncConnection, job: dict[str, Any]) -> None:
                                     await cur2.execute(query, p)
                                 await conn.commit()
                                 inserted += 1
-                            except (pg_errors.CheckViolation, pg_errors.InternalError_, pg_errors.DataError) as re:
+                            except ROW_REFUSALS as re:
                                 await conn.rollback()
                                 failed += 1
                                 if len(samples) < settings.import_error_sample_max:
-                                    samples.append({"row": r["row"], "reason": str(re).splitlines()[0][:200]})
+                                    samples.append({"row": r["row"], "reason": str(re).splitlines()[0].removeprefix("layer_fields: ")[:200]})
                         processed += len(batch)
                         async with conn.cursor() as cur3:
                             await cur3.execute(

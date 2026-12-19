@@ -29,6 +29,7 @@ from .refused_request import request_refused
 from .ratelimit import AnonRateLimitMiddleware
 from .security_headers import SecurityHeadersMiddleware
 from .storage import get_media_storage, get_raster_storage
+from .upstream_client import close_upstream_clients
 from .routers import (
     attachments,
     backups,
@@ -176,6 +177,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         pass
     finally:
         await close_pool()
+        await close_upstream_clients()
 
 
 app = FastAPI(

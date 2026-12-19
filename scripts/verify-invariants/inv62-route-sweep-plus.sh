@@ -137,5 +137,6 @@ done < "$ROUTES"
 
 sw_report inv62
 tv_partial_report
-if [ "$SW_FAIL" -eq 0 ]; then echo "inv62: PASS"; exit 0; fi
+# nearly every route here refuses before its own code runs, so nearly every answer must be a refusal
+if [ "$SW_FAIL" -eq 0 ] && sw_enough inv62 90; then echo "inv62: PASS"; exit 0; fi
 echo "inv62: FAIL"; exit 1

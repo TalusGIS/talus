@@ -3,11 +3,17 @@ data-owner-independence arc (decision-owner-defined-fields.md), extended for con
 decision-constraint-rules.md).
 
 The friendly half of the V044/V048 enforcement: it rejects unknown keys, type-mismatched values, AND the
-declarative constraints (range/length/pattern) with clear per-field messages BEFORE the write. Kept
+declarative constraints (range/length) with clear per-field messages BEFORE the write. Kept
 deliberately THIN — it mirrors the generic trigger `assets.fn_validate_layer_props`, which stays the
 DB-authoritative belt and owns DEFAULTS + REQUIRED + the holistic guarantee. Anything the app misses still
 fails closed at the trigger; `map_props_check_violation` surfaces that as a clean 422. Mirror the trigger's
 rules — keep the two in lockstep (see V044/V048).
+
+A field's PATTERN is never matched here. Python's matcher tries every way a pattern can divide a value, and a
+short pattern with a short value that does not fit can keep it busy for hours, with no way to stop it; the
+api is one process, so nobody else is answered meanwhile. PostgreSQL's matcher does not work that way, and
+its trigger applies the pattern on every write. A door that must know before it writes (one that counts bad
+rows, or previews) asks the database: `format_rules` and `wrong_format`.
 
 A date-and-time field (V123) is the one type this check also CONVERTS: the database stores one spelling
 (`YYYY-MM-DDTHH:MM:SSZ`, UTC) and refuses any other, so a value arriving in another ISO spelling is
@@ -15,7 +21,6 @@ rewritten to that one in the dict the caller passed. Every write door calls this
 that same dict, so every door converts the same way, and a door added later cannot forget to.
 """
 import json
-import re
 from dataclasses import dataclass
 from datetime import date, tzinfo
 from typing import Any
@@ -32,6 +37,14 @@ class PropsError(Exception):
     def __init__(self, errors: list[str]):
         self.errors = errors
         super().__init__("; ".join(errors))
+
+
+# What the database raises when it refuses one row for what the row holds: a rule of the layer, a value
+# or a shape it cannot take, or a record past a limit of its own, such as over a megabyte of words for
+# the search index. A job that writes many rows counts such a row as refused and goes on. The last is
+# named by itself and not by its family, which is also where a full disk is reported: that is no fault
+# of the row, and has to stop the job.
+ROW_REFUSALS = (pg_errors.CheckViolation, pg_errors.DataError, pg_errors.InternalError_, pg_errors.ProgramLimitExceeded)
 
 
 @dataclass(frozen=True)
@@ -80,7 +93,7 @@ _TYPE_RULES: dict[str, tuple] = {
 
 
 def _check_constraints(key: str, dtype: str, value: Any, c: dict) -> list[str]:
-    """Mirror the V048 trigger's range/length/pattern branches for a single (already type-valid) value.
+    """Mirror the V048 trigger's range and length branches for a single (already type-valid) value.
     Returns friendly per-field messages (may be empty). Only keys relevant to `dtype` are read."""
     errs: list[str] = []
     if dtype == "number":
@@ -106,13 +119,7 @@ def _check_constraints(key: str, dtype: str, value: Any, c: dict) -> list[str]:
             errs.append(f"field '{key}' must be at least {c['minLength']} characters")
         if "maxLength" in c and len(value) > c["maxLength"]:
             errs.append(f"field '{key}' must be at most {c['maxLength']} characters")
-        pat = c.get("pattern")
-        if pat:
-            try:
-                if re.search(pat, value) is None:  # stored pattern is anchored at author time
-                    errs.append(f"field '{key}' does not match the required format")
-            except re.error:
-                pass  # a non-Python-compilable pattern still fails closed at the trigger
+        # `pattern` is not checked here: see `format_rules`.
     return errs
 
 
@@ -160,8 +167,41 @@ def validate_props(defs: dict[str, FieldDef], props: dict[str, Any], *, zone: tz
         raise PropsError(errors)
 
 
+def format_rules(defs: dict[str, FieldDef], props: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """(field, value, pattern) for each value that has a pattern to match, for `wrong_format`."""
+    return [
+        (key, value, defs[key].constraints["pattern"])
+        for key, value in props.items()
+        if isinstance(value, str) and key in defs and (defs[key].constraints or {}).get("pattern")
+    ]
+
+
+def _is_storable(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return "\x00" not in text
+
+
+async def wrong_format(conn: AsyncConnection, rules: list[tuple[str, str, str]]) -> dict[int, str]:
+    """Which of these values do not match their pattern, by place in the list, each with what to say. One question
+    to the database however many there are, asked with the operator the trigger uses. A value the database cannot
+    hold as text (a NUL, or half of a character written as two) is said to be of the wrong format too."""
+    unfit = {i for i, (_f, value, _p) in enumerate(rules) if not _is_storable(value)}
+    asked = [i for i in range(len(rules)) if i not in unfit]
+    if asked:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                "SELECT n FROM unnest(%s::int[], %s::text[], %s::text[]) AS t(n, value, pattern) WHERE value !~ pattern",
+                (asked, [rules[i][1] for i in asked], [rules[i][2] for i in asked]),
+            )
+            unfit |= {row[0] for row in await cur.fetchall()}
+    return {i: f"field '{rules[i][0]}' does not match the required format" for i in sorted(unfit)}
+
+
 def map_props_check_violation(e: pg_errors.CheckViolation) -> HTTPException:
     """Translate the trigger's check_violation (the defaults/required/holistic backstop) into a clean
-    422 carrying its friendly message (e.g. 'layer_fields: field "x" is required')."""
-    msg = (getattr(e.diag, "message_primary", None) or str(e)).strip()
+    422 carrying its friendly message (e.g. 'field "x" is required'), without the trigger's own prefix."""
+    msg = (getattr(e.diag, "message_primary", None) or str(e)).strip().removeprefix("layer_fields: ")
     return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=msg)

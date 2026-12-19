@@ -78,6 +78,8 @@ class _FakeCursor:
             self._rows = [(k, f["type"], None, None, False, None,
                            f["calc"] if whole else (f["calc"] or {}).get("op"))
                           for k, f in layer.fields.items() if f["active"]]
+        elif query.startswith("SELECT EXISTS (SELECT 1 FROM platform.web_sources"):
+            self._rows = [(False,)]  # an ordinary layer, kept up to date from nowhere
         elif query.startswith("UPDATE platform.layer_fields SET calc = "):
             self._conn.writes.append(("calc", params["calc"]))
             self._rows = [{"id": params["id"], "field_key": "x", "label": "X", "data_type": "text",

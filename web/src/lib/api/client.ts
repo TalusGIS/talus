@@ -3907,7 +3907,8 @@ export async function deleteExport(accessToken: string, id: string): Promise<voi
  * Save an export's archive. An archive can be many gigabytes, far more than a page can hold in
  * memory, so it is not fetched by this page at all. The server is asked (signed in) for a link that
  * works once, for a minute, and the browser is pointed at it and saves the file its own way, with
- * its own progress and resume. The link is used at once and never shown or stored.
+ * its own progress. The link is used at once and never shown or stored. Because it works once, a
+ * download that breaks off cannot be resumed: Download is pressed again and the file starts over.
  */
 export async function downloadExport(accessToken: string, id: string): Promise<void> {
   const res = await fetch(`${API_BASE_URL}/admin/export-jobs/${encodeURIComponent(id)}/download-link`, {
@@ -5349,6 +5350,8 @@ export interface WebSource {
   keyField: string | null
   canBeEmpty: boolean
   schedule: WebSourceSchedule
+  /** True when the source's own times are read in the schedule's zone, so another zone would change them. */
+  timesReadInZone: boolean
   nextRunAt: string | null
   /** Set by a failed refresh or a pause (the layer keeps its last good copy); cleared by the next success. */
   staleSince: string | null

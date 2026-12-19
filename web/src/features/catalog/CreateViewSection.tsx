@@ -8,10 +8,8 @@ import {
   fetchMyLayers,
   fetchViewSourceColumns,
   httpNote,
-  listCustomFields,
 } from '@/lib/api'
 import type {
-  CustomField,
   JoinTableColumnsResponse,
   MyLayer,
   ViewFilterInput,
@@ -19,6 +17,8 @@ import type {
   ViewJoinInput,
   ViewSourceColumn,
 } from '@/lib/api'
+import ReadFailed from '@/components/ReadFailed'
+import { readFault } from '@/lib/readFault'
 
 /**
  * Talus 38 — the "Create view" builder, mounted as the **Views** tab of a layer's Manage dialog
@@ -78,7 +78,8 @@ export default function CreateViewSection({
   const sourceName = source.displayName ?? source.id
 
   const [columns, setColumns] = useState<ViewSourceColumn[] | null>(null)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null) // why the last read failed; cleared by the next good one
+  const [attempt, setAttempt] = useState(0) // raised by Try again
 
   const [title, setTitle] = useState(`${sourceName} (view)`)
   const [color, setColor] = useState(PALETTE[0])
@@ -94,7 +95,6 @@ export default function CreateViewSection({
   // --- join a table (V080, optional). Lazy: nothing fetched until the author opts in. ---
   const [joinEnabled, setJoinEnabled] = useState(false)
   const [joinTables, setJoinTables] = useState<MyLayer[] | null>(null)
-  const [sourceFields, setSourceFields] = useState<CustomField[]>([])
   const [joinTableId, setJoinTableId] = useState('')
   const [joinCols, setJoinCols] = useState<JoinTableColumnsResponse | null>(null)
   const [joinError, setJoinError] = useState<string | null>(null)
@@ -114,22 +114,15 @@ export default function CreateViewSection({
       .then((res) => {
         if (cancelled) return
         setJoinTables(res.layers.filter((l) => l.geomType === 'none' && l.canManage))
+        setJoinError(null)
       })
       .catch(() => {
         if (!cancelled) setJoinError('Couldn’t load your tables')
       })
-    // The layer-side key may also be an owner-defined field; built-ins simply have none.
-    listCustomFields(source.id, accessToken)
-      .then((res) => {
-        if (!cancelled) setSourceFields(res.fields.filter((f) => f.active))
-      })
-      .catch(() => {
-        if (!cancelled) setSourceFields([])
-      })
     return () => {
       cancelled = true
     }
-  }, [joinEnabled, joinTables, source.id, accessToken])
+  }, [joinEnabled, joinTables, accessToken])
 
   const loadedFor = useRef<string | null>(null)
   useEffect(() => {
@@ -163,16 +156,16 @@ export default function CreateViewSection({
     }
   }, [joinTableId, accessToken, joinTables])
 
-  // Every join-side option carries (value, label) — physical columns as-is, field keys labeled.
-  // The columns list now carries the source's owner-defined fields too (`field: true`); the
-  // sourceFields fetch stays the labeled authority here, so skip them in the cols half.
-  const layerKeyOptions = useMemo(() => {
-    const cols = (columns ?? [])
-      .filter((c) => !c.geometry && !c.field)
-      .map((c) => ({ value: c.name, label: c.name }))
-    const fields = sourceFields.map((f) => ({ value: f.fieldKey, label: `${f.fieldKey} (${f.label})` }))
-    return [...cols, ...fields]
-  }, [columns, sourceFields])
+  // Every join-side option carries (value, label) — physical columns as-is, field keys labeled. The
+  // layer's own fields come with its columns, which this tab has read before it shows anything, so the
+  // list cannot lack them because another answer came first.
+  const layerKeyOptions = useMemo(
+    () =>
+      (columns ?? [])
+        .filter((c) => !c.geometry)
+        .map((c) => ({ value: c.name, label: c.field && c.label ? `${c.name} (${c.label})` : c.name })),
+    [columns],
+  )
   const tableKeyOptions = useMemo(() => {
     if (joinCols === null) return []
     return [
@@ -204,16 +197,17 @@ export default function CreateViewSection({
     let cancelled = false
     fetchViewSourceColumns(source.id, accessToken)
       .then((res) => {
-        if (!cancelled) setColumns(res.columns)
+        if (cancelled) return
+        setColumns(res.columns)
+        setLoadError(null)
       })
       .catch((err) => {
-        if (!cancelled)
-          setLoadError(err instanceof ApiError ? `Couldn’t load columns (${httpNote(err)})` : 'Couldn’t load columns')
+        if (!cancelled) setLoadError(readFault(err))
       })
     return () => {
       cancelled = true
     }
-  }, [source.id, accessToken])
+  }, [source.id, accessToken, attempt])
 
   const autoColumns = useMemo(() => (columns ?? []).filter((c) => c.auto), [columns])
   // The pickable columns in the chosen order (name A–Z or the source's ordinal order).
@@ -308,11 +302,15 @@ export default function CreateViewSection({
     }
   }
 
-  if (loadError !== null) return <p className="sign-form__error">{loadError}</p>
-  if (columns === null) return <p className="modal__muted">Loading columns…</p>
+  // Columns already read stay, with the half-made view below them, when a later read fails.
+  const readFailed = loadError !== null && (
+    <ReadFailed what="The columns" why={loadError} stale={columns !== null} onRetry={() => { setLoadError(null); setAttempt((n) => n + 1) }} />
+  )
+  if (columns === null) return readFailed || <p className="modal__muted">Loading columns…</p>
 
   return (
     <>
+      {readFailed}
       <section className="modal__section">
         <p className="modal__muted">
           Create a sanitized, read-only view of “{sourceName}” — choose what it exposes, then share it

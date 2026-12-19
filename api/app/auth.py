@@ -210,17 +210,29 @@ async def _user_from_db(conn: AsyncConnection, user_id: UUID) -> User | None:
 
 async def _touch_last_seen(conn: AsyncConnection, user_id: UUID) -> None:
     """Best-effort, THROTTLED 'last seen' stamp for an authenticated principal. Updates at most once
-    per hour per user (no-op via the WHERE clause otherwise), so it's cheap on the auth hot path.
-    Powers the Admin → Users 'Pending = never signed in' metric (last_seen_at IS NULL) and a future
-    last-active display. NON-CRITICAL: any failure rolls back and logs — it must never fail the
-    request that triggered it."""
+    per hour per user. Powers the Admin → Users 'Pending = never signed in' metric (last_seen_at IS
+    NULL) and a future last-active display. NON-CRITICAL: any failure rolls back and logs — it must
+    never fail the request that triggered it.
+
+    It looks before it writes, and writes only when the hour is up. An UPDATE that changes no row still
+    has to wait for whoever holds the table, and everyone's request comes through here: while a new
+    layer is being made (its rows refer to the people in this table), each of them would wait, holding
+    a database connection. Reading waits for none of that, and the write gives up after a moment."""
     try:
         async with conn.cursor() as cur:
             await cur.execute(
-                "UPDATE platform.users SET last_seen_at = now() "
-                "WHERE id = %s AND (last_seen_at IS NULL OR last_seen_at < now() - interval '1 hour')",
+                "SELECT last_seen_at IS NULL OR last_seen_at < now() - interval '1 hour' "
+                "FROM platform.users WHERE id = %s",
                 (str(user_id),),
             )
+            row = await cur.fetchone()
+            if row is not None and row[0]:
+                await cur.execute("SET LOCAL lock_timeout = '200ms'")
+                await cur.execute(
+                    "UPDATE platform.users SET last_seen_at = now() "
+                    "WHERE id = %s AND (last_seen_at IS NULL OR last_seen_at < now() - interval '1 hour')",
+                    (str(user_id),),
+                )
         await conn.commit()
     except Exception as exc:  # noqa: BLE001 — non-critical side effect; never break auth
         log.warning("last_seen_touch_failed", user_id=str(user_id), detail=str(exc))

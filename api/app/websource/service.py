@@ -209,6 +209,9 @@ def _source_dict(r: tuple, last_run: dict[str, Any] | None) -> dict[str, Any]:
         "id": str(r[0]), "targetLayerId": r[1], "targetLayerName": r[2], "kind": r[3], "url": r[4], "host": r[5],
         "port": r[6], "fieldCount": len(r[7] or []), "keyKind": r[8], "keyField": r[9], "canBeEmpty": bool(r[10]),
         "schedule": {"kind": r[12], "hour": r[13], "minutes": r[14], "timezone": r[11]}, "nextRunAt": _iso(r[15]),
+        # Whether the source's zone is more than the clock its hour is on: a GeoJSON time with no zone of
+        # its own is read in it, so changing it changes values. An ArcGIS time is a count from a fixed moment.
+        "timesReadInZone": r[3] == "geojson" and any(f.get("dataType") == "datetime" for f in r[7] or []),
         "staleSince": _iso(r[16]), "lastSuccessAt": _iso(r[17]), "lastError": r[18],
         "paused": bool(r[18] and r[18].startswith(PAUSED)),
         "ownerId": str(r[19]), "ownerName": r[20], "createdAt": _iso(r[21]), "lastRun": last_run,
@@ -1031,7 +1034,6 @@ async def process_run(conn: AsyncConnection, run: dict[str, Any], *, transport: 
             log.warning("web_source_run_mark_failed", run_id=run_id, exc_info=True)
 
 
-_DB_REFUSALS = (pg_errors.CheckViolation, pg_errors.DataError, pg_errors.InternalError_)
 _STATE_INSERT = ("INSERT INTO platform.web_source_rows (source_id, source_key, row_id, row_hash, seen_run_id) "
                  "VALUES (%s, %s, %s, %s, %s)")
 _STATE_UPDATE = "UPDATE platform.web_source_rows SET row_hash = %s, seen_run_id = %s WHERE source_id = %s AND source_key = %s"
@@ -1062,7 +1064,7 @@ async def _apply(conn: AsyncConnection, pconn: AsyncConnection, fetcher: reader.
     it, and when a refused feature cannot be told apart from the ones that seem to have gone, the
     run stops and nothing changes."""
     from ..audit_context import set_audit_context
-    from ..layer_props import PropsError, validate_props
+    from ..layer_props import ROW_REFUSALS, PropsError, validate_props
     from ..routers.layer_features import _ingest_geom_expr, _slot_table
 
     tbl = _slot_table(layer_id)
@@ -1152,7 +1154,7 @@ async def _apply(conn: AsyncConnection, pconn: AsyncConnection, fetcher: reader.
                     inserted += len(new)
                     updated += len(changed)
                     return
-                except _DB_REFUSALS:
+                except ROW_REFUSALS:
                     pass
                 for kind, key, digest, params, row_no in ops:
                     try:
@@ -1167,8 +1169,8 @@ async def _apply(conn: AsyncConnection, pconn: AsyncConnection, fetcher: reader.
                             inserted += 1
                         else:
                             updated += 1
-                    except _DB_REFUSALS as exc:
-                        note(row_no, str(exc).splitlines()[0])
+                    except ROW_REFUSALS as exc:
+                        note(row_no, str(exc).splitlines()[0].removeprefix("layer_fields: "))
                         if kind == "changed":
                             kept += 1               # the savepoint undid it: the last good row stands
                         else:

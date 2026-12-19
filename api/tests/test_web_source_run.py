@@ -41,6 +41,7 @@ class Db:
         self.layer_writes = 0
         self.shapes_offered = 0                         # every shape handed to the layer, stored or refused
         self.savepoints = 0
+        self.refuses_with = pg_errors.InternalError_    # what the database says of UNSTORABLE
         self.cancel_after_status_reads: int | None = None
         self.switch_off_after_status_reads: int | None = None
         self.status_reads = 0
@@ -90,7 +91,7 @@ class Cur:
         elif s.startswith('INSERT INTO "assets"'):
             db.shapes_offered += 1
             if str(UNSTORABLE) in p["g"]:
-                raise pg_errors.InternalError_("transform: Invalid coordinate")
+                raise db.refuses_with("transform: Invalid coordinate")
             db.layer[str(p["id"])] = {"g": p["g"], "notes": p["notes"], "props": p["props"].obj}
             db.layer_writes += 1
         elif s.startswith("INSERT INTO platform.web_source_rows"):
@@ -318,6 +319,19 @@ def test_a_new_feature_the_database_refuses_is_simply_absent(three):
     assert run(three, [feat(1), feat(2)], [feat(3), feat(9, geom="bad")], total=4) == "done"
     assert pins(three) == ["P1", "P2", "P3"]
     assert three.shapes_offered == 2                    # it reached the database: with the page, then by itself
+
+
+def test_a_feature_past_a_limit_of_the_databases_costs_that_feature_only(three):
+    three.refuses_with = pg_errors.ProgramLimitExceeded         # over a megabyte of words for the search index
+    assert run(three, [feat(1), feat(2)], [feat(3), feat(9, geom="bad")], total=4) == "done"
+    assert pins(three) == ["P1", "P2", "P3"]
+
+
+def test_a_full_disk_stops_the_run_and_is_not_counted_as_a_bad_feature(three):
+    three.refuses_with = pg_errors.DiskFull
+    with pytest.raises(pg_errors.DiskFull):
+        run(three, [feat(1), feat(2)], [feat(3), feat(9, geom="bad")], total=4)
+    assert pins(three) == ["P1", "P2", "P3"] and three.run_status != "completed"
 
 
 def test_a_key_that_changes_its_type_is_the_same_feature(three):

@@ -204,6 +204,85 @@ def test_an_archive_past_its_time_is_removed_and_one_within_it_is_kept(tmp_path,
     _run(case, tmp_path, monkeypatch)
 
 
+def test_an_archive_past_its_time_is_not_offered_and_not_handed_over_before_its_file_is_cleared(tmp_path, monkeypatch):
+    async def case(conn):
+        job = await svc.create_job(conn, actor=_ACTOR, include_rasters=False)
+        await svc.claim_next_job(conn)
+        _make_files(job["id"])
+        assert await svc.finish_job(conn, job["id"], status="completed", archive_name="a.zip", archive_bytes=3,
+                                    archive_sha256="ab" * 32) is True
+        held = await svc.mint_ticket(conn, job["id"], actor=_ACTOR)
+        assert (await svc.get_job(conn, job["id"]))["status"] == "completed"
+        await conn.execute("UPDATE platform.export_jobs SET expires_at = now() - interval '1 minute'")
+        await conn.commit()
+
+        for seen in (await svc.get_job(conn, job["id"]), await svc.latest_job(conn), await svc.newest_job(conn)):
+            assert (seen["status"], seen["removed_because"]) == ("removed", "expired")
+            assert "past_its_time" not in seen
+        assert await svc.redeem_ticket(conn, held) is None               # a link made just before
+        assert await svc.mint_ticket(conn, job["id"], actor=_ACTOR) is None
+        assert svc.archive_path(job["id"]).exists()                      # its file was still there throughout
+        # An administrator can still remove it, and it does not stand in the way of a new export.
+        newer = await svc.create_job(conn, actor=_ACTOR, include_rasters=False)
+        await svc.request_cancel(conn, newer["id"])
+        assert (await svc.latest_job(conn))["id"] == newer["id"]         # nor does it stand before a newer one
+        assert await svc.remove_archive(conn, job["id"], "deleted") is True
+    _run(case, tmp_path, monkeypatch)
+
+
+def test_the_export_worker_clears_an_archive_past_its_time_with_housekeeping_switched_off(tmp_path, monkeypatch):
+    from contextlib import asynccontextmanager
+    from app import admin_audit
+    from app.exportall import worker
+    audited = []
+
+    async def record(_conn, **k):
+        audited.append((k["action"], k["target_id"], k["actor_id"]))
+    monkeypatch.setattr(admin_audit, "record", record)
+    monkeypatch.setattr(settings, "maintenance_enabled", False)
+
+    class _Pool:
+        @asynccontextmanager
+        async def connection(self):
+            c = await psycopg.AsyncConnection.connect(_DSN)
+            try:
+                yield c
+            finally:
+                await c.close()
+    monkeypatch.setattr(worker, "get_pool", _Pool)
+
+    async def case(conn):
+        job = await svc.create_job(conn, actor=_ACTOR, include_rasters=False)
+        await svc.claim_next_job(conn)
+        _make_files(job["id"])
+        await svc.finish_job(conn, job["id"], status="completed", archive_name="a.zip", archive_bytes=3,
+                             archive_sha256="ab" * 32)
+        await worker._run_due()
+        assert svc.archive_path(job["id"]).exists() and audited == []    # within its time it is left alone
+        await conn.execute("UPDATE platform.export_jobs SET expires_at = now() - interval '1 second'")
+        await conn.commit()
+        await worker._run_due()
+        assert (await _status(conn, job["id"]))[:2] == ("removed", "expired")
+        assert not svc.job_dir(job["id"]).exists()
+        await worker._run_due()
+        assert audited == [("export.expired", job["id"], _ACTOR)]        # once, against whoever started it
+    _run(case, tmp_path, monkeypatch)
+
+
+def test_an_export_asked_to_stop_is_never_recorded_as_finished(tmp_path, monkeypatch):
+    async def case(conn):
+        job = await svc.create_job(conn, actor=_ACTOR, include_rasters=False)
+        await svc.claim_next_job(conn)
+        assert (await svc.request_cancel(conn, job["id"]))["status"] == "running"
+        assert await svc.finish_job(conn, job["id"], status="completed", archive_name="a.zip", archive_bytes=3,
+                                    archive_sha256="ab" * 32) is False
+        seen = await svc.get_job(conn, job["id"])
+        assert (seen["status"], seen["archive_name"], seen["expires_at"]) == ("running", None, None)
+        assert await svc.finish_job(conn, job["id"], status="canceled") is True  # any other end is recorded
+        assert (await svc.get_job(conn, job["id"]))["status"] == "canceled"
+    _run(case, tmp_path, monkeypatch)
+
+
 def test_a_job_left_running_by_a_stopped_api_is_failed_and_its_files_removed(tmp_path, monkeypatch):
     async def case(conn):
         job = await svc.create_job(conn, actor=_ACTOR, include_rasters=False)

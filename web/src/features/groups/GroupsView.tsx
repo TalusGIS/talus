@@ -3,9 +3,12 @@ import { Link } from 'react-router'
 import { useAuth } from 'react-oidc-context'
 
 import { useIsPublisher } from '@/lib/auth/roles'
-import { ApiError, createGroup, fetchMyGroups, httpNote } from '@/lib/api'
+import { ApiError, createGroup, fetchMyGroups } from '@/lib/api'
 import type { GroupCard, MyGroups } from '@/lib/api'
+import ReadFailed from '@/components/ReadFailed'
 import { Highlight } from '@/lib/highlight'
+import { LatestRead } from '@/lib/latestRead'
+import { readFault } from '@/lib/readFault'
 
 /**
  * The **Groups** browse page (Groups management UI, decision-groups-ui.md). Two buckets — groups I
@@ -32,7 +35,7 @@ export default function GroupsView() {
   const canCreate = useIsPublisher()
 
   const [groups, setGroups] = useState<MyGroups | null>(null)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null) // why the last read failed; cleared by the next good one
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [showNew, setShowNew] = useState(false)
@@ -40,12 +43,18 @@ export default function GroupsView() {
   const [newSummary, setNewSummary] = useState('')
   const [query, setQuery] = useState('')
 
+  const [reads] = useState(() => new LatestRead())
   function refresh(): void {
+    const counts = reads.begin()
     fetchMyGroups(token)
-      .then(setGroups)
-      .catch((e) =>
-        setLoadError(e instanceof ApiError ? `Couldn’t load groups (${httpNote(e)})` : 'Couldn’t load groups'),
-      )
+      .then((g) => {
+        if (!counts()) return
+        setGroups(g)
+        setLoadError(null)
+      })
+      .catch((e) => {
+        if (counts()) setLoadError(readFault(e))
+      })
   }
   useEffect(() => {
     refresh()
@@ -68,8 +77,6 @@ export default function GroupsView() {
       setBusy(false)
     }
   }
-
-  if (loadError !== null) return <div className="mp-page"><p className="sign-form__error">{loadError}</p></div>
 
   return (
     <div className="mp-page">
@@ -124,8 +131,15 @@ export default function GroupsView() {
         />
       </div>
 
-      <GroupBucket title="My groups" empty="You don’t own or belong to any groups yet." groups={groups?.mine ?? null} query={query} showRole />
-      <GroupBucket title="My organization’s groups" empty="No other groups in your organization." groups={groups?.org ?? null} query={query} />
+      {loadError !== null && (
+        <ReadFailed what="The groups" why={loadError} stale={groups !== null} onRetry={() => { setLoadError(null); refresh() }} />
+      )}
+      {(groups !== null || loadError === null) && (
+        <>
+          <GroupBucket title="My groups" empty="You don’t own or belong to any groups yet." groups={groups?.mine ?? null} query={query} showRole />
+          <GroupBucket title="My organization’s groups" empty="No other groups in your organization." groups={groups?.org ?? null} query={query} />
+        </>
+      )}
     </div>
   )
 }

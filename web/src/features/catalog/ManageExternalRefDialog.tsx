@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { EXT_KIND_LABEL, EXT_PALETTE, probeExternalUrl } from '@/features/map/addFromUrl'
 import {
   ApiError,
+  fetchExternalRef,
   fetchExternalRefShares,
   fetchOrgSettings,
   fetchShareableGroups,
@@ -12,9 +13,13 @@ import {
 import type { ExternalRefSummary, ShareGroup, ShareLevel } from '@/lib/api'
 import { useIsAdmin } from '@/lib/auth/roles'
 
+import { refEdit, type RefForm } from './externalRefEdit'
 import SharingSection, { shareBadgeLevel } from './SharingSection'
+import { asShown, groupsOf, SHARING_MOVED, sharingMoved, tierOf, type StoredShares } from './sharesEdit'
 import TransferOwnershipSection from './TransferOwnershipSection'
 import CloseButton from '@/components/CloseButton'
+import ReadFailed from '@/components/ReadFailed'
+import { readFault } from '@/lib/readFault'
 
 /**
  * Manage dialog for a reference item (decision-external-catalog-items.md): Details (title,
@@ -45,11 +50,18 @@ export default function ManageExternalRefDialog({
   const isVector = refItem.externalKind === 'arcgis-feature' || refItem.externalKind === 'geojson'
 
   // Details (the mutable spec surface).
-  const [title, setTitle] = useState(refItem.title)
-  const [description, setDescription] = useState(refItem.description ?? '')
-  const [url, setUrl] = useState(refItem.url)
-  const [where, setWhere] = useState(refItem.where ?? '')
-  const [color, setColor] = useState(refItem.color ?? EXT_PALETTE[0])
+  const [opened] = useState<RefForm>(() => ({
+    title: refItem.title,
+    description: refItem.description ?? '',
+    url: refItem.url,
+    where: refItem.where ?? '',
+    color: refItem.color ?? EXT_PALETTE[0],
+  }))
+  const [title, setTitle] = useState(opened.title)
+  const [description, setDescription] = useState(opened.description)
+  const [url, setUrl] = useState(opened.url)
+  const [where, setWhere] = useState(opened.where)
+  const [color, setColor] = useState(opened.color)
   const [detailsSaving, setDetailsSaving] = useState(false)
   const [detailsError, setDetailsError] = useState<string | null>(null)
 
@@ -61,6 +73,9 @@ export default function ManageExternalRefDialog({
   const [nonadminMayPublic, setNonadminMayPublic] = useState(false)
   const [nonadminMayTransfer, setNonadminMayTransfer] = useState(false)
   const [shareError, setShareError] = useState<string | null>(null)
+  const [shared, setShared] = useState<StoredShares | null>(null) // the sharing as it stood when this dialog read it
+  const [loadError, setLoadError] = useState<string | null>(null) // why that read failed; cleared by the next good one
+  const [attempt, setAttempt] = useState(0) // raised by Try again
   const [shareSaving, setShareSaving] = useState(false)
 
   const loadedFor = useRef<string | null>(null)
@@ -75,6 +90,8 @@ export default function ManageExternalRefDialog({
       .then(([shares, available, org]) => {
         if (!active) return
         loadedFor.current = refItem.id
+        setLoadError(null)
+        setShared(shares)
         setLevel(shares.publicAccess ? 'public' : shares.organizationOnly ? 'org' : 'owner')
         setSelected(new Set(shares.groups.map((g) => g.group_id)))
         setGroups(available)
@@ -82,11 +99,11 @@ export default function ManageExternalRefDialog({
         setNonadminMayPublic(org.nonadminCanSharePublic)
         setNonadminMayTransfer(org.nonadminCanTransferOwnership)
       })
-      .catch((e) => active && setShareError(e instanceof ApiError ? e.message : String(e)))
+      .catch((e) => active && setLoadError(readFault(e)))
     return () => {
       active = false
     }
-  }, [refItem.id, accessToken])
+  }, [refItem.id, accessToken, attempt])
 
   const mayTogglePublic = isAdmin || nonadminMayPublic
   const canTransfer = isAdmin || nonadminMayTransfer
@@ -103,21 +120,21 @@ export default function ManageExternalRefDialog({
   async function saveDetails(): Promise<void> {
     setDetailsSaving(true)
     setDetailsError(null)
-    const nextUrl = url.trim()
-    const nextWhere = where.trim()
-    let geometryType = refItem.geometryType ?? null
     try {
+      // The reference as it stands now, not as the Catalog's list had it (externalRefEdit says why).
+      const now = await fetchExternalRef(refItem.id, accessToken)
+      const next = refEdit(opened, { title, description, url, where, color }, now, isVector)
       // Re-probe when the CONNECTION spec changed — the same honest paste-time check create runs
       // (browser-side only, the no-proxy fence), so a typo'd URL/where fails HERE instead of
       // silently blanking every referencing map. The kind is immutable (a different protocol is a
       // different reference), so a URL that probes as another kind is an error, not a repoint.
       // For arcgis-feature the where rides the probe as a /query URL, validating the PAIR against
       // the live service; geometryType refreshes from the probe (a repointed layer may differ).
-      if (nextUrl !== refItem.url || nextWhere !== (refItem.where ?? '')) {
+      if (next.url !== now.url || (next.where ?? '') !== (now.where ?? '')) {
         const probeInput =
-          refItem.externalKind === 'arcgis-feature' && nextWhere
-            ? `${nextUrl}/query?where=${encodeURIComponent(nextWhere)}`
-            : nextUrl
+          refItem.externalKind === 'arcgis-feature' && next.where
+            ? `${next.url}/query?where=${encodeURIComponent(next.where)}`
+            : next.url
         const probe = await probeExternalUrl(probeInput)
         if (probe.externalKind !== refItem.externalKind) {
           throw new Error(
@@ -125,20 +142,9 @@ export default function ManageExternalRefDialog({
               `${EXT_KIND_LABEL[refItem.externalKind]} — create a new reference for a different service kind.`,
           )
         }
-        if (probe.geometryType) geometryType = probe.geometryType
+        if (probe.geometryType) next.geometryType = probe.geometryType
       }
-      const updated = await updateExternalRef(
-        refItem.id,
-        {
-          title: title.trim(),
-          description: description.trim() || null,
-          url: nextUrl,
-          geometryType,
-          ...(isVector ? { color } : {}),
-          ...(nextWhere ? { where: nextWhere } : {}),
-        },
-        accessToken,
-      )
+      const updated = await updateExternalRef(refItem.id, next, accessToken)
       onUpdated?.({ ...refItem, ...updated })
       onClose()
     } catch (e) {
@@ -147,19 +153,26 @@ export default function ManageExternalRefDialog({
     }
   }
 
+  function showSharing(shares: StoredShares): void {
+    setShared(shares)
+    setLevel(tierOf(shares))
+    setSelected(groupsOf(shares))
+  }
+
   async function saveShares(): Promise<void> {
+    if (shared === null) return
     setShareSaving(true)
     setShareError(null)
     try {
-      const updated = await setExternalRefShares(
-        refItem.id,
-        {
-          organizationOnly: level === 'org',
-          groups: [...selected],
-          publicAccess: level === 'public',
-        },
-        accessToken,
-      )
+      const now = await fetchExternalRefShares(refItem.id, accessToken)
+      if (sharingMoved(shared, level, selected, now)) {
+        showSharing(now)
+        onSharesChange?.(shareBadgeLevel(now))
+        setShareError(SHARING_MOVED)
+        setShareSaving(false)
+        return
+      }
+      const updated = await setExternalRefShares(refItem.id, asShown(level, selected), accessToken)
       onSharesChange?.(shareBadgeLevel(updated))
       onClose()
     } catch (e) {
@@ -249,12 +262,26 @@ export default function ManageExternalRefDialog({
         </section>
 
         <section className="modal__section">
-          {groups === null && shareError === null ? (
-            <p className="modal__muted">Loading sharing…</p>
+          {/* No choices until the sharing has been read: shown without, they would be untrue. */}
+          {groups === null ? (
+            loadError !== null ? (
+              <ReadFailed
+                what="The sharing"
+                why={loadError}
+                onRetry={() => {
+                  setLoadError(null)
+                  setAttempt((n) => n + 1)
+                }}
+              />
+            ) : (
+              <p className="modal__muted">Loading sharing…</p>
+            )
           ) : (
             <SharingSection
               itemNoun="reference"
-              groups={groups ?? []}
+              groups={groups}
+              sharedWith={shared?.groups}
+              busy={shareSaving}
               level={level}
               onLevelChange={setLevel}
               selected={selected}

@@ -5,10 +5,12 @@ import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
 
+import { workerCaching } from './src/lib/offline/workerCaching.ts'
+
 // https://vite.dev/config/
 //
-// Talus 35: the SPA is a PWA so the portal survives a *connectivity blip* for VIEWING — the app
-// opens with no network and you can still pan an already-cached area. Editing is **online-only**
+// Talus 35: the SPA is a PWA so an open page survives a *connectivity blip* for VIEWING: it goes on
+// showing what it has loaded. Editing is **online-only**
 // (re-scoped 2026-06-22, decision-disconnected-editing.md §11): offline writes are blocked with a
 // "reconnect to edit" message, NOT queued. The offline edit-queue was removed — its failure surface
 // (token expiry offline, navigator.onLine unreliability, per-panel offline reads) was unbounded for a
@@ -16,9 +18,9 @@ import { VitePWA } from 'vite-plugin-pwa'
 // native track (see field-app-decision.md), the right host for it.
 // vite-plugin-pwa generates the service worker + a build-injected precache manifest (hashed asset
 // filenames change every build, so the manifest MUST be build-injected — exactly the plugin's job).
-//   * precache  -> the app shell (JS/CSS/index.html); the SPA opens with no network.
-//   * runtime   -> GETs the viewer depends on, so a previously-viewed area stays readable across a blip:
-//                  API feature tiles + JSON reads (SWR / NetworkFirst), raster basemap tiles (SWR).
+//   * precache  -> the app shell (JS/CSS/index.html).
+//   * runtime   -> raster basemap tiles, and Talus+ files already opened. Never an answer of an installed server's API:
+//                  src/lib/offline/workerCaching.ts says why.
 // Bounded limit (by design, not a bug): the vector PMTiles basemap (range requests) and any
 // never-visited area are NOT cached — offline they show blank. The app degrades gracefully (no
 // scary "Map error" banner; an honest "Offline — viewing only" notice).
@@ -126,7 +128,7 @@ export default defineConfig({
       manifest: {
         name: 'Talus GIS Portal',
         short_name: 'Talus GIS',
-        description: 'Talus GIS portal — field-capable, offline-aware editing.',
+        description: 'Talus GIS portal: maps, layers and records in the browser.',
         theme_color: '#1f2933',
         background_color: '#ffffff',
         display: 'standalone',
@@ -134,6 +136,13 @@ export default defineConfig({
         scope: '/',
       },
       workbox: {
+        // OFF, and it must stay off: the plugin turns it on when it is left out. It removes every kept set
+        // whose name holds this worker's address, and Talus Field's does: its address, /field/, lies
+        // inside the portal's. With it on, opening any page of the portal took away the files Field
+        // starts from with no signal, and nothing put them back until the next release. Nothing is lost
+        // without it: the portal's own files are kept under one name from release to release, and each
+        // new worker takes out of that set what it does not list (src/lib/offline/builtWorker.test.ts).
+        cleanupOutdatedCaches: false,
         // SPA: serve the precached shell for any client-side route when offline.
         navigateFallback: '/index.html',
         // Talus Field (decision-talus-field-f1.md §2): the Talus+ field app is a SECOND build
@@ -166,62 +175,8 @@ export default defineConfig({
         // Both Talus+ entries are added only when the paid tree is present, so a Community build's
         // service worker is the same file it was before they existed.
         globIgnores: ['**/*.pmtiles', 'basemaps-assets/**', ...(HAS_PAID ? [`${PLUS_DIR}**`] : [])],
-        runtimeCaching: [
-          ...(HAS_PAID
-            ? [
-                {
-                  // Talus+ files, once a page has asked for one, so a paid page already opened
-                  // survives a blip. Served from the cache and refreshed behind it, NOT cache-first:
-                  // the edge answers a file that is not there yet with the portal page and 200, and
-                  // cache-first would keep that wrong answer for the whole expiry; this way the next
-                  // request puts it right. ★ The path is a LITERAL on purpose: workbox copies this
-                  // function into sw.js as text, where a constant from this file (PLUS_DIR) does
-                  // not exist.
-                  urlPattern: ({ url }: { url: URL }) => url.pathname.startsWith('/assets/plus/'),
-                  handler: 'StaleWhileRevalidate' as const,
-                  options: {
-                    cacheName: 'talus-plus-files',
-                    expiration: { maxEntries: 200, maxAgeSeconds: 30 * 24 * 3600 },
-                    cacheableResponse: { statuses: [200] },
-                  },
-                },
-              ]
-            : []),
-          {
-            // API vector feature tiles: /tiles/{layerId}/{z}/{x}/{y}.pbf (cross-origin API).
-            urlPattern: ({ url }) => url.pathname.startsWith('/tiles/'),
-            handler: 'StaleWhileRevalidate',
-            options: {
-              cacheName: 'talus-feature-tiles',
-              expiration: { maxEntries: 2000, maxAgeSeconds: 7 * 24 * 3600 },
-              cacheableResponse: { statuses: [0, 200] },
-            },
-          },
-          {
-            // Raster imagery basemap (USGS) + protomaps sprite/glyph assets.
-            urlPattern: ({ url }) =>
-              url.hostname.endsWith('nationalmap.gov') || url.hostname.endsWith('protomaps.github.io'),
-            handler: 'StaleWhileRevalidate',
-            options: {
-              cacheName: 'talus-basemap',
-              expiration: { maxEntries: 3000, maxAgeSeconds: 30 * 24 * 3600 },
-              cacheableResponse: { statuses: [0, 200] },
-            },
-          },
-          {
-            // API JSON reads the offline editor depends on (feature reads, domains, capabilities).
-            urlPattern: ({ url, request }) =>
-              request.method === 'GET' &&
-              /\/(layers|domains|me)\b/.test(url.pathname),
-            handler: 'NetworkFirst',
-            options: {
-              cacheName: 'talus-api',
-              networkTimeoutSeconds: 5,
-              expiration: { maxEntries: 1000, maxAgeSeconds: 24 * 3600 },
-              cacheableResponse: { statuses: [0, 200] },
-            },
-          },
-        ],
+        // What is kept beyond the app's own files, and why no API answer is (src/lib/offline/workerCaching.ts).
+        runtimeCaching: workerCaching(HAS_PAID),
       },
     }),
   ],

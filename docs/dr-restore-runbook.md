@@ -300,7 +300,8 @@ was taken, your `.env`, the backup set, and — if your backups are encrypted �
    or address: give the new one, and read "New-host reconfiguration" below. It keeps the secrets in your `.env`,
    starts sign-in, authorization, the api, the tile server and the edge on the restored databases, applies any
    database migrations newer than the backup, and points the portal's sign-in at the address you gave. Existing
-   accounts and passwords are not changed.
+   accounts and passwords are not changed. If the sign-in database was not restored in step 4, the installer says that
+   nobody was found who can sign in as an administrator: restore it, from the same backup, and run the installer again.
 6. **Restore the stored files** — "Restoring media" above. Put the `media/` folder you fetched in step 2 at
    `~/talus-restore/media/` and continue from that section's step 2.
 7. **Talus+ servers:** apply the bundle and your license — "Talus+ after a restore" below.
@@ -495,8 +496,12 @@ scaffold, **not** an in-product button.
 if that list no longer exists), its settings (name, style, form, display field, the editing switches,
 attachments on or off), its metadata record and its sharing. For a web map: the map and its sharing.
 
-**What does not.** A layer's attachments (a full restore includes them), its relates to other tables, and its
-change history. The script says so when it finishes.
+**What does not.** A layer's attachments (a full restore includes them), its relates to other tables, its
+change history, and its link to the source it was refreshed from. The script says so when it finishes.
+
+**A layer that was refreshed from a web address or a database** comes back as it was at the backup and is not
+refreshed again. To have it refresh, make a new layer from the source. If the layer still exists and you are putting
+rows back into it, its next refresh can remove them: detach the source first (Catalog → Data sources).
 
 **If it cannot finish.** The merge is one transaction: on any error nothing is written, the database's own error
 is printed, and no sharing is restored. Fix the cause and run it again. One known cause: a value list the layer

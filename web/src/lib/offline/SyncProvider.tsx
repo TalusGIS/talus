@@ -2,7 +2,7 @@
  * SyncProvider (Talus 35) — the app-wide online/offline context for the web editor.
  *
  * SCOPE (re-scoped 2026-06-22, decision-disconnected-editing.md §11): editing is **online-only**, like
- * ESRI's web editor. Offline, the PWA still loads and lets you VIEW already-cached areas, but a write
+ * ESRI's web editor. Offline, an open page still lets you VIEW what it has loaded, but a write
  * is blocked with a "reconnect to edit" message rather than queued. The offline edit-queue (outbox +
  * drain + conflict reconcile + token-renewal-for-replay) was removed — its failure surface (token
  * expiry offline, navigator.onLine unreliability, per-panel offline reads) was unbounded for a use

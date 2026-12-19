@@ -11,7 +11,10 @@ import {
 } from '@/lib/api'
 import type { LayerColumn, LayerRelate, MyLayer } from '@/lib/api'
 import { colLabel } from './format'
+import ReadFailed from '@/components/ReadFailed'
 import useConfirm from '@/components/useConfirm'
+import { LatestRead } from '@/lib/latestRead'
+import { readFault } from '@/lib/readFault'
 
 /**
  * Relates authoring (decision-relates-and-join-views.md PR A) — the **Relates** tab of a spatial
@@ -50,11 +53,13 @@ export default function RelatesSection({
   const [relates, setRelates] = useState<LayerRelate[] | null>(null)
   const [tables, setTables] = useState<MyLayer[] | null>(null)
   const [originCols, setOriginCols] = useState<LayerColumn[] | null>(null)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null) // why the last read failed; cleared by the next good one
+  const [attempt, setAttempt] = useState(0) // raised by Try again
 
   // Create-form state.
   const [tableId, setTableId] = useState('')
   const [tableCols, setTableCols] = useState<LayerColumn[] | null>(null)
+  const [colsError, setColsError] = useState<string | null>(null) // why they could not be read; cleared by the next good read
   const [originKey, setOriginKey] = useState('')
   const [relatedKey, setRelatedKey] = useState('')
   const [displayName, setDisplayName] = useState('')
@@ -62,26 +67,29 @@ export default function RelatesSection({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const [reads] = useState(() => new LatestRead())
   useEffect(() => {
-    let active = true
+    const counts = reads.begin()
     Promise.all([
       fetchLayerRelates(layer.id, accessToken),
       fetchMyLayers(accessToken),
       fetchLayerColumns(layer.id, accessToken),
     ])
       .then(([rel, mine, cols]) => {
-        if (!active) return
+        if (!counts()) return
         setRelates(rel)
         setTables(mine.layers.filter((l) => l.geomType === 'none'))
         setOriginCols(keyable(cols.columns))
+        setLoadError(null)
       })
       .catch((e) => {
-        if (active) setLoadError(e instanceof ApiError ? e.message : String(e))
+        if (counts()) setLoadError(readFault(e))
       })
-    return () => {
-      active = false
-    }
-  }, [layer.id, accessToken])
+  }, [layer.id, accessToken, attempt, reads])
+  /** After a change made here: a read that began before it would undo it on the screen, so read once more. */
+  function changedHere(): void {
+    if (reads.waiting) setAttempt((n) => n + 1)
+  }
 
   // Load the picked table's columns for the related-key picker (reset the key on table change).
   const loadedFor = useRef<string | null>(null)
@@ -89,6 +97,7 @@ export default function RelatesSection({
     if (tableId && loadedFor.current === tableId) return // a renewed sign-in must not clear the key chosen
     loadedFor.current = null
     setTableCols(null)
+    setColsError(null)
     setRelatedKey('')
     if (!tableId) return
     let active = true
@@ -99,18 +108,21 @@ export default function RelatesSection({
         setTableCols(keyable(cols.columns))
       })
       .catch((e) => {
-        if (active) setError(e instanceof ApiError ? e.message : String(e))
+        if (active) setColsError(readFault(e))
       })
     return () => {
       active = false
     }
-  }, [tableId, accessToken])
+  }, [tableId, accessToken, attempt])
 
   // Default the display name to the picked table's name (editable; the drawer section header).
   const pickedTable = useMemo(() => tables?.find((t) => t.id === tableId), [tables, tableId])
+  // By name, not by the table object: the tables are read again when the sign-in renews, and the same
+  // table read again must not put its own name over the one typed here.
+  const pickedName = pickedTable ? (pickedTable.displayName ?? pickedTable.id) : null
   useEffect(() => {
-    if (pickedTable) setDisplayName(pickedTable.displayName ?? pickedTable.id)
-  }, [pickedTable])
+    if (pickedName !== null) setDisplayName(pickedName)
+  }, [tableId, pickedName])
 
   const incomplete = !tableId || !originKey || !relatedKey || displayName.trim() === ''
 
@@ -130,7 +142,8 @@ export default function RelatesSection({
         },
         accessToken,
       )
-      setRelates((prev) => [...(prev ?? []), created])
+      setRelates((prev) => [...(prev ?? []).filter((r) => r.id !== created.id), created])
+      changedHere()
       setTableId('')
       setOriginKey('')
       setRelatedKey('')
@@ -155,6 +168,7 @@ export default function RelatesSection({
         try {
           await deleteLayerRelate(layer.id, r.id, accessToken)
           setRelates((prev) => (prev ?? []).filter((x) => x.id !== r.id))
+          changedHere()
         } catch (e) {
           setError(e instanceof ApiError ? e.message : String(e))
         } finally {
@@ -164,12 +178,16 @@ export default function RelatesSection({
     })
   }
 
-  if (loadError !== null) return <p className="sign-form__error">{loadError}</p>
-  if (relates === null || tables === null || originCols === null)
-    return <p className="modal__muted">Loading relates…</p>
+  // Relates already read stay, with the form below them, when a later read fails.
+  const unread = relates === null || tables === null || originCols === null
+  const readFailed = loadError !== null && (
+    <ReadFailed what="The relates" why={loadError} stale={!unread} onRetry={() => { setLoadError(null); setAttempt((n) => n + 1) }} />
+  )
+  if (unread) return readFailed || <p className="modal__muted">Loading relates…</p>
 
   return (
     <>
+      {readFailed}
       <section className="modal__section">
         <p className="modal__muted">
           Relate “{layerName}” to a table on a matching key — clicking a feature then shows its
@@ -242,7 +260,9 @@ export default function RelatesSection({
                 onChange={(e) => setRelatedKey(e.target.value)}
                 disabled={!tableId || tableCols === null}
               >
-                <option value="">{tableId ? (tableCols === null ? 'Loading…' : 'Choose a field…') : 'Pick a table first'}</option>
+                <option value="">
+                  {!tableId ? 'Pick a table first' : tableCols !== null ? 'Choose a field…' : colsError !== null ? 'Not loaded' : 'Loading…'}
+                </option>
                 {(tableCols ?? []).map((c) => (
                   <option key={c.name} value={c.name}>
                     {colLabel(c)}
@@ -250,6 +270,9 @@ export default function RelatesSection({
                 ))}
               </select>
             </label>
+            {colsError !== null && (
+              <ReadFailed what="The table’s fields" why={colsError} onRetry={() => setAttempt((n) => n + 1)} />
+            )}
             <label className="sign-form__field">
               <span>Display name *</span>
               <input

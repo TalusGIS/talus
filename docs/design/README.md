@@ -23,6 +23,7 @@ feature, see the guides in [`docs/`](../).
 | [decision-scheduled-url-pull.md](decision-scheduled-url-pull.md) | Layers kept up to date from a web address: the server fetches a public source on a schedule |
 | [decision-sql-source-pull.md](decision-sql-source-pull.md) | Read-only copies of tables from a SQL database, refreshed on a schedule |
 | [decision-streamed-basemap.md](decision-streamed-basemap.md) | Streamed basemaps: map backgrounds fetched from their publisher, and the choice to download instead |
+| [decision-web-map-import.md](decision-web-map-import.md) | Importing an ArcGIS web map: read in the browser into a Talus map, with a report of what did not come across |
 
 More are added with each release, starting with the ones the code cites most. If a comment cites a document that
 isn't here and the comment alone doesn't explain the code, please open an issue.

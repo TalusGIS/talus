@@ -15,9 +15,21 @@
 #  [5b] the live compose-bridge IP of keycloak-postgres / openfga-postgres → 422 address_denied (by ADDRESS)
 #   [6] publisher A POST dialect=oracle → 422 dialect_unavailable (a slot refuses before any network; sqlserver live since 2026-10-01, mysql since 2026-10-02)
 #   [7] publisher A /test on [3] → 200 with ok:false (unreachable host; a scrubbed reason, no password)
+#  [7b] ★ publisher A's own PUT that leaves the password out: to another host -> 422 password_needed, and the row still
+#       names the old host (the stored password is never given to a server it was not entered for); with everything
+#       the same -> 200, the password kept
 #   [8] ★ publisher B: GET list does NOT contain A's row; PUT / test / catalog / DELETE on A's id → 404
 #       (existence not disclosed); publisher B GET /sql-connections/all → 403 (admin-only overview);
 #       B creating a connection with A's exact NAME → 201 (V111: names unique per owner, never a 409 oracle)
+#  [8e] ★ publisher B on a REAL pull of A's and a real run of it: the pull's GET, schedule, run and DELETE, the
+#       run's GET and cancel, and the columns of one table through A's connection → 404 each, in the words for a
+#       thing that is not there; and the pull is as it was, with no run added. Control: A reads both → 200, and is
+#       let through to the (unreachable) database for the columns. The pull and its run are put straight into the
+#       database, on a throwaway table of A's: making a pull needs a source that answers, and this asks only who
+#       may touch one. The run has ended, so the worker leaves it alone. All of it goes at the end
+#  [8f] ★ publisher B makes a pull of their own FROM A's connection: POST /sql-pulls with A's id in the body, not in
+#       the address → 404 "connection not found", and B has no pull. Control: A sends the same → anything but 404
+#       (the database does not answer, so nothing is made)
 #   [9] admin GET /sql-connections/all → contains A's row with ownerName, hasPassword:true, NO password
 #  [10] the api log since [3] does not contain the password
 #  [11] the row rests as Fernet ciphertext (starts with 'gAAAA'), never plaintext
@@ -30,12 +42,16 @@ API="${API_BASE:-http://localhost:8000/api/v1}"
 URL="$API/sql-connections"
 JSON='Content-Type: application/json'
 jget(){ python3 -c "import sys,json;d=json.load(sys.stdin);print($1)" 2>/dev/null; }
+psql_q(){ docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U "${TV_PGUSER:-talus}" -d "${TV_PGDB:-talusgis}" -tAq -c "$1" < /dev/null 2>/dev/null | tr -d '[:space:]'; }
 fail=0
-CID="" ADMIN="" PUBA=""
+CID="" ADMIN="" PUBA="" LID=""
 PW="inv47-Secr3t-$(date +%s)-$$"
-leg_cleanup(){
+leg_cleanup(){   # the connection takes its pulls and their runs with it; the table is then an ordinary one
   if [ -n "$CID" ]; then
     curl -sS -o /dev/null -X DELETE -H "Authorization: Bearer ${ADMIN:-$PUBA}" "$URL/$CID" || true
+  fi
+  if [ -n "$LID" ]; then
+    curl -sS -o /dev/null -X DELETE -H "Authorization: Bearer $PUBA" "$API/layers/$LID" || true
   fi
 }
 # shellcheck disable=SC1091
@@ -64,7 +80,7 @@ echo "  [2c] viewer GET /sql-pulls -> $rc (expect 403)"; [ "$rc" = "403" ] || { 
 
 # [3] publisher A positive control
 tv_mint publisher || { echo "inv47: FAIL — no publisher token"; exit 1; }
-PUBA="$TV_PUBLISHER_TOKEN"
+PUBA="$TV_PUBLISHER_TOKEN"; A_ID="$TV_PUBLISHER_ID"
 OUT=$(curl -sS -w '\n%{http_code}' -X POST -H "Authorization: Bearer $PUBA" -H "$JSON" --data "$(body "inv47-$(date +%s)" 10.255.255.1)" "$URL")
 rc=$(printf '%s' "$OUT" | tail -1); BODY=$(printf '%s' "$OUT" | sed '$d')
 CID=$(printf '%s' "$BODY" | jget 'd.get("id","")')
@@ -115,6 +131,23 @@ if [ -n "$CID" ]; then
   case "$T" in *"10.255.255.1"*) echo "      note: the host the ADMIN TYPED is named (allowed: it is their input, not a resolved detail)" ;; esac
 fi
 
+# [7b] ★ the stored password is given only to the server it was entered for
+if [ -n "$CID" ]; then
+  ANAME=$(printf '%s' "$BODY" | jget 'd.get("name","")')
+  nopw(){ body "$ANAME" "$1" | sed 's/"password":"[^"]*",//'; }
+  case "$(nopw 10.255.255.2)" in *assword*) echo "  [7b] FAIL: the leg still sends a password, and would prove nothing"; fail=1 ;; esac
+  OUT=$(curl -sS -w '\n%{http_code}' -X PUT -H "Authorization: Bearer $PUBA" -H "$JSON" --data "$(nopw 10.255.255.2)" "$URL/$CID")
+  rc=$(printf '%s' "$OUT" | tail -1); reason=$(printf '%s' "$OUT" | sed '$d' | jget 'd["detail"]["reason"]')
+  if [ "$rc" = "422" ] && [ "$reason" = "password_needed" ]; then echo "  [7b] another host, no password -> 422 password_needed"
+  else echo "  [7b] FAIL: another host, no password -> $rc ${reason:-} (expect 422 password_needed)"; fail=1; fi
+  at=$(psql_q "SELECT host FROM platform.sql_connections WHERE id = '$CID'")
+  [ "$at" = "10.255.255.1" ] && echo "  [7b] the connection still names its old host" || { echo "  [7b] FAIL: the connection now names '${at:-nothing}'"; fail=1; }
+  OUT=$(curl -sS -w '\n%{http_code}' -X PUT -H "Authorization: Bearer $PUBA" -H "$JSON" --data "$(nopw 10.255.255.1)" "$URL/$CID")
+  rc=$(printf '%s' "$OUT" | tail -1); hp=$(printf '%s' "$OUT" | sed '$d' | jget 'd.get("hasPassword")')
+  [ "$rc" = "200" ] && [ "$hp" = "True" ] && echo "  [7b] control: the same host, no password -> 200, the password kept" \
+    || { echo "  [7b] FAIL: the same host, no password -> $rc hasPassword=${hp:-?} (expect 200 True)"; fail=1; }
+fi
+
 # [8] ★ per-user: a SECOND publisher cannot see, use, or remove A's connection
 tv_mint publisher || { echo "inv47: FAIL — no second publisher token"; exit 1; }   # a SECOND throwaway publisher (A's token is saved in PUBA)
 PUBB="$TV_PUBLISHER_TOKEN"
@@ -127,11 +160,54 @@ if [ -n "$CID" ]; then
     else rc=$(curl -sS -o /dev/null -w '%{http_code}' -X "$m" -H "Authorization: Bearer $PUBB" "$u"); fi
     [ "$rc" = "404" ] && echo "  [8b] publisher B $m on A's id -> 404" || { echo "  [8b] FAIL: publisher B $m -> $rc (expect 404)"; fail=1; }
   done
+  # [8f] the one door that takes a connection's id in what is sent, and would read the source with A's password
+  PULL=$(printf '{"connectionId":"%s","schema":"public","table":"inv47","columns":[{"name":"id"}],"name":"inv47 pull"}' "$CID")
+  OUT=$(curl -sS -w '\n%{http_code}' -X POST -H "Authorization: Bearer $PUBB" -H "$JSON" --data "$PULL" "$API/sql-pulls")
+  rc=$(printf '%s' "$OUT" | tail -1); said=$(printf '%s' "$OUT" | sed '$d' | jget 'd["detail"]')
+  if [ "$rc" = "404" ] && [ "$said" = "connection not found" ]; then echo "  [8f] publisher B POST /sql-pulls from A's connection -> 404"
+  else echo "  [8f] FAIL: publisher B POST /sql-pulls from A's connection -> $rc '$said' (expect 404 'connection not found')"; fail=1; fi
+  n=$(curl -sS -H "Authorization: Bearer $PUBB" "$API/sql-pulls" | jget 'len(d)')
+  [ "$n" = "0" ] && echo "  [8f] publisher B has no pull" || { echo "  [8f] FAIL: publisher B has ${n:-an unreadable list of} pull(s)"; fail=1; }
+  rc=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $PUBA" -H "$JSON" --data "$PULL" "$API/sql-pulls")
+  case "$rc" in
+    404|000|401|403) echo "  [8f] FAIL: A's own pull is refused the same way ($rc); a refusal of B would prove nothing"; fail=1 ;;
+    *) echo "  [8f] control: A gets past the gate with the same request ($rc)" ;;
+  esac
   rc=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $PUBB" "$URL/all")
   [ "$rc" = "403" ] && echo "  [8c] publisher B GET /all -> 403" || { echo "  [8c] FAIL: /all for a publisher -> $rc"; fail=1; }
-  # [8e] s3: the schedule door is owner-only too — B on a random pull id (and on nothing of A's) → 404, never 2xx
-  rc=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $PUBB" -H "$JSON" --data '{"kind":"manual"}' "$API/sql-pulls/00000000-0000-0000-0000-000000000000/schedule")
-  [ "$rc" = "404" ] && echo "  [8e] publisher B PUT /sql-pulls/{other}/schedule -> 404" || { echo "  [8e] FAIL: schedule door -> $rc"; fail=1; }
+  # [8e] a pull of A's that exists, and a run of it: B is told there is no such thing, on every door
+  LID=$(curl -sS -X POST -H "Authorization: Bearer $PUBA" -H "$JSON" \
+    -d '{"display_name":"inv47 pulled table","geom_type":"none","working_srid":4326,"native_storage":false}' "$API/layers" | jget 'd.get("layer_id","")')
+  PID=""; RID=""
+  [ -n "$LID" ] && PID=$(psql_q "INSERT INTO platform.sql_pulls (connection_id, target_layer_id, source_schema, source_table, columns, created_by)
+    VALUES ('$CID', '$LID', 'public', 'inv47', '[]'::jsonb, '$A_ID') RETURNING id")
+  [ -n "$PID" ] && RID=$(psql_q "INSERT INTO platform.sql_pull_runs (pull_id, status, created_by, finished_at)
+    VALUES ('$PID', 'failed', '$A_ID', now()) RETURNING id")
+  if [ -z "$RID" ]; then echo "  [8e] FAIL: could not make a pull to ask about (table '${LID:-none}', pull '${PID:-none}')"; fail=1
+  else
+    pull_now(){ psql_q "SELECT md5((SELECT p::text FROM platform.sql_pulls p WHERE p.id = '$PID')) || (SELECT count(*) FROM platform.sql_pull_runs WHERE pull_id = '$PID')"; }
+    for u in "$API/sql-pulls/$PID" "$API/sql-pull-runs/$RID"; do
+      rc=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $PUBA" "$u")
+      [ "$rc" = "200" ] || { echo "  [8e] FAIL: the owner cannot read its own (${u#"$API"} -> $rc); a refusal of B would prove nothing"; fail=1; }
+    done
+    rc=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $PUBA" "$URL/$CID/catalog/public/inv47")
+    [ "$rc" != "404" ] && echo "  [8e] control: A reads its pull and run, and gets past the gate for the columns ($rc)" \
+      || { echo "  [8e] FAIL: the owner is told 'not found' for the columns too"; fail=1; }
+    was=$(pull_now)
+    for leg in "GET $API/sql-pulls/$PID pull" "PUT $API/sql-pulls/$PID/schedule pull" "POST $API/sql-pulls/$PID/run pull" \
+               "GET $API/sql-pull-runs/$RID run" "POST $API/sql-pull-runs/$RID/cancel run" \
+               "GET $URL/$CID/catalog/public/inv47 connection" "DELETE $API/sql-pulls/$PID pull"; do
+      what=${leg##* }; leg=${leg% *}; m=${leg%% *}; u=${leg#* }
+      if [ "$m" = "PUT" ]; then OUT=$(curl -sS -w '\n%{http_code}' -X PUT -H "Authorization: Bearer $PUBB" -H "$JSON" --data '{"kind":"nightly","hour":3}' "$u")
+      else OUT=$(curl -sS -w '\n%{http_code}' -X "$m" -H "Authorization: Bearer $PUBB" "$u"); fi
+      rc=$(printf '%s' "$OUT" | tail -1); said=$(printf '%s' "$OUT" | sed '$d' | jget 'd["detail"]')
+      # the words count as well: "not found or already finished" is what the OWNER of a finished run is told
+      if [ "$rc" = "404" ] && [ "$said" = "$what not found" ]; then echo "  [8e] publisher B $m ${u#"$API"} -> 404"
+      else echo "  [8e] FAIL: publisher B $m ${u#"$API"} -> $rc '$said' (expect 404 '$what not found')"; fail=1; fi
+    done
+    now=$(pull_now)
+    [ -n "$was" ] && [ "$was" = "$now" ] && echo "  [8e] A's pull is as it was, with no run added" || { echo "  [8e] FAIL: A's pull changed, or could not be read"; fail=1; }
+  fi
   # [8d] V111: a connection NAME is unique per owner — B reusing A's exact name must succeed (a 409 here would
   #      tell B that A has a connection by that name: existence disclosed by a constraint)
   ANAME=$(printf '%s' "$BODY" | jget 'd.get("name","")')
@@ -166,6 +242,10 @@ if [ -n "$CID" ]; then
   echo "  [12] admin DELETE -> $rc, again -> $rc2 (expect 204, 404)"
   [ "$rc" = "204" ] && [ "$rc2" = "404" ] || { echo "      FAIL"; fail=1; }
   [ "$rc" = "204" ] && CID=""
+fi
+if [ -n "$LID" ]; then
+  rc=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Bearer $PUBA" "$API/layers/$LID")
+  case "$rc" in 2*) LID="" ;; *) echo "      note: the pulled table's delete -> $rc (leg_cleanup tries again)" ;; esac
 fi
 
 if [ "$fail" = "0" ]; then echo "inv47: PASS"; else echo "inv47: FAIL"; fi

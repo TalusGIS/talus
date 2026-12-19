@@ -21,6 +21,8 @@ things are taken out of any value, written text included: the value of a paramet
 it is a key (`token=`, `apikey=` and the like), after a `?` or, inside an address, after a `#`; and a
 user name or password written into an address before its host. An address with a space or a quote
 in its query does not read as one whole value, and a key is not part of what anyone meant to write.
+An item's description, its metadata and a group's summary are text a person wrote, and the same two
+things are taken out of them.
 
 Text a person typed goes into CSV files that are likely to be opened in a spreadsheet. A cell that
 begins with a character a spreadsheet would run as a formula is written with a leading apostrophe.
@@ -49,7 +51,8 @@ from .names import safe_name
 # Every column this module may read, by table. Nothing else is asked of these tables.
 READS: dict[str, tuple[str, ...]] = {
     "platform.layers": ("layer_id", "display_name", "status", "geom_type", "created_at", "updated_at"),
-    "platform.layer_views": ("view_layer_id", "source_layer_id", "allowed_columns", "filter_def", "join_table_id"),
+    "platform.layer_views": ("view_layer_id", "source_layer_id", "allowed_columns", "filter_def", "join_table_id",
+                             "join_spec"),
     "platform.web_maps": ("id", "title", "description", "definition", "owner_id", "created_at", "updated_at"),
     "platform.rasters": ("id", "title", "description", "status", "owner_id", "size_bytes", "created_at", "updated_at"),
     "platform.field_projects": ("id", "title", "description", "owner_id", "source_web_map_id", "created_at", "updated_at"),
@@ -131,13 +134,20 @@ _BETWEEN_ADDRESSES = " \t\r\n,;| ​‌‍⁠﻿"
 # (`api%5Fkey`). The value ends where the next parameter, a fragment, a space, a quote or an angle
 # bracket begins. After a `?`, `&` or `;` anywhere; after a `#` only inside a web address (a sign-in
 # service hands its key back there), so that `C#key=` in a sentence is left alone.
-_KEY_NAME = r"(?:(?:[a-z0-9_.\-]|%[0-9a-f]{2})*(?:token|key|secret|password|passwd|pwd|signature|credential)|sig|auth)="
+# An address can be the value of a parameter of another one, as in a link that opens a service in a map
+# viewer. Its own `?`, `&`, `;`, `#` and `=` are then percent-encoded, once for each address around it
+# (`%3F`, `%253F`), and what follows the key in it goes with the key. A name stops at such a mark, so a long
+# run of them costs one short look each.
+_ENCODED_MARK = r"%(?:25)*(?:3f|26|3b|23|3d)"
+_KEY_NAME = (rf"(?:(?:[a-z0-9_.\-]|(?!{_ENCODED_MARK})%[0-9a-f]{{2}})*"
+             r"(?:token|key|secret|password|passwd|pwd|signature|credential)|sig|auth)(?:=|%(?:25)*3d)")
 _KEY_VALUE = r"[^&#;\s\"'<>\\]+"
-_KEY_PARAMETER = re.compile(rf"([?&;]{_KEY_NAME}){_KEY_VALUE}", re.IGNORECASE)
-_FRAGMENT_KEY = re.compile(rf"(#{_KEY_NAME}){_KEY_VALUE}", re.IGNORECASE)
-# In a value made only of addresses, already cut before any `?`, a key can sit only in a path (`;apikey=`):
-# its value ends at the next `/` or at what may stand between two addresses.
-_PATH_KEY = re.compile(rf"([&;]{_KEY_NAME})[^&#;/,|\s\"'<>\\\u200b\u200c\u200d\u2060\ufeff]+", re.IGNORECASE)
+_KEY_PARAMETER = re.compile(rf"((?:[?&;]|%(?:25)*(?:3f|26|3b)){_KEY_NAME}){_KEY_VALUE}", re.IGNORECASE)
+_FRAGMENT_KEY = re.compile(rf"((?:#|%(?:25)*23){_KEY_NAME}){_KEY_VALUE}", re.IGNORECASE)
+# In a value made only of addresses, already cut before any `?`, a key can sit only in a path (`;apikey=`, or
+# another address written into the path of a proxy's): its value ends at the next `/` or at what may stand
+# between two addresses.
+_PATH_KEY = re.compile(rf"((?:[&;]|{_ENCODED_MARK}){_KEY_NAME})[^&#;/,|\s\"'<>\\\u200b\u200c\u200d\u2060\ufeff]+", re.IGNORECASE)
 
 # A user name or password written into an address of any kind (`https://`, `postgresql://`, ...)
 # before its host: everything between `://` and the LAST `@` before the first `/`, `?` or `#`, as a
@@ -209,12 +219,52 @@ def cut_addresses(value: Any) -> tuple[Any, int]:
     return walk(value), changed
 
 
+def cut_written(value: Any) -> tuple[Any, int]:
+    """`value` (an item's description, or its metadata record) with the value of every parameter named
+    as a key, and every user name or password written into an address, removed, and how many were. All
+    of it is text a person wrote, so a link in it keeps its path and the rest of its query even where
+    the link is the whole text."""
+    removed = 0
+
+    def walk(v: Any) -> Any:
+        nonlocal removed
+        if isinstance(v, str):
+            v, n = _drop_key_values(v)
+            removed += n
+            return v
+        if isinstance(v, list):
+            return [walk(x) for x in v]
+        if isinstance(v, dict):
+            return {k: walk(x) for k, x in v.items()}
+        return v
+
+    return walk(value), removed
+
+
 def host_only(address: Any) -> str:
     """The host name of an address, and nothing else of it."""
     try:
         return (urlsplit(str(address or "")).hostname or "").lower()
     except ValueError:
         return ""
+
+
+def view_note(view: dict[str, Any], titles: dict[str, str]) -> str:
+    """What a view is, for someone who has only this list: the layer it shows, the columns it shows
+    and no others, the table joined to it when there is one, and its filter. A view often exists for the
+    columns it leaves out, so a description that named the filter alone would read as 'everything'."""
+    def named(layer_id: str) -> str:
+        return f"{titles.get(layer_id, layer_id)} ({layer_id})"
+
+    def as_json(value: Any) -> str:
+        return json.dumps(value, separators=(",", ":"), default=str)
+
+    note = (f"A view of {named(view['source_layer_id'])}. Its rows are that layer's rows and are not written again. "
+            f"It shows only these columns of that layer: {', '.join(view['allowed_columns'])}. ")
+    if view["join_table_id"]:
+        note += (f"It also shows columns of the table {named(view['join_table_id'])}, joined to each row: "
+                 f"{as_json(view['join_spec'])}. ")
+    return note + f"Filter: {as_json(view['filter_def'])}"
 
 
 async def write_lists(conn: AsyncConnection, archive: ArchiveWriter, warn: Callable[[str], None]) -> None:
@@ -228,6 +278,15 @@ async def write_lists(conn: AsyncConnection, archive: ArchiveWriter, warn: Calla
 async def _write(conn: AsyncConnection, archive: ArchiveWriter, warn: Callable[[str], None]) -> None:
     async def put(name: str, text: str) -> None:
         await run_in_threadpool(archive.add_text, name, text)
+
+    addresses_cut = 0
+
+    def written(value: Any) -> Any:
+        """Text a person wrote about an item, as it goes into the archive."""
+        nonlocal addresses_cut
+        cut, removed = cut_written(value)
+        addresses_cut += removed
+        return cut
 
     users = await _rows(conn, "platform.users", "username")
     names = {str(u["id"]): (u["display_name"] or u["username"] or u["email"] or str(u["id"])) for u in users}
@@ -270,7 +329,7 @@ async def _write(conn: AsyncConnection, archive: ArchiveWriter, warn: Callable[[
         except HTTPException:
             groups_unread += 1
             owner = _UNREADABLE
-        group_rows.append((g["group_id"], g["display_name"], g["summary"], owner, g["system"], g["created_at"]))
+        group_rows.append((g["group_id"], g["display_name"], written(g["summary"]), owner, g["system"], g["created_at"]))
         if members is None:
             member_rows.append((g["group_id"], g["display_name"], "", _UNREADABLE))
         else:
@@ -299,11 +358,7 @@ async def _write(conn: AsyncConnection, archive: ArchiveWriter, warn: Callable[[
                 "title": l["display_name"] or lid, "ref": f"layer:{lid}", "owner_id": None,
                 "created": l["created_at"], "updated": l["updated_at"], "note": ""}
         if lid in views:
-            v = views[lid]
-            item["kind"] = "view"
-            item["note"] = (f"A saved filter over {layer_titles.get(v['source_layer_id'], v['source_layer_id'])} "
-                            f"({v['source_layer_id']}). Its rows are that layer's rows and are not written again. "
-                            f"Filter: {json.dumps(v['filter_def'], separators=(',', ':'), default=str)}")
+            item["kind"], item["note"] = "view", view_note(views[lid], layer_titles)
         elif l["status"] != "ready":
             item["note"] = f"Not ready ({l['status']}); not in this export."
         if lid in web_sources:
@@ -316,7 +371,7 @@ async def _write(conn: AsyncConnection, archive: ArchiveWriter, warn: Callable[[
         for r in rows:
             items.append({"kind": kind, "id": str(r["id"]), "title": r["title"], "ref": f"{ref_type}:{r['id']}",
                           "owner_id": r.get("owner_id"), "created": r["created_at"], "updated": r["updated_at"],
-                          "note": note(r)})
+                          "description": written(r["description"]), "note": note(r)})
 
     web_maps = await _rows(conn, "platform.web_maps", "title")
     plain("web map", "web_map", web_maps)
@@ -326,7 +381,8 @@ async def _write(conn: AsyncConnection, archive: ArchiveWriter, warn: Callable[[
           + (f" Made from web map {r['source_web_map_id']}." if r["source_web_map_id"] else ""))
     for r in await _rows(conn, "platform.external_refs", "title"):
         items.append({"kind": "outside service", "id": str(r["id"]), "title": r["title"], "ref": f"layer:{r['id']}",
-                      "owner_id": r["owner_id"], "created": r["created_at"], "updated": r["updated_at"], "note": "",
+                      "owner_id": r["owner_id"], "created": r["created_at"], "updated": r["updated_at"],
+                      "description": written(r["description"]), "note": "",
                       "source_kind": r["external_kind"], "source_host": host_only(r["url"])})
     extras = {"story map": ("story_map", "story-maps"), "dashboard": ("dashboard", "dashboards"),
               "report": ("report", "reports")}
@@ -359,31 +415,33 @@ async def _write(conn: AsyncConnection, archive: ArchiveWriter, warn: Callable[[
         warn(f"The authorization service could not be asked about {unread} item(s); their sharing reads "
              f"'{_UNREADABLE}' in lists/sharing.csv and lists/items.csv.")
     await put("lists/items.csv", to_csv(
-        ("kind", "id", "title", "owner", "public", "created", "updated", "source_kind", "source_host", "note"),
+        ("kind", "id", "title", "owner", "public", "created", "updated", "source_kind", "source_host", "note",
+         "description"),
         ((i["kind"], i["id"], i["title"], i.get("owner", ""), i.get("public", ""), i["created"], i["updated"],
-          i.get("source_kind", ""), i.get("source_host", ""), i["note"]) for i in items),
+          i.get("source_kind", ""), i.get("source_host", ""), i["note"], i.get("description")) for i in items),
     ))
     await put("lists/sharing.csv", to_csv(
         ("item_kind", "item_id", "item_title", "shared_with_kind", "shared_with", "level"), sharing_rows))
 
     # -- pick-lists ---------------------------------------------------------------------------
-    domain_names = {str(d["id"]): d["name"] for d in await _rows(conn, "platform.domains", "name")}
+    domains = await _rows(conn, "platform.domains", "name")
+    domain_names = {str(d["id"]): d["name"] for d in domains}
+    domain_descriptions = {str(d["id"]): written(d["description"]) for d in domains}
     values = await _rows(conn, "platform.domain_values", "sort_order")
     values.sort(key=lambda v: (domain_names.get(str(v["domain_id"]), ""), v["sort_order"], v["code"]))
     await put("lists/pick-lists.csv", to_csv(
-        ("list_id", "list_name", "code", "words", "in_use", "order"),
+        ("list_id", "list_name", "code", "words", "in_use", "order", "list_description"),
         ((v["domain_id"], domain_names.get(str(v["domain_id"]), ""), v["code"], v["label"], v["active"],
-          v["sort_order"]) for v in values),
+          v["sort_order"], domain_descriptions.get(str(v["domain_id"]))) for v in values),
     ))
 
     # -- definitions, as a record -------------------------------------------------------------
-    addresses_cut = 0
-
     def definition(folder: str, r: dict[str, Any]) -> tuple[str, str]:
         nonlocal addresses_cut
         cut, changed = cut_addresses(r["definition"])
         addresses_cut += changed
-        body = {"id": str(r["id"]), "title": r["title"], "description": r["description"],
+        # The description is in items.csv as well; what was taken out of it was counted there.
+        body = {"id": str(r["id"]), "title": r["title"], "description": cut_written(r["description"])[0],
                 "owner": who(r["owner_id"]), "created": r["created_at"], "updated": r["updated_at"],
                 "definition": cut}
         return (f"{folder}/{safe_name(r['title'], fallback='untitled')}__{r['id']}.json",
@@ -395,19 +453,19 @@ async def _write(conn: AsyncConnection, archive: ArchiveWriter, warn: Callable[[
         for r in extra_rows[kind]:
             await put(*definition(folder, r))
 
-    if addresses_cut:
-        warn(f"{addresses_cut} web address(es) that maps and other items point at were written "
-             "without what followed a '?' or '#', or without the value of a part named as a key "
-             "(such as 'token=' or 'apikey='), where an address can carry a key. The host and path are kept. "
-             "A link inside text a person wrote is left as written, apart from such a key and a user name or "
-             "password written into it.")
-
     # -- metadata -----------------------------------------------------------------------------
     for m in await _rows(conn, "platform.item_metadata", "item_id"):
         stamp = m["updated_at"].date().isoformat() if m["updated_at"] else ""
         try:
-            body = to_iso19139(m["doc"] or {}, str(m["item_id"]), stamp)
+            body = to_iso19139(written(m["doc"] or {}), str(m["item_id"]), stamp)
         except Exception:  # noqa: BLE001 - one unreadable record must not cost the whole export
             warn(f"The metadata of {m['item_type']} {m['item_id']} could not be written as XML and was left out.")
             continue
         await put(f"metadata/{safe_name(m['item_type'])}__{safe_name(m['item_id'], max_len=60)}.xml", body)
+
+    if addresses_cut:
+        warn(f"{addresses_cut} web address(es) in maps, other items, descriptions and metadata were written "
+             "without what followed a '?' or '#', or without the value of a part named as a key "
+             "(such as 'token=' or 'apikey='), where an address can carry a key. The host and path are kept. "
+             "A link inside text a person wrote is left as written, apart from such a key and a user name or "
+             "password written into it.")

@@ -8,7 +8,11 @@ really registered and fails when
   * a line has no route: a route was removed or renamed and the list was not updated;
   * a word disagrees with the code, where the code can be asked. A route listed for administrators
     must carry the administrator dependency; a route that takes no sign-in at all may only be listed
-    as open; a route listed as open must be on the short list of routes that are open on purpose.
+    as open; a route listed as open must be on the short list of routes that are open on purpose;
+  * a route listed by a role or as "sign-in" takes an id, and the list does not say whether its answer
+    depends on whose thing that is; or the list says it does and the handler never asks;
+  * a route is registered twice. The server answers with the first, so a second copy behind other
+    dependencies could be the one that serves while the one that was looked at does not.
 
 The word is checked against what a route DECLARES. Whether "item" means view, edit or own is the
 handler's business and is not checked here.
@@ -125,6 +129,18 @@ def split_mounts(found):
     return {**versioned, **root_only}, set(root_only), wrong
 
 
+def registered_twice(found) -> list:
+    """The routes one mount holds more than once. The list is keyed by method and path, so a second copy
+    would otherwise stand in for the first without a word."""
+    seen, twice = set(), set()
+    for f in found:
+        place = (f.versioned, f.key)
+        if place in seen:
+            twice.add(f"{f.key}  ({'/api/v1' if f.versioned else 'the unversioned root'})")
+        seen.add(place)
+    return sorted(twice)
+
+
 def _source(fn) -> str:
     try:
         return inspect.getsource(fn)
@@ -162,6 +178,27 @@ def reaches(fn, needle, depth: int = 2, skip=()) -> bool:
 _OWN_REFUSAL = re.compile(
     r"if [^\n]*\bprincipal is None\b[^\n]*:[^\n]*\n(?:[ \t]*#[^\n]*\n)*[ \t]*raise HTTPException"
 )
+
+
+# A handler asking whose thing an id names: it compares an owner with the caller, or asks the
+# authorization service what the caller may do with it.
+_ASKS_WHOSE = re.compile(
+    r"\bowns\(|\bowner_id = %s|\[\"ownerId\"\] != str\(user\.id\)|run_owner\([^)]*\) != str\(user\.id\)|\"can_view\""
+)
+
+
+def whose_is_it(routes_found, routes, asks, same_for_everyone) -> list:
+    """What is wrong with what the list says about routes that take an id and are judged by a role or a
+    sign-in: each is named in exactly one of the two, nothing else is, and one said to ask does."""
+    judged = {k for k, w in routes.items() if "{" in k and w in ("sign-in", "role:publisher")}
+    asks, same = set(asks), set(same_for_everyone)
+    wrong = [f"{k}: takes an id, and neither ASKS_WHOSE_IT_IS nor SAME_FOR_EVERYONE names it" for k in sorted(judged - asks - same)]
+    wrong += [f"{k}: named in both ASKS_WHOSE_IT_IS and SAME_FOR_EVERYONE" for k in sorted(asks & same)]
+    wrong += [f"{k}: named in ASKS_WHOSE_IT_IS or SAME_FOR_EVERYONE, which are for a listed route that takes an id and is "
+              "judged by the publisher role or a sign-in" for k in sorted((asks | same) - judged)]
+    wrong += [f"{k}: in ASKS_WHOSE_IT_IS, but nothing in its handler asks whose it is" for k in sorted(asks & judged)
+              if k in routes_found and not reaches(routes_found[k].endpoint, _ASKS_WHOSE)]
+    return wrong
 
 
 def _on_sign_in_mount(key: str) -> bool:
@@ -279,10 +316,14 @@ def _inventory():
     return _load(Path(__file__).with_name("route_inventory.py"))
 
 
-def _core():
+def _found():
     from app.main import app
 
-    found, other, elsewhere = discover(app, _OWNER)
+    return discover(app, _OWNER)
+
+
+def _core():
+    found, other, elsewhere = _found()
     routes, root_only, mirror_wrong = split_mounts(found)
     return routes, root_only, mirror_wrong, other, elsewhere
 
@@ -327,6 +368,18 @@ def test_every_word_is_from_the_vocabulary():
 def test_each_word_agrees_with_what_the_route_declares():
     wrong = _problems()["word and code disagree"]
     assert not wrong, _say(wrong, "the list and the code disagree")
+
+
+def test_no_route_is_registered_twice():
+    twice = registered_twice(_found()[0])
+    assert not twice, _say(twice, "registered more than once; the server answers with the first")
+
+
+def test_a_route_that_takes_an_id_says_whether_it_asks_whose_it_is():
+    inv = _inventory()
+    wrong = whose_is_it(_core()[0], inv.ROUTES, inv.ASKS_WHOSE_IT_IS, inv.SAME_FOR_EVERYONE)
+    assert not wrong, _say(wrong, "a role or a sign-in says who may use a route, not on whose things")
+    assert all(why.strip() for why in inv.SAME_FOR_EVERYONE.values())
 
 
 def test_every_route_open_on_purpose_says_why():

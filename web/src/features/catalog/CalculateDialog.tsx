@@ -6,6 +6,7 @@ import type { CalcOp, DomainValue, FeatureCalcPayload, LayerColumn, MyLayer, Spa
 import { colLabel } from './format'
 import CloseButton from '@/components/CloseButton'
 import { formTimeToSend } from '@/lib/localTime'
+import { tooLongToKeep } from '@/features/map/slotFormChecks'
 
 /**
  * Calculate — the Pro "Calculate Geometry Attributes" analog (decision-geometry-calc.md), fenced
@@ -91,6 +92,7 @@ export default function CalculateDialog({
   const geometryOp = op !== 'set'
   const isLength = op === 'length' || op === 'perimeter'
   const units = isLength ? LENGTH_UNITS : AREA_UNITS
+  const valueError = op === 'set' && target?.type === 'numeric' && !clearValue ? tooLongToKeep(valueText) : null
 
   /** Any parameter change invalidates the preview (Apply re-arms only after a fresh dry run). */
   function touch(): void {
@@ -115,7 +117,7 @@ export default function CalculateDialog({
     if (op === 'set') {
       if (clearValue) return true
       if (valueText === '') return false
-      if (target?.type === 'numeric') return Number.isFinite(Number(valueText))
+      if (target?.type === 'numeric') return Number.isFinite(Number(valueText)) && valueError === null
       return true
     }
     return true // x / y (srid defaults server-side to the working CRS)
@@ -305,6 +307,7 @@ export default function CalculateDialog({
               <div className="sign-form__field">
                 <span>Value</span>
                 {valueInput()}
+                {valueError !== null && <span className="modal__field-error">{valueError}</span>}
                 <label style={{ fontSize: '0.85em', fontWeight: 'normal' }}>
                   <input type="checkbox" checked={clearValue} onChange={(e) => { setClearValue(e.target.checked); touch() }} /> Clear
                   the field (set to empty)

@@ -697,6 +697,8 @@ def test_the_last_administrator_is_kept_however_the_id_is_typed(monkeypatch):
     def answer(sql, params):
         if "removed_at FROM platform.users WHERE id" in sql:
             return [("human", "The Administrator", None)] if params[0] == _USER else []
+        if "pg_try_advisory_xact_lock" in sql:
+            return [(True,)]  # nobody else is changing an administrator
         if "WHERE principal_type = 'human' AND disabled_at IS NULL" in sql:
             return [(_USER,)]
         raise AssertionError(sql)

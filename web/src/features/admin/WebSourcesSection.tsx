@@ -31,6 +31,7 @@ import {
   pauseReason,
   refusalHelp,
   scheduleFormFrom,
+  scheduleZone,
   webRunSummary,
   webScheduleLabel,
   type ScheduleForm,
@@ -92,9 +93,7 @@ function ScheduleEditor({ source, busy, onSave, onCancel }: { source: WebSource;
   // A paused source is by hand only, and saving "by hand" again would resume nothing: it is offered
   // the schedule a new source starts with instead.
   const [form, setForm] = useState<ScheduleForm>(paused ? DEFAULT_SCHEDULE_FORM : scheduleFormFrom(source.schedule))
-  // A source keeps the time zone its hour was set in, so changing the hour does not also move it to
-  // wherever this browser happens to be. A paused source is being set up afresh, on this person's clock.
-  const zone = paused ? browserTimeZone() : (source.schedule.timezone ?? browserTimeZone())
+  const zone = scheduleZone(source, browserTimeZone())
   const built = buildWebSchedule(form, zone)
   return (
     <div>

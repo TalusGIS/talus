@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useAuth } from 'react-oidc-context'
 
 import { ApiError, fetchAttachmentBlob, fetchFeatureAttachments, fetchFeatureHistory, getCustomDomain } from '@/lib/api'
@@ -54,6 +54,8 @@ export interface RecordDetailProps {
   /** Live-map PNG capture handed to the Talus+ "Generate sheet" action (the '@paid' seam; the
    *  public build's stub renders nothing). Absent on surfaces without a map. */
   captureMap?: () => Promise<Blob | null>
+  /** A line above the record, from a caller that could not read it again. */
+  notice?: ReactNode
 }
 
 // Only these render as an <img> thumbnail; HEIC/TIFF/BMP + all docs show a file chip (no broken images).
@@ -88,6 +90,7 @@ export default function RecordDetail({
   geomType,
   displayColor,
   captureMap,
+  notice,
 }: RecordDetailProps) {
   const codeLabels = useCodeLabels(columns)
   const { items, loading, error, token } = useFeatureAttachments(layerId, recordId)
@@ -160,6 +163,7 @@ export default function RecordDetail({
       }
       onClose={onClose}
     >
+      {notice}
       {/* Where the record IS (§3.2) — nothing for a geometry-less table. */}
       <LocationStrip geometry={geometry ?? null} />
 
@@ -245,10 +249,11 @@ function useCodeLabels(columns: LayerColumn[]): Record<string, Record<string, st
             for (const v of d.values) m[v.code] = v.label
             return [id, m] as const
           })
-          .catch(() => [id, {} as Record<string, string>] as const),
+          .catch(() => [id, null] as const),
       ),
     ).then((pairs) => {
-      if (active) setLabels(Object.fromEntries(pairs))
+      // A list that could not be read again keeps its labels: the codes would show in their place.
+      if (active) setLabels((prev) => Object.fromEntries(pairs.map(([id, m]) => [id, m ?? prev[id] ?? {}])))
     })
     return () => {
       active = false
@@ -465,6 +470,7 @@ function AttachmentsPanel({
   // View + download only. Adding attachments now lives in the feature EDIT form
   // (decision-attachments-in-edit-form.md); the read drawer no longer uploads or deletes.
   const [opError, setOpError] = useState<string | null>(null)
+  useEffect(() => setOpError(null), [items]) // a download that failed was another record's, once that one is open
 
   // Nothing to show → render nothing (no empty box on a layer with no attachments).
   if (!loading && !error && items.length === 0) return null

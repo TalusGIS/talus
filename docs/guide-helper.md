@@ -60,9 +60,11 @@ Use this when something in the deployment is not working and you want the Helper
 4. Untick any section you do not want to send. At least one section must stay ticked.
 5. Type what is wrong, for example *"Why is sharing not working?"* If a Talus error message gave you an error code, paste
    the code into your question. The preview then adds the records for that one request.
-6. Choose **Send and ask**.
+6. Choose **Send and ask**, or press Ctrl+Enter (Command+Enter on a Mac).
 
-Nothing leaves your server until you choose **Send and ask**. Secrets are removed before the preview is shown. Names and
+Nothing leaves your server until you do, and nothing is sent until the preview is on the screen. If the preview cannot be
+put together, choose **Try again** beside it. The server puts the same sections together again at the moment of sending, so a
+log line written in between can differ from what you saw. Secrets are removed before the preview is shown. Names and
 host names are kept, because they are what makes a diagnosis useful; untick a section to leave it out.
 
 The sections you can send:

@@ -17,7 +17,9 @@ The rules, in order, for the first address and for every redirect:
                    network and is refused unless the policy returns an approval for that host
                    and port. The refusal comes before a connection is opened.
 3.               — plain `http` is accepted only for an approved inside host whose approval
-                   says so. A public address is always `https` with the certificate verified.
+                   says so, and then goes to an address on a private range: a machine can have a
+                   public address beside its private one. A public address is always `https` with
+                   the certificate verified.
 4. `fetch`       — the connection goes to the address that was checked; the name travels in the
                    Host header and the TLS handshake, so the certificate is still verified
                    against the name. The name is not resolved a second time.
@@ -260,13 +262,14 @@ async def check(target: Target, policy: Policy, *, start: Target | None = None,
     never: set[str] = set()
     for own in await policy.never_addresses():
         never |= address_forms(own)
-    inside = False
+    inside_addr: str | None = None
     for addr in addrs:
         # Every address counts: one refused address refuses the name, whichever comes first.
         if is_denied_address(addr, allow_private=True) or address_forms(addr) & never:
             raise refused
-        if is_denied_address(addr, allow_private=False):
-            inside = True
+        if inside_addr is None and is_denied_address(addr, allow_private=False):
+            inside_addr = addr
+    inside = inside_addr is not None
 
     approval: InsideApproval | None = None
     if inside:
@@ -279,7 +282,9 @@ async def check(target: Target, policy: Policy, *, start: Target | None = None,
                              f"'{host}' is inside your network: an administrator must approve {host} on port {target.port} first")
     if target.scheme == "http" and not (approval is not None and approval.allow_http):
         raise FetchError("scheme_not_https", "the address must start with https://")
-    return Checked(addr=addrs[0], inside=inside, approval=approval)
+    # Unencrypted, it must not leave the network: the private address, wherever the name's answer lists it.
+    addr = inside_addr if target.scheme == "http" and inside_addr is not None else addrs[0]
+    return Checked(addr=addr, inside=inside, approval=approval)
 
 
 # ---------------------------------------------------------------------------------------------

@@ -17,7 +17,7 @@ from uuid import UUID
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, status
 from psycopg import AsyncConnection
-from psycopg.errors import UniqueViolation
+from psycopg.errors import LockNotAvailable, UniqueViolation
 
 from ..config import GeocoderConfig
 from ..db import get_db, get_owner_db
@@ -30,6 +30,7 @@ from ..geocoders import (
     GeocoderTestRequest,
     GeocoderTestResult,
     GeocoderWrite,
+    TokenNeeded,
     _validate_url,
     create_geocoder,
     delete_geocoder,
@@ -66,6 +67,15 @@ def _bad_mapping(exc: MappingError) -> HTTPException:
     return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
 
 
+def _layer_in_use() -> HTTPException:
+    """The layer a locator searches was not free for its index to be changed (geocode_internal)."""
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="This locator cannot be changed just now: an export, a backup, an import or a refresh is using "
+               "its layer. Nothing was changed; try again when it has finished.",
+    )
+
+
 @router.get("", summary="List the org's geocoders (admin only)")
 async def list_geocoders(
     conn: AsyncConnection = Depends(get_db, scope="function"),
@@ -85,6 +95,9 @@ async def add_geocoder(
     except UniqueViolation:
         await conn.rollback()
         raise _dup_name(body.name)
+    except LockNotAvailable:
+        await conn.rollback()
+        raise _layer_in_use()
     except MappingError as exc:
         await conn.rollback()
         raise _bad_mapping(exc)
@@ -210,10 +223,13 @@ async def edit_geocoder(
     except UniqueViolation:
         await conn.rollback()
         raise _dup_name(body.name)
+    except LockNotAvailable:
+        await conn.rollback()
+        raise _layer_in_use()
     except MappingError as exc:
         await conn.rollback()
         raise _bad_mapping(exc)
-    except SecretKeyUnavailable as exc:
+    except (SecretKeyUnavailable, TokenNeeded) as exc:
         await conn.rollback()
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
     if row is None:
@@ -229,6 +245,11 @@ async def remove_geocoder(
     admin: User = Depends(_require_admin),
 ) -> None:
     uid = _parse_uuid(gid)
-    if not await delete_geocoder(conn, uid):
+    try:
+        deleted = await delete_geocoder(conn, uid)
+    except LockNotAvailable:
+        await conn.rollback()
+        raise _layer_in_use()
+    if not deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="geocoder not found")
     log.info("geocoder_deleted", actor=str(admin.id), id=gid)

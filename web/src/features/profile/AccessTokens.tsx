@@ -11,6 +11,9 @@ import {
 } from '@/lib/api'
 import { useIsAdmin } from '@/lib/auth/roles'
 import CloseButton from '@/components/CloseButton'
+import ReadFailed from '@/components/ReadFailed'
+import { LatestRead } from '@/lib/latestRead'
+import { readFault } from '@/lib/readFault'
 import useConfirm from '@/components/useConfirm'
 
 /**
@@ -49,20 +52,25 @@ export default function AccessTokensSection({ accessToken }: { accessToken: stri
   const { confirm, confirmDialog } = useConfirm()
   const [tokens, setTokens] = useState<PatSummary[] | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null) // why the last read failed; cleared by the next good one
   const [showMint, setShowMint] = useState(false)
   const [minted, setMinted] = useState<PatMinted | null>(null)
   const [actingOn, setActingOn] = useState<string | null>(null)
 
+  const [reads] = useState(() => new LatestRead()) // a slower answer to an earlier read must not undo a change made here
   const reload = useCallback(async () => {
     if (!accessToken) return
+    const counts = reads.begin()
     try {
-      setTokens(await fetchMyTokens(accessToken))
+      const mine = await fetchMyTokens(accessToken)
+      if (!counts()) return
+      setTokens(mine)
       setError(null)
+      setLoadError(null)
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to load tokens')
-      setTokens([])
+      if (counts()) setLoadError(readFault(err)) // the list already read stays: "No tokens yet" would be untrue
     }
-  }, [accessToken])
+  }, [reads, accessToken])
 
   useEffect(() => {
     void reload()
@@ -124,8 +132,12 @@ export default function AccessTokensSection({ accessToken }: { accessToken: stri
 
         {error !== null && <div className="tokpanel__error">{error}</div>}
 
+        {loadError !== null && (
+          <ReadFailed what="Your tokens" why={loadError} stale={tokens !== null} onRetry={() => { setLoadError(null); void reload() }} />
+        )}
+
         {tokens === null ? (
-          <div className="tokpanel__empty">Loading…</div>
+          loadError === null && <div className="tokpanel__empty">Loading…</div>
         ) : tokens.length === 0 ? (
           <div className="tokpanel__empty">
             No tokens yet — create one the first time you connect ArcGIS Pro or QGIS.

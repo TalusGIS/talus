@@ -18,7 +18,8 @@
 # sharing. Running numbers, completion stamps and the fields worked out from them come back as the backup
 # holds them, and a running number's counter never goes back to a number already given.
 # WHAT IT DOES NOT GET BACK (said in the output too, never silent): feature attachments (rows + files —
-# a full restore includes them); relates to other tables; the layer's change history; the value of a
+# a full restore includes them); relates to other tables; the layer's change history; the web address or
+# database a layer was refreshed from, so it comes back as an ordinary layer that no longer refreshes; the value of a
 # running number that the backup does not have as one, or a field worked out from a number or a stamp
 # whose calculation was added or changed after the backup (empty or out of date; one worked out on every
 # save is named in the output, and Recalculate fills it).
@@ -26,6 +27,9 @@
 # ORDER MATTERS: the database validates every row's field values against the layer's field definitions,
 # so the definitions are restored BEFORE the rows. (Until this was done, recovering any layer whose rows
 # carried field values failed at the first row.)
+#
+# A LAYER THAT IS STILL THERE AND STILL REFRESHES: rows put back into it are its source's to take away. The
+# next refresh makes the layer equal to its source again. The plan and the result both say so.
 #
 # HOW IT'S SAFE:
 #   - The READ side is isolated: the backup's talusgis/openfga dumps restore into THROWAWAY scratch DBs
@@ -55,14 +59,15 @@ STAGE="platform._t47_stage"                                # transient staging t
 
 # ---- flags --------------------------------------------------------------------------------------
 BACKUP_ID=""; ITEM=""; AGE_KEY=""; APPLY=0; LIST=0
+needs_value(){ [ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 2; }; }   # without one, `shift 2` shifts nothing and the loop never ends
 while [ $# -gt 0 ]; do
   case "$1" in
-    --backup-id) BACKUP_ID="${2:-}"; shift 2;;
-    --item) ITEM="${2:-}"; shift 2;;
-    --age-key) AGE_KEY="${2:-}"; shift 2;;
+    --backup-id) needs_value "$@"; BACKUP_ID="$2"; shift 2;;
+    --item) needs_value "$@"; ITEM="$2"; shift 2;;
+    --age-key) needs_value "$@"; AGE_KEY="$2"; shift 2;;
     --apply) APPLY=1; shift;;
     --list) LIST=1; shift;;
-    -h|--help) sed -n '2,32p' "$0"; exit 0;;
+    -h|--help) sed -n '2,36p' "$0"; exit 0;;
     *) echo "unknown arg: $1" >&2; exit 2;;
   esac
 done
@@ -201,9 +206,25 @@ MISSING_TUPLES="$(comm -23 "$SCR_TUPLES" "$LIVE_TUPLES")"
 N_SCR_T="$(grep -c . "$SCR_TUPLES" 2>/dev/null)"; [ -n "$N_SCR_T" ] || N_SCR_T=0
 N_MISS_T="$(printf '%s' "$MISSING_TUPLES" | grep -c . 2>/dev/null)"; [ -n "$N_MISS_T" ] || N_MISS_T=0
 
+# ---- what the layer is refreshed from, if anything, and what that means for this restore ---------
+refreshed_from(){  # <REC | LIVE> -> "a web address", "a database", or nothing (also where the tables do not exist yet)
+  if [ -n "$("$1" "SELECT 1 FROM platform.web_sources WHERE target_layer_id='$ITEM'")" ]; then echo "a web address"
+  elif [ -n "$("$1" "SELECT 1 FROM platform.sql_pulls WHERE target_layer_id='$ITEM'")" ]; then echo "a database"; fi
+}
+source_note(){  # says it, in the plan and again beside the result; nothing for a layer that refreshes from nowhere
+  if [ -n "$LIVE_SOURCE" ]; then
+    echo "  This layer is refreshed from $LIVE_SOURCE. Its next refresh makes it equal to that source again, and"
+    echo "  can remove the rows put back here. To keep them, detach the source before it refreshes: Catalog, Data sources."
+  elif [ -n "$BACKUP_SOURCE" ]; then
+    echo "  At the backup this layer was refreshed from $BACKUP_SOURCE. That is not restored, and cannot be attached to an"
+    echo "  existing layer: the rows come back as they were at the backup and will not refresh again. Editing is off"
+    echo "  if it was off then; its owner can switch it on in Manage layer. To have it refresh, make a new layer from the source."
+  fi
+}
+
 # ---- 3. determine the recovery mode + the no-clobber check ---------------------------------------
 say "3. Plan (no-clobber check)"
-FEAT_TABLE=""; N_FEAT=0; MODE=""
+FEAT_TABLE=""; N_FEAT=0; MODE=""; LIVE_SOURCE=""; BACKUP_SOURCE=""
 if [ "$KIND" = layer ]; then
   FEAT_TABLE="assets.$ITEM"
   LIVE_STATUS="$(LIVE "SELECT status FROM platform.layers WHERE layer_id='$ITEM'")"
@@ -221,7 +242,9 @@ if [ "$KIND" = layer ]; then
     N_LF="$(REC "SELECT count(*) FROM platform.layer_fields WHERE layer_id='$ITEM'")"
     N_LIVE_LF="$(LIVE "SELECT count(*) FROM platform.layer_fields WHERE layer_id='$ITEM'")"
   fi
+  LIVE_SOURCE="$(refreshed_from LIVE)"; BACKUP_SOURCE="$(refreshed_from REC)"
   echo "  mode: $MODE | backup features=$N_FEAT live features=$N_LIVE_FEAT | field definitions backup=$N_LF live=$N_LIVE_LF | missing tuples=$N_MISS_T/$N_SCR_T"
+  source_note
 else
   if [ -n "$(LIVE "SELECT 1 FROM platform.web_maps WHERE id::text='$ITEM'")" ]; then
     die "REFUSE TO CLOBBER: web_map '$ITEM' still EXISTS in live — it wasn't deleted (or was re-created). Aborting."
@@ -532,6 +555,7 @@ if [ "$KIND" = layer ]; then
   { [ "${LLF:-0}" -ge "${N_LF:-0}" ] 2>/dev/null; } && pass "field definitions present: $LLF (>= backup's $N_LF)" || fail "field definitions short: live=$LLF backup=$N_LF"
   echo "  NOT restored by this tool: feature attachments, relates to other tables, the layer's change history,"
   echo "  and a calculated field whose calculation the backup does not have (named above if so: run Recalculate)"
+  source_note
 else
   [ -n "$(LIVE "SELECT 1 FROM platform.web_maps WHERE id::text='$ITEM'")" ] && pass "web_map row restored" || fail "web_map row still absent"
 fi

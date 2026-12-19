@@ -360,22 +360,19 @@ async def _drop_with_the_people(
         raise   # anything else is still a server error; the layer is kept, with its owner and shares
 
 
-async def _drop_hosted_layer(conn: AsyncConnection, layer_id: str, actor: UUID, counted: int | None = None) -> int:
+async def _drop_hosted_layer(conn: AsyncConnection, layer_id: str, actor: UUID, counted: int) -> int:
     """Delete a hosted layer — spatial OR table (decision-slot-provisioning.md unified delete on the
     V059 semantics): DROP the physical asset + its audit shadow, then delete the registry row + its
     metadata + owner-field defs. Every hosted layer is on-demand now (the slot pool is retired), so
     delete is truly REMOVAL — there is no pool to return anything to. Returns the row count that went
-    with it. Called only after the regex + registry + authorize + delete-protection + view-dependency
-    guards (so layer_id is a proven token; the identifiers are defense-in-depth, never raw input)."""
+    with it, which the caller counted. Called only after the regex + registry + authorize + delete-protection +
+    view-dependency guards (so layer_id is a proven token; the identifiers are defense-in-depth, never raw input),
+    and only by `_drop_with_the_people`, which bounds the wait. A layer that was made and could not be finished
+    goes another way (`unfinished_layer`)."""
     tbl = sql.Identifier("assets", layer_id)
     audit_tbl = sql.Identifier("audit", f"{layer_id}_audit")
     async with conn.cursor() as cur:
         await _set_audit_context(cur, actor)
-        if counted is None:
-            await cur.execute(sql.SQL("SELECT count(*) FROM {tbl}").format(tbl=tbl))
-            n = (await cur.fetchone())[0]
-        else:
-            n = counted
         await cur.execute(sql.SQL("DROP TABLE {tbl}").format(tbl=tbl))
         await cur.execute(sql.SQL("DROP TABLE {atbl}").format(atbl=audit_tbl))
         await cur.execute(
@@ -384,7 +381,7 @@ async def _drop_hosted_layer(conn: AsyncConnection, layer_id: str, actor: UUID, 
         await cur.execute("DELETE FROM platform.layer_fields WHERE layer_id = %s", (layer_id,))
         await cur.execute("DELETE FROM platform.layers WHERE layer_id = %s", (layer_id,))
     await conn.commit()
-    return n
+    return counted
 
 
 # --- endpoints ------------------------------------------------------------------

@@ -15,10 +15,12 @@
 import { useEffect, useState } from 'react'
 import { ArrowRight, X } from 'lucide-react'
 
+import ReadFailed from '@/components/ReadFailed'
 import { ApiError, fetchMyLayers, getCustomDomain, listCustomFields, putFieldCalc, recalculateLayer } from '@/lib/api'
 import type { CustomField, DomainValue, MyLayer } from '@/lib/api'
 import type { Calc, CalcMode, CalcOp } from '@/features/map/calcModel'
 import { SERVER_ONLY_OPS } from '@/features/map/calcModel'
+import { readFault } from '@/lib/readFault'
 
 const OP_LABEL: Record<CalcOp, string> = {
   copy: 'Copy another field',
@@ -120,6 +122,9 @@ function resultValue(target: CustomField, raw: string): unknown {
   return raw
 }
 
+/** The lists the editor reads to choose from, as the start of "… could not be loaded". */
+const LISTS = { layers: 'Your layers', fields: 'That layer’s fields', codes: 'A pick list' }
+
 const shown = (v: unknown): string => (v === null || v === undefined ? '' : String(v))
 
 export default function FieldCalcEditor({
@@ -174,32 +179,40 @@ export default function FieldCalcEditor({
   const [width, setWidth] = useState<string>(String(c?.width ?? 0))
   const [stampValue, setStampValue] = useState<string>(c?.value ?? '')
   const [layers, setLayers] = useState<MyLayer[] | null>(null)
-  const [otherFields, setOtherFields] = useState<CustomField[]>([])
+  const [otherRead, setOtherRead] = useState<{ of: string; fields: CustomField[] } | null>(null)
+  const otherFields = otherRead !== null && otherRead.of === other ? otherRead.fields : []
   const cross = CROSS.includes(op)
+  // Why a list could not be read. It is asked for again at the next renewal of the sign-in and by Try again; what was
+  // read before stays.
+  const [lost, setLost] = useState<{ layers?: string; fields?: string; codes?: string }>({})
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     if (!cross || layers !== null) return
     fetchMyLayers(accessToken)
-      .then((r) => setLayers(r.layers))
-      .catch(() => setLayers([]))
-  }, [cross, layers, accessToken])
+      .then((r) => {
+        setLayers(r.layers)
+        setLost((cur) => ({ ...cur, layers: undefined }))
+      })
+      .catch((e) => setLost((cur) => ({ ...cur, layers: readFault(e) })))
+  }, [cross, layers, accessToken, attempt])
   useEffect(() => {
-    if (!other) {
-      setOtherFields([])
-      return
-    }
+    if (!other) return
     let live = true
+    setLost((cur) => ({ ...cur, fields: undefined })) // the reason may be another layer's
     listCustomFields(other, accessToken)
       .then((r) => {
-        if (live) setOtherFields(r.fields.filter((f) => f.active).sort((a, b) => a.sortOrder - b.sortOrder))
+        if (!live) return
+        setOtherRead({ of: other, fields: r.fields.filter((f) => f.active).sort((a, b) => a.sortOrder - b.sortOrder) })
+        setLost((cur) => ({ ...cur, fields: undefined }))
       })
-      .catch(() => {
-        if (live) setOtherFields([])
+      .catch((e) => {
+        if (live) setLost((cur) => ({ ...cur, fields: readFault(e) }))
       })
     return () => {
       live = false
     }
-  }, [other, accessToken])
+  }, [other, accessToken, attempt])
   // the layers this person may manage, of the kind the type reads; never this layer, never a view
   const otherLayers = (layers ?? []).filter(
     (l) =>
@@ -219,9 +232,18 @@ export default function FieldCalcEditor({
       if (!id || codes[id]) continue
       getCustomDomain(id, accessToken)
         .then((d) => setCodes((cur) => ({ ...cur, [id]: d.values })))
-        .catch(() => setCodes((cur) => ({ ...cur, [id]: [] })))
+        .catch((e) => {
+          // gone, or not for this person: there is nothing to offer, and no use in asking again
+          if (e instanceof ApiError && (e.status === 404 || e.status === 403)) setCodes((cur) => ({ ...cur, [id]: [] }))
+          else setLost((cur) => ({ ...cur, codes: readFault(e) }))
+        })
     }
-  }, [field.domainId, source?.domainId, accessToken, codes])
+  }, [field.domainId, source?.domainId, accessToken, codes, attempt])
+  const missing = {
+    layers: cross && layers === null,
+    fields: cross && other !== '' && otherRead?.of !== other,
+    codes: [field.domainId, source?.domainId].some((id) => id && !codes[id]),
+  }
 
   function build(): Calc {
     switch (op) {
@@ -393,6 +415,21 @@ export default function FieldCalcEditor({
             </select>
           </label>
 
+          {(['layers', 'fields', 'codes'] as const).map((list) => {
+            const why = missing[list] ? lost[list] : undefined
+            if (why === undefined) return null
+            return (
+              <ReadFailed
+                key={list}
+                what={LISTS[list]}
+                why={why}
+                onRetry={() => {
+                  setLost({})
+                  setAttempt((n) => n + 1)
+                }}
+              />
+            )
+          })}
           {cross && (
             <>
               <label className="cf-calc__row">
@@ -406,7 +443,7 @@ export default function FieldCalcEditor({
                   }}
                   aria-label="Other layer"
                 >
-                  <option value="">{layers === null ? 'Loading…' : 'choose a layer…'}</option>
+                  <option value="">{layers === null && !lost.layers ? 'Loading…' : 'choose a layer…'}</option>
                   {otherLayers.map((l) => (
                     <option key={l.id} value={l.id}>
                       {l.displayName ?? l.id}

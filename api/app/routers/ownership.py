@@ -97,7 +97,8 @@ async def my_transfer_targets(
     async with conn.cursor() as cur:
         await cur.execute(
             "SELECT id, COALESCE(display_name, username, email) FROM platform.users "
-            "WHERE principal_type = 'human' ORDER BY COALESCE(display_name, username, email)"
+            "WHERE principal_type = 'human' AND removed_at IS NULL "
+            "ORDER BY COALESCE(display_name, username, email)"
         )
         rows = await cur.fetchall()
     return {"users": [TransferTarget(id=str(r[0]), display_name=r[1]) for r in rows]}
@@ -180,7 +181,7 @@ async def transfer_ownership(
     async with conn.cursor() as cur:
         await cur.execute(
             "SELECT principal_type, COALESCE(display_name, username, email) "
-            "FROM platform.users WHERE id = %s",
+            "FROM platform.users WHERE id = %s AND removed_at IS NULL",
             (payload.newOwnerId,),
         )
         target = await cur.fetchone()

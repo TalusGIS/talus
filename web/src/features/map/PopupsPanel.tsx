@@ -80,6 +80,7 @@ export default function PopupsPanel({
       .then((res) => {
         if (cancelled) return
         loadedFor.current = layerId
+        setColumnsError(null)
         seed(res.columns)
       })
       .catch((err) => {

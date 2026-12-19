@@ -15,6 +15,7 @@ import pytest
 from fastapi import HTTPException
 from psycopg import errors as pg_errors
 
+from app.form_config import FormConfigError
 from app.routers import form_import
 from app.xlsform.convert import convert
 from tests.xlsx_fixture import SURVEY_HEAD, make_xlsx, survey_row as r
@@ -66,7 +67,7 @@ FORM = make_xlsx({"survey": [SURVEY_HEAD, r("geopoint", "loc"), r("select_one l"
                   "choices": [["list_name", "name", "label"], ["l", "x", "X"]]})
 
 
-def _run(monkeypatch, fail_on: str, failure: Exception | None, commit: bool = True):
+def _run(monkeypatch, fail_on: str, failure: Exception | None, commit: bool = True, gone: bool = True):
     made: list[str] = []
     dropped: list[str] = []
 
@@ -78,16 +79,16 @@ def _run(monkeypatch, fail_on: str, failure: Exception | None, commit: bool = Tr
         made.append(f"tal_0000000{len(made) + 1}")
         return {"layer_id": made[-1]}
 
-    async def _drop(conn, layer_id, actor):
-        dropped.append(layer_id)
-        return 0
+    async def _take_away(conn, layer_ids, actor, client):
+        dropped.extend(layer_ids)
+        return gone
 
     async def _nothing(*_a, **_kw):
         return None
 
     monkeypatch.setattr(form_import, "_create_spatial_layer", _spatial)
     monkeypatch.setattr(form_import, "_create_hosted_table", _table)
-    monkeypatch.setattr(form_import, "_drop_hosted_layer", _drop)
+    monkeypatch.setattr(form_import, "take_away", _take_away)
     monkeypatch.setattr(form_import, "_set_audit_context", _nothing)
     monkeypatch.setattr(form_import, "_finish_form", _nothing)
     conn = _Conn(fail_on, failure)
@@ -118,13 +119,26 @@ def test_a_refusal_by_the_database_at_commit_is_a_422_with_a_sentence_after_the_
     out, conn, made, dropped = _run(monkeypatch, fail_on, failure)
     assert isinstance(out, HTTPException), repr(out)
     assert out.status_code == 422
-    assert "could not store" in out.detail and "nothing was made" in out.detail
+    assert "could not store" in out.detail and "Nothing was made." in out.detail
     assert "domain_values" not in out.detail and "json" not in out.detail          # the database's words stay in the log
     assert made == ["tal_00000001", "tal_00000002"] and dropped == made               # everything made was removed
     assert conn.rollbacks >= 1
     # a pick list that had been made by then is removed too
     lists_made = fail_on != "INSERT INTO platform.domain_values"
     assert any("DELETE FROM platform.domains" in q for q in conn.statements) == lists_made
+
+
+@pytest.mark.parametrize("failure, status, said", [
+    (pg_errors.CheckViolation("refused"), 422, "could not store"),
+    (FormConfigError(["a rule"]), 422, "could not be set up as read"),
+    (HTTPException(409, "a pick list named 'q' already exists"), 409, "already exists"),
+])
+def test_layers_that_could_not_be_taken_away_again_are_named(monkeypatch, failure, status, said):
+    out, _, made, _ = _run(monkeypatch, "INSERT INTO platform.layer_fields", failure, gone=False)
+    assert out.status_code == status and said in out.detail and len(made) == 2
+    assert "othing was made" not in out.detail
+    assert '. Empty layers named "Imported form", "Imported form: Visits" were made' in out.detail
+    assert "delete them from the Catalog." in out.detail
 
 
 @pytest.mark.parametrize("failure", [

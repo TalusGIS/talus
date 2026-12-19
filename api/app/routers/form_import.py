@@ -30,16 +30,17 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, field_validator
 
 from ..db import get_owner_db
-from ..form_config import FormConfigError, validate_form_config
+from ..form_config import FormConfigError, refuse_misfit_templates, validate_form_config
 from ..models.user import User
+from ..unfinished_layer import left_behind, take_away
 from ..xlsform.convert import Entry, FormPlan, Plan, convert
 from ..xlsform.reader import MAX_FILE_BYTES, XlsxError, read_xlsform
 from .layer_fields import _assert_pg_pattern
 from .layer_forms import _field_facts
 from .publisher import (
+    _AUDIT_CLIENT,
     _create_hosted_table,
     _create_spatial_layer,
-    _drop_hosted_layer,
     _require_publisher,
     _set_audit_context,
 )
@@ -176,6 +177,7 @@ async def _finish_form(conn: AsyncConnection, layer_id: str, form: FormPlan) -> 
     """The form document, checked against the fields as stored, exactly as the form door checks one."""
     facts = await _field_facts(conn, layer_id)
     cfg = validate_form_config(form.form or {"version": 1}, facts)
+    await refuse_misfit_templates(conn, cfg, facts)
     async with conn.cursor() as cur:
         await cur.execute(
             "UPDATE platform.layers SET form_config = %s, display_field = %s, "
@@ -243,32 +245,30 @@ async def import_xlsform(
     except Exception as exc:
         await conn.rollback()
         log.error("xlsform_import_failed", made=made, error=str(exc)[:300])
-        for lid in made:
-            try:
-                await _drop_hosted_layer(conn, lid, user.id)
-            except Exception:  # noqa: BLE001 — keep removing the rest
-                await conn.rollback()
-                log.error("xlsform_import_cleanup_failed", layer_id=lid)
+        gone = await take_away(conn, made, user.id, _AUDIT_CLIENT)
+        stayed = "" if gone else left_behind([plan.title, *(t.title for t in plan.tables)][:len(made)])
         if domain_ids:
             async with conn.cursor() as cur:
                 await cur.execute("DELETE FROM platform.domains WHERE id = ANY(%s::uuid[])", (domain_ids,))
             await conn.commit()
         if isinstance(exc, HTTPException):
+            if stayed:
+                raise HTTPException(status_code=exc.status_code, detail=f"{str(exc.detail).rstrip('.')}. {stayed}") from exc
             raise
         if isinstance(exc, FormConfigError):
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                                detail="The form could not be set up as read; nothing was made.")
+                                detail=f"The form could not be set up as read. {stayed or 'Nothing was made.'}")
         if isinstance(exc, (pg_errors.IntegrityError, pg_errors.DataError)):
             # The database refused a value the preview let through (one of its checks, or a value it cannot hold).
             # The converter is meant to report every such value on its row, so this is a gap in it, logged above
-            # with the database's own words; the person is told what happened and that nothing was made, not shown
-            # a server fault. Only these two families are answered this way: they are the database judging the
+            # with the database's own words; the person is told what happened and what was made, not shown a
+            # server fault. Only these two families are answered this way: they are the database judging the
             # form's values. Anything else (a lost connection, a fault in this code) is still raised as it is.
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="The form holds a value Talus could not store, which the preview did not catch; nothing was "
-                       "made. Check the form's choice names, defaults and limits for unusual characters or numbers, "
-                       "then import it again.")
+                detail="The form holds a value Talus could not store, which the preview did not catch. "
+                       f"{stayed or 'Nothing was made.'} Check the form's choice names, defaults and limits for "
+                       "unusual characters or numbers, then import it again.")
         raise
     log.info("layer_imported_from_xlsform", layer_id=layer_id, tables=table_ids, actor=actor,
              fields=len(plan.layer.fields), lists=len(plan.lists))

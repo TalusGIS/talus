@@ -106,7 +106,7 @@ data.
 
 ## 5. Verify
 
-- Sign out and back in. The **New** menu in the top navigation gains **Dashboard**, **Story map**
+- Reload the portal twice. The **New** menu in the top navigation gains **Dashboard**, **Story map**
   and **Report**, the navigation gains a **Field** tab, and Admin gains a **Talus+** group.
 - `docker compose ps` shows the api running the Talus+ image named in the fragment.
 - `bash scripts/verify-invariants/run.sh` — the security suite still passes on the upgraded
@@ -205,8 +205,8 @@ later (§4) restores the modules with their data.
 - **`loaded image id does not match`** — the image tar inside the bundle is not the one the
   signed manifest describes. Treat as a bad download; re-download.
 - **`api did not come up`** — `docker compose logs api`. Re-running the §4 command is safe.
-- **The web app looks unchanged after applying** — sign out, clear the tab, and reload; if
-  it persists, `docker compose --profile edge up -d --force-recreate caddy`.
+- **The web app looks unchanged after applying** — reload it twice: the first reload can still show
+  the old one; if it persists, `docker compose --profile edge up -d --force-recreate caddy`.
 - **AI page says `TALUS_ENCRYPTION_KEY is not set`** — the api stores the AI credential encrypted and
   needs that key in `.env`. Add it, then `docker compose up -d api` (not `restart`, which does
   not re-read `.env`).

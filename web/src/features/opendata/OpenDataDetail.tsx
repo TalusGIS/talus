@@ -4,6 +4,7 @@ import { useAuth } from 'react-oidc-context'
 import { Download } from 'lucide-react'
 
 import PanelSection from '@/components/PanelSection'
+import ReadFailed from '@/components/ReadFailed'
 import {
   cell as cellValue,
   colLabel,
@@ -24,6 +25,7 @@ import {
   type OpenDataFormat,
   type OpenDataset,
 } from '@/lib/api'
+import { readFault } from '@/lib/readFault'
 import {
   ApiSection,
   cell as rawCell,
@@ -65,15 +67,32 @@ export default function OpenDataDetail() {
   // value rather than the schema.
   const [cols, setCols] = useState<LayerColumn[] | null>(null)
 
+  const [unread, setUnread] = useState<string | null>(null) // why the last read failed; cleared by the next good one
+  const [attempt, setAttempt] = useState(0) // raised by Try again
+
+  // Another dataset starts empty. The same one read again, when the sign-in renews, stays on the page.
   useEffect(() => {
-    let active = true
     setDs(null)
     setNotFound(false)
     setPreview(null)
     setCols(null)
+    setUnread(null)
+  }, [layerId])
+
+  useEffect(() => {
+    let active = true
     fetchOpenDataset(layerId, token)
-      .then((d) => active && setDs(d))
-      .catch((e) => active && setNotFound(e instanceof ApiError && e.status === 404))
+      .then((d) => {
+        if (!active) return
+        setDs(d)
+        setNotFound(false)
+        setUnread(null)
+      })
+      .catch((e) => {
+        if (!active) return
+        if (e instanceof ApiError && e.status === 404) setNotFound(true)
+        else setUnread(readFault(e))
+      })
     fetchOpenDataPreview(layerId, 10, token)
       .then((fc) => active && setPreview(fc))
       .catch(() => active && setPreview(null)) // preview is best-effort; never blocks the page
@@ -83,14 +102,18 @@ export default function OpenDataDetail() {
     return () => {
       active = false
     }
-  }, [layerId, token])
+  }, [layerId, token, attempt])
 
   if (notFound) return <NotFoundPage />
   if (!ds) {
     return (
       <div className="opendata opendata--detail">
         <div className="opendata__body">
-          <p className="opendata__muted">Loading…</p>
+          {unread !== null ? (
+            <ReadFailed what="This dataset" why={unread} onRetry={() => { setUnread(null); setAttempt((n) => n + 1) }} />
+          ) : (
+            <p className="opendata__muted">Loading…</p>
+          )}
         </div>
       </div>
     )
@@ -121,6 +144,7 @@ export default function OpenDataDetail() {
 
       <div className="opendata__body opendata__split">
         <div className="opendata__main">
+          {unread !== null && <ReadFailed what="This dataset" why={unread} stale onRetry={() => setAttempt((n) => n + 1)} />}
           <Preview preview={preview} cols={cols} />
 
           <section className="opendata__tools">

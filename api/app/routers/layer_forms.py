@@ -19,7 +19,7 @@ from .. import calc_config
 from ..auth import _validated_claims, get_current_user
 from ..authz import view_allowed
 from ..db import get_db
-from ..form_config import FormConfigError, LayerFieldFacts, validate_form_config
+from ..form_config import FormConfigError, LayerFieldFacts, refuse_misfit_templates, validate_form_config
 from ..models.user import User
 from .symbology import _require_manage, _require_registered, _set_audit_context
 
@@ -96,6 +96,7 @@ async def set_layer_form(
     facts = await _field_facts(conn, layer_id)
     try:
         cfg = validate_form_config(payload, facts)
+        await refuse_misfit_templates(conn, cfg, facts)
     except FormConfigError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=exc.errors)
     stored = cfg.model_dump(by_alias=True, exclude_none=True)

@@ -5,11 +5,10 @@ console. It extends the Talus 19 provisioner seam from service-account *clients*
 *users*. The portal ORCHESTRATES + RECORDS; Keycloak ISSUES the identity + the one-time temporary
 password (shown to the admin ONCE — never stored by Talus, recovered by reset not retrieval).
 
-Create ordering (mirrors service_accounts.py / publisher.py's "visible, recoverable state"
-discipline): Keycloak user (the identity) + temp password -> platform.users principal row (the
-forced NOT-NULL FK target) -> realm role -> OpenFGA tuples (org membership + group memberships). A
-failure partway leaves a fail-closed result — the user can't read anything (default-deny) until its
-row + membership land, and an un-provisioned sub is rejected by auth.py (no_platform_user_row). The
+Create ordering: Keycloak user (the identity) + temp password -> realm role -> OpenFGA tuples (org
+membership + group memberships) -> platform.users principal row, LAST. The row is what lets a person
+in (auth.py refuses a sub without one: no_platform_user_row) and what the Users page lists, so a
+person is there whole or not at all: a failure at any step takes back what was made before it. The
 temp password is returned only on full success.
 
 Roles/groups are the EXISTING set (no new permission primitives): a single realm-role tier +
@@ -20,6 +19,7 @@ the thin admin surface over it). Every endpoint is behind _require_admin.
 This commit (c1) ships list + create; disable/re-enable, role/group edit, and offboard-reassign land
 in c2 (decision-user-admin.md §5).
 """
+import asyncio
 import csv
 import io
 import re
@@ -50,6 +50,7 @@ from ..db import get_db
 from ..item_ids import UuidText, path_id
 from ..deps import _require_admin
 from ..models.user import User
+from ..ratelimit import forget_validated_pat
 
 log = structlog.get_logger(__name__)
 
@@ -274,6 +275,30 @@ async def _unknown_groups(conn: AsyncConnection, group_ids: list[str]) -> list[s
     return [g for g in group_ids if g not in known]
 
 
+# The pauses, in seconds, before each try at taking a sign-in account back.
+_TAKE_BACK_PAUSES = (0, 1, 3)
+
+
+async def _take_back(sub: str, username: str, memberships: list[tuple[str, str, str]]) -> bool:
+    """Take back a person whose adding failed: the memberships written for the account, and the account itself.
+    The sign-in service may be what has just failed, and is often there again within seconds, so it is asked more
+    than once. Returns whether the account is gone."""
+    try:
+        await _openfga_delete(memberships)
+    except HTTPException:
+        # They let nobody in: the account goes, and without its row it was refused already.
+        log.error("user_create_left_memberships", sub=sub, username=username)
+    for pause in _TAKE_BACK_PAUSES:
+        await asyncio.sleep(pause)
+        try:
+            await keycloak_admin.delete_user(sub)
+            return True
+        except HTTPException:
+            continue
+    log.error("user_create_left_identity", sub=sub, username=username)
+    return False
+
+
 async def _provision_human(
     conn: AsyncConnection,
     username: str,
@@ -284,45 +309,85 @@ async def _provision_human(
     federated: bool = False,
 ) -> tuple[str, str | None]:
     """The four-step human-provision orchestration shared by single-create AND bulk import, so the
-    two paths can never diverge: (1) Keycloak identity + one-time temp password -> (2) platform.users
-    principal row (the forced NOT-NULL FK target) -> (3) realm role -> (4) OpenFGA org + group
-    tuples. Returns (sub, temp_password) — temp_password is None for a federated/SSO user (no local
-    credential). Failure modes are exactly create_user's: a Keycloak 409 (duplicate username/email)
-    raises HTTPException(409); a grant that can't be written fails CLOSED (503). The caller MUST have
-    validated `group_ids` exist (see `_unknown_groups`)."""
+    two paths can never diverge: (1) Keycloak identity + one-time temp password -> (2) realm role ->
+    (3) OpenFGA org + group tuples -> (4) platform.users principal row. Returns (sub, temp_password) —
+    temp_password is None for a federated/SSO user (no local credential). Failure modes are exactly
+    create_user's: a Keycloak 409 (duplicate username/email) raises HTTPException(409); a grant that
+    can't be written fails CLOSED (503). A failure at any step leaves nobody added; where the sign-in
+    account could not be taken back, a 502 says so and what to do. The caller MUST have validated
+    `group_ids` exist (see `_unknown_groups`)."""
     # 1. Keycloak: the identity (409 if username/email taken). A LOCAL user gets a one-time temp
     #    password; a FEDERATED (SSO) user gets NONE — they authenticate only via the linked IdP, which
     #    first-broker-login links by trusted email (create_user sets emailVerified=true). The
     #    platform.users-row gate (auth.py) is the admin-provision guarantee either way.
-    sub = await keycloak_admin.create_user(username, email, display_name)
-    temp_password: str | None = None
-    if not federated:
-        temp_password = _gen_temp_password()
-        await keycloak_admin.set_user_temp_password(sub, temp_password)
-
-    # 2. platform.users principal row — the forced NOT-NULL FK target every write needs. A human
-    #    carries NO kc_client_id (the V024 CHECK enforces it). ON CONFLICT keeps a retry idempotent.
+    #    Asked of our own list first: a name Keycloak has free but the list does not would fail after
+    #    the sign-in account was made.
     async with conn.cursor() as cur:
         await cur.execute(
-            "INSERT INTO platform.users "
-            "(id, username, email, display_name, principal_type, kc_client_id) "
-            "VALUES (%s, %s, %s, %s, 'human', NULL) "
-            "ON CONFLICT (id) DO UPDATE SET "
-            "username = EXCLUDED.username, email = EXCLUDED.email, "
-            "display_name = EXCLUDED.display_name, principal_type = 'human'",
-            (sub, username, email, display_name),
+            "SELECT 1 FROM platform.users WHERE username = %s AND removed_at IS NULL", (username,)
         )
-    await conn.commit()
+        if await cur.fetchone() is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="a user with that username or email already exists",
+            )
+    sub = await keycloak_admin.create_user(username, email, display_name)
+    temp_password: str | None = None
+    memberships: list[tuple[str, str, str]] = []
+    try:
+        if not federated:
+            temp_password = _gen_temp_password()
+            await keycloak_admin.set_user_temp_password(sub, temp_password)
 
-    # 3. Realm role: the chosen tier (POST is a no-op if already mapped).
-    await keycloak_admin.assign_realm_role(sub, role)
+        # 2. Realm role: the chosen tier (POST is a no-op if already mapped).
+        await keycloak_admin.assign_realm_role(sub, role)
 
-    # 4. OpenFGA: org membership written AT CREATION (retires the manual seed-org-membership.sh) +
-    #    any group memberships. Fails CLOSED (503) — a grant that can't be written must not report
-    #    success. Humans only get org membership; service accounts never do (Talus 19).
-    org_tuple = (f"user:{sub}", "member", _ORG_OBJECT)
-    group_tuples = [(f"user:{sub}", "member", f"group:{g}") for g in group_ids]
-    await _openfga_write([org_tuple, *group_tuples])
+        # 3. OpenFGA: org membership written AT CREATION (retires the manual seed-org-membership.sh) +
+        #    any group memberships. Fails CLOSED (503) — a grant that can't be written must not report
+        #    success. Humans only get org membership; service accounts never do (Talus 19).
+        memberships = [
+            (f"user:{sub}", "member", _ORG_OBJECT),
+            *((f"user:{sub}", "member", f"group:{g}") for g in group_ids),
+        ]
+        await _openfga_write(memberships)
+
+        # 4. platform.users principal row — the forced NOT-NULL FK target every write needs. Last: with it
+        #    the person can sign in and is on the Users page, so everything else is in place by then. A human
+        #    carries NO kc_client_id (the V024 CHECK enforces it). ON CONFLICT keeps a retry idempotent.
+        async with conn.cursor() as cur:
+            await cur.execute(
+                "INSERT INTO platform.users "
+                "(id, username, email, display_name, principal_type, kc_client_id) "
+                "VALUES (%s, %s, %s, %s, 'human', NULL) "
+                "ON CONFLICT (id) DO UPDATE SET "
+                "username = EXCLUDED.username, email = EXCLUDED.email, "
+                "display_name = EXCLUDED.display_name, principal_type = 'human'",
+                (sub, username, email, display_name),
+            )
+        await conn.commit()
+    except Exception as exc:
+        # The sign-in account exists and nobody on the Users page would: it could not be seen there or
+        # removed, and it would hold the username and email against a second try. So it goes again.
+        gone = await _take_back(sub, username, memberships)
+        try:
+            await conn.rollback()
+        except pg_errors.Error:
+            pass  # the database connection is what was lost; the first failure is the one to report
+        if not gone:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=(
+                    f'"{username}" was not added, but a sign-in account with that name was left behind, because '
+                    "the sign-in service stopped answering. Nobody can use it. Delete it in the Keycloak admin "
+                    f'console (realm "{settings.keycloak_realm}", Users), then add the person again.'
+                ),
+            ) from exc
+        if isinstance(exc, pg_errors.UniqueViolation):  # two administrators adding the same name at once
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="a user with that username or email already exists",
+            ) from exc
+        raise
     return sub, temp_password
 
 
@@ -515,7 +580,8 @@ async def import_users(
         for gid, dname in await cur.fetchall():
             group_by_name.setdefault((dname or "").strip().lower(), []).append(gid)
         await cur.execute(
-            "SELECT username, lower(email) FROM platform.users WHERE principal_type = 'human'"
+            "SELECT username, lower(email) FROM platform.users "
+            "WHERE principal_type = 'human' AND removed_at IS NULL"
         )
         ex = await cur.fetchall()
     existing_usernames = {r[0] for r in ex}
@@ -744,13 +810,31 @@ async def _require_human(conn: AsyncConnection, user_id: str) -> str:
     return row[1]
 
 
+# Held while one administrator is being disabled, demoted or deleted. A number of its own, as every
+# advisory lock in the api has.
+_ADMIN_CHANGE_LOCK = 2_700_000_027
+
+
 async def _assert_not_last_admin(conn: AsyncConnection, target_sub: str) -> None:
     """Refuse to strip admin from the org's LAST enabled administrator (a disable or a demote).
     No-op unless the target CURRENTLY holds talus-admin. FAIL-SAFE (F7): the admin set is read
-    strict — any Keycloak read failure raises (deny), never silently permits a lockout."""
-    admins = await keycloak_admin.subs_with_realm_role("talus-admin", strict=True)
-    if target_sub not in admins:
+    strict — any Keycloak read failure raises (deny), never silently permits a lockout.
+
+    One such change at a time. Two administrators disabling each other at the same moment would each
+    see the other still there, and the organization would be left with none. So an administrator is
+    only counted under a lock that lasts to the end of the caller's transaction, which is after the
+    change has been made; the caller must not commit between this check and the change. Whoever comes
+    second is told to try again, and is then judged by how things stand after the first."""
+    if target_sub not in await keycloak_admin.subs_with_realm_role("talus-admin", strict=True):
         return  # not an admin -> disabling/demoting them can't lock the org out
+    async with conn.cursor() as cur:
+        await cur.execute("SELECT pg_try_advisory_xact_lock(%s)", (_ADMIN_CHANGE_LOCK,))
+        if not (await cur.fetchone())[0]:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="another administrator's account is being changed at this moment; try again",
+            )
+    admins = await keycloak_admin.subs_with_realm_role("talus-admin", strict=True)  # read again, under the lock
     async with conn.cursor() as cur:
         await cur.execute(
             "SELECT id::text FROM platform.users "
@@ -1015,6 +1099,7 @@ async def delete_user(
     # 5. Hard delete if the database permits it; tombstone if history does not. SAVEPOINT so the
     #    FK violation does not poison the transaction we still need for the fallback.
     outcome = "deleted"
+    revoked_hashes: list[str] = []
     async with conn.cursor() as cur:
         await cur.execute("SAVEPOINT try_hard_delete")
         try:
@@ -1027,16 +1112,33 @@ async def delete_user(
                 "WHERE id = %s",
                 (user_id,),
             )
+            # A hard delete takes the person's access tokens with the row (the foreign key cascades); a
+            # removed row keeps them. Every door already refuses a token whose owner is removed, but left
+            # unrevoked they read as live credentials to anyone looking at the token table. So they are
+            # marked revoked here, in the same transaction as the removal: both, or neither. A token the
+            # person revoked earlier keeps its own date.
+            await cur.execute(
+                "UPDATE platform.personal_access_tokens SET revoked_at = now() "
+                "WHERE owner_id = %s AND revoked_at IS NULL RETURNING secret_hash",
+                (user_id,),
+            )
+            revoked_hashes = [r[0] for r in await cur.fetchall()]
             outcome = "removed"
     await conn.commit()
+    # As after every revoke: drop the tokens from the rate limiter's memory now, not at their next request.
+    for secret_hash in revoked_hashes:
+        forget_validated_pat(secret_hash)
 
     log.info(
         "user_deleted", sub=user_id, outcome=outcome,
-        identity_deleted=identity_deleted, actor=str(_admin.id),
+        identity_deleted=identity_deleted, tokens_revoked=len(revoked_hashes), actor=str(_admin.id),
     )
+    detail: dict[str, Any] = {"outcome": outcome, "identityDeleted": identity_deleted, "label": label}
+    if outcome == "removed":
+        detail["tokensRevoked"] = len(revoked_hashes)
     await admin_audit.record(
         conn, actor_id=_admin.id, action="user_deleted", target_type="user", target_id=user_id,
-        detail={"outcome": outcome, "identityDeleted": identity_deleted, "label": label},
+        detail=detail,
     )
     return DeleteResult(id=user_id, outcome=outcome, identity_deleted=identity_deleted)
 

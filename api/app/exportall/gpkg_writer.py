@@ -18,7 +18,7 @@ What the file holds, so that it is useful with no Talus beside it:
   * A table listing the layer's attachments and where each file sits in the archive.
 
 Nothing is dropped without saying so. A value that does not fit its field's type (old data, a type
-changed later) is kept as text in a column beside it. A value stored under a name that is no field
+changed later, a whole number too long for a decimal column) is kept as text in a column beside it. A value stored under a name that is no field
 of the layer is kept in one last column as JSON. Both are counted.
 
 Everything here is plain file work and blocks; the caller runs it off the event loop.
@@ -30,6 +30,7 @@ import sqlite3
 import struct
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
+from decimal import Decimal
 from typing import Any, Iterable, Mapping, Sequence
 
 from .. import datetime_value
@@ -112,7 +113,9 @@ class WriteStats:
     rows: int = 0
     attachments: int = 0
     not_as_typed: dict[str, int] = field(default_factory=dict)  # field key -> values kept as text
+    text_columns: dict[str, str] = field(default_factory=dict)  # field key -> the column that text is in
     other_values: int = 0                                       # rows holding a value under no field
+    other_values_column: str | None = None                      # the column those are in
     renamed_columns: dict[str, str] = field(default_factory=dict)  # server column -> name it was given
     extent: tuple[float, float, float, float] | None = None
 
@@ -159,6 +162,15 @@ def _as_text(value: Any) -> str:
     return value if isinstance(value, str) else json.dumps(value, separators=(",", ":"), default=str)
 
 
+def _decimal_holds(value: int, decimal: float) -> bool:
+    """Whether a decimal column gives this whole number back. A decimal has room for about 16 digits,
+    so a longer number is either held exactly, or held as its nearest neighbour. The neighbour still
+    gives the number back when the number is the shortest way to write it: 1e23, or a measurement with
+    more noughts than the column has room for, is read back as what was stored. A 17-digit parcel
+    number is not, and comes back as a different parcel."""
+    return int(decimal) == value or Decimal(repr(decimal)) == value
+
+
 def fit_value(spec: FieldSpec, value: Any) -> tuple[Any, bool]:
     """(what goes in the field's column, whether the value fitted the field's type). A value that
     does not fit is never bent to the type: its column is left empty and the caller keeps the value
@@ -201,7 +213,11 @@ def fit_value(spec: FieldSpec, value: Any) -> tuple[Any, bool]:
             decimal = float(value)
         except OverflowError:  # a whole number too large for any decimal column
             return None, False
-        return (decimal, True) if decimal == decimal and abs(decimal) != float("inf") else (None, False)
+        if decimal != decimal or abs(decimal) == float("inf"):
+            return None, False
+        if isinstance(value, int) and not _decimal_holds(value, decimal):
+            return None, False
+        return decimal, True
     return _as_text(value), True  # a type this writer has not heard of is kept as text
 
 
@@ -390,7 +406,7 @@ class GeoPackageLayerWriter:
         con = self._require_open()
         inserts: list[list[Any]] = []
         index_rows: list[tuple[Any, ...]] = []
-        kept_as_text: dict[str, list[tuple[str, int]]] = {}
+        kept_as_text: dict[tuple[str, str], list[tuple[str, int]]] = {}  # (field key, its column) -> values
         others: list[tuple[str, int]] = []
 
         for row in rows:
@@ -414,7 +430,7 @@ class GeoPackageLayerWriter:
                 stored, fitted = fit_value(spec, props.get(spec.key))
                 values.append(stored)
                 if not fitted:
-                    kept_as_text.setdefault(column, []).append((_as_text(props.get(spec.key)), fid))
+                    kept_as_text.setdefault((spec.key, column), []).append((_as_text(props.get(spec.key)), fid))
                     self.stats.not_as_typed[spec.key] = self.stats.not_as_typed.get(spec.key, 0) + 1
             leftover = {k: v for k, v in props.items() if k not in self._field_keys}
             if leftover:
@@ -434,13 +450,15 @@ class GeoPackageLayerWriter:
         con.executemany(self._insert_sql, inserts)
         if index_rows:
             con.executemany(f"INSERT INTO {_q(self._rtree)} VALUES (?, ?, ?, ?, ?)", index_rows)
-        for column, pairs in kept_as_text.items():
+        for (key, column), pairs in kept_as_text.items():
             extra = self._extra_column(con, column + _AS_STORED_SUFFIX,
                                        f"Values of {column} that did not fit its type, as stored")
+            self.stats.text_columns[key] = extra
             con.executemany(f"UPDATE {_q(self.table)} SET {_q(extra)} = ? WHERE fid = ?", pairs)
         if others:
             extra = self._extra_column(con, _OTHER_VALUES,
                                        "Values stored on the row under a name that is no field of the layer, as JSON")
+            self.stats.other_values_column = extra
             con.executemany(f"UPDATE {_q(self.table)} SET {_q(extra)} = ? WHERE fid = ?", others)
             self.stats.other_values += len(others)
         con.commit()

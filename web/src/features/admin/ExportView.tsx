@@ -47,6 +47,9 @@ export default function ExportView() {
 
   const [data, setData] = useState<ExportOverview | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // Kept apart from `error`: a read that failed is over once a later one succeeds, while a button
+  // that failed stays said until the next button is pressed.
+  const [readError, setReadError] = useState<string | null>(null)
   const [includeRasters, setIncludeRasters] = useState(false)
   const [busy, setBusy] = useState(false)
   const [confirming, setConfirming] = useState<'start' | 'delete' | null>(null)
@@ -55,8 +58,9 @@ export default function ExportView() {
     if (!token) return
     try {
       setData(await fetchExportOverview(token))
+      setReadError(null)
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not read the export’s state')
+      setReadError(err instanceof ApiError ? err.message : 'Could not read the export’s state')
     }
   }, [token])
 
@@ -113,6 +117,7 @@ export default function ExportView() {
       </div>
 
       {error !== null && <p className="sa__error">{error}</p>}
+      {readError !== null && <p className="sa__error">{readError}</p>}
 
       {data === null || room === null ? (
         <p className="sa__muted">Loading…</p>

@@ -35,7 +35,6 @@ from uuid import UUID, uuid4
 
 import structlog
 from psycopg import AsyncConnection
-from psycopg import errors as pg_errors
 from psycopg import sql
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, field_validator
@@ -189,7 +188,8 @@ class ConnectionWrite(BaseModel):
     port: int = Field(ge=1, le=65535)
     database: str
     username: str
-    # Write-only credential: a value replaces the stored one; `clearPassword` removes it; neither = keep.
+    # Write-only credential: a value replaces the stored one; `clearPassword` removes it; neither = keep, which is
+    # refused when the connection would go elsewhere (goes_elsewhere).
     password: str | None = None
     clearPassword: bool = False
     tlsMode: str = "verify-full"
@@ -428,9 +428,10 @@ def owns(row_owner: UUID | str, user_id: UUID | str) -> bool:
     return str(row_owner) == str(user_id)
 
 
-async def get_connection_row(conn: AsyncConnection, cid: UUID | str) -> ConnectionRow | None:
+async def get_connection_row(conn: AsyncConnection, cid: UUID | str, *, to_change: bool = False) -> ConnectionRow | None:
     async with conn.cursor() as cur:
-        await cur.execute(f"SELECT {_CONN_COLS} FROM platform.sql_connections WHERE id = %s", (str(cid),))
+        await cur.execute(f"SELECT {_CONN_COLS} FROM platform.sql_connections WHERE id = %s{' FOR UPDATE' if to_change else ''}",
+                          (str(cid),))
         r = await cur.fetchone()
     return _conn_row(r) if r else None
 
@@ -464,12 +465,26 @@ async def create_connection(conn: AsyncConnection, body: ConnectionWrite, actor:
     return row.api()
 
 
+def goes_elsewhere(old: ConnectionRow, new: ConnectionWrite) -> bool:
+    """Would the password be given to another server than the one it was entered for, or under other security?
+    A database login hands over the password itself, so the kind, the host, the port, the TLS mode and the
+    certificate that is trusted decide together who receives it. A certificate added, changed or taken away counts:
+    with another one trusted, another server passes for the first."""
+    ca = new.caPem or (None if new.clearCaBundle else old.ca_pem)
+    return (old.dialect, old.host, old.port, old.tls_mode, old.ca_pem) != (new.dialect, new.host, new.port, new.tlsMode, ca)
+
+
 async def update_connection(conn: AsyncConnection, cid: UUID, body: ConnectionWrite, actor: UUID) -> dict[str, Any] | None:
-    existing = await get_connection_row(conn, cid)
-    if existing is None:
-        return None
     _require_available(body.dialect)
     await vet_host(body.host, body.port)
+    # Read after the host was looked up, which can take long, and held until the write: otherwise an edit judged
+    # against the old row could keep a password that another edit stored meanwhile, for another place.
+    existing = await get_connection_row(conn, cid, to_change=True)
+    if existing is None:
+        return None
+    if existing.password_ciphertext is not None and not body.password and not body.clearPassword and goes_elsewhere(existing, body):
+        raise SourceError("password_needed", "this changes where the connection goes or how it is secured, "
+                                             "so its password must be entered again")
     if body.password:
         pw_set, pw_params = "password_ciphertext = %s, ", (encrypt_secret(body.password),)
     elif body.clearPassword:
@@ -1225,6 +1240,10 @@ async def _replace_copy(conn, pconn, session, run_id, layer_id, schema, table, p
     content hash. Progress and the cancel check ride the second autocommit connection. The count guard and the
     all-refused abort are unchanged; a failure rolls everything back and the last good copy stays."""
     import math
+
+    from psycopg import errors as pg_errors
+
+    from ..layer_props import ROW_REFUSALS
     tbl = sql.SQL("assets.{}").format(sql.Identifier(layer_id))
     has_geom = geom is not None
     # A changed row takes every column the source has (an empty one included), and a field the owner added beside
@@ -1289,10 +1308,10 @@ async def _replace_copy(conn, pconn, session, run_id, layer_id, schema, table, p
                             await cur.execute("INSERT INTO platform.sql_pull_rows (pull_id, source_key, row_id, row_hash, seen_run_id) "
                                               "VALUES (%s, %s, %s, %s, %s)", (pid, key, new_id, h, run_id))
                         inserted += 1
-                    except (pg_errors.CheckViolation, pg_errors.DataError, pg_errors.InternalError_) as re:
+                    except ROW_REFUSALS as re:
                         failed += 1
                         if len(samples) < ERROR_SAMPLE_MAX:
-                            samples.append({"row": params["_row"], "reason": str(re).splitlines()[0][:200]})
+                            samples.append({"row": params["_row"], "reason": str(re).splitlines()[0].removeprefix("layer_fields: ")[:200]})
                 for key, h, params in pending_upd:
                     try:
                         async with conn.transaction():
@@ -1300,10 +1319,16 @@ async def _replace_copy(conn, pconn, session, run_id, layer_id, schema, table, p
                             await cur.execute("UPDATE platform.sql_pull_rows SET row_hash = %s, seen_run_id = %s "
                                               "WHERE pull_id = %s AND source_key = %s", (h, run_id, pid, key))
                         updated += 1
-                    except (pg_errors.CheckViolation, pg_errors.DataError, pg_errors.InternalError_) as re:
+                    except ROW_REFUSALS as re:
                         failed += 1
+                        # The copy is the source less its refused rows, as for a row refused before it is
+                        # written: the older version of this one goes, and the count below agrees. Not when the
+                        # database reports a fault of its own (a coordinate it could not convert): the count then
+                        # stops the run, and the last good copy stays.
+                        if not isinstance(re, pg_errors.InternalError_):
+                            seen.discard(key)
                         if len(samples) < ERROR_SAMPLE_MAX:
-                            samples.append({"row": params["_row"], "reason": str(re).splitlines()[0][:200]})
+                            samples.append({"row": params["_row"], "reason": str(re).splitlines()[0].removeprefix("layer_fields: ")[:200]})
                 del pending_ins[:]
                 del pending_upd[:]
                 batch_n = 0

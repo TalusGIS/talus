@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowRight } from 'lucide-react'
 
+import ReadFailed from '@/components/ReadFailed'
 import {
   ApiError,
   downloadMetadata,
@@ -10,6 +11,7 @@ import {
   saveItemMetadata,
 } from '@/lib/api'
 import type { FavoriteItemType, MetadataContact, MetadataDoc, MetadataFormat } from '@/lib/api'
+import { readFault } from '@/lib/readFault'
 
 /**
  * Talus 31 — the "Metadata" section shared by the map and layer Manage dialogs.
@@ -85,6 +87,8 @@ export default function MetadataSection({
   } | null>(null)
   const [savedFlash, setSavedFlash] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
 
   const loadedFor = useRef<string | null>(null)
   useEffect(() => {
@@ -95,16 +99,17 @@ export default function MetadataSection({
       .then((m) => {
         if (!active) return
         loadedFor.current = item
+        setLoadError(null)
         setDoc(m.doc)
         setComplete(m.complete)
         setMissing(m.missing)
         setKeywordsText((m.doc.keywords ?? []).join(', '))
       })
-      .catch((e) => active && setError(e instanceof ApiError ? e.message : String(e)))
+      .catch((e) => active && setLoadError(readFault(e)))
     return () => {
       active = false
     }
-  }, [itemType, itemId, accessToken])
+  }, [itemType, itemId, accessToken, attempt])
 
   function set<K extends keyof MetadataDoc>(key: K, value: MetadataDoc[K]): void {
     setDoc((prev) => ({ ...(prev ?? EMPTY_DOC), [key]: value }))
@@ -160,8 +165,20 @@ export default function MetadataSection({
   return (
     <section className="modal__section">
       <p className="modal__section-title">Metadata</p>
-      {doc === null && error === null ? (
-        <p className="modal__muted">Loading…</p>
+      {doc === null ? (
+        // No form until the record has been read: a save replaces the whole record with what the form holds.
+        loadError ? (
+          <ReadFailed
+            what="The metadata"
+            why={loadError}
+            onRetry={() => {
+              setLoadError(null)
+              setAttempt((n) => n + 1)
+            }}
+          />
+        ) : (
+          <p className="modal__muted">Loading…</p>
+        )
       ) : (
         <>
           <p className={`metadata__status metadata__status--${complete ? 'ok' : 'warn'}`}>

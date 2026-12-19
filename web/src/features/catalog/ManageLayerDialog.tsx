@@ -21,10 +21,13 @@ import ManageTabs, { type ManageTab } from './ManageTabs'
 import MetadataSection from './MetadataSection'
 import RelatesSection from './RelatesSection'
 import SharingSection, { shareBadgeLevel } from './SharingSection'
+import { asShown, groupsOf, SHARING_MOVED, sharingMoved, tierOf, type StoredShares } from './sharesEdit'
 import TransferOwnershipSection from './TransferOwnershipSection'
 import UsedInSection from './UsedInSection'
 import { UseInContent } from './UseInWizard'
 import CloseButton from '@/components/CloseButton'
+import ReadFailed from '@/components/ReadFailed'
+import { readFault } from '@/lib/readFault'
 
 /**
  * Talus 25 — the "Manage" dialog for a catalog layer: Link · Sharing · Delete protection — now
@@ -66,7 +69,8 @@ export default function ManageLayerDialog({
   /** When opening on the Fields tab, auto-expand the schema import panel (the create→import path). */
   openImport?: boolean
   onProtectionChange?: (value: boolean) => void
-  onSharesChange?: (level: ShareLevel) => void
+  /** null: it changed, and how it stands now is not known. */
+  onSharesChange?: (level: ShareLevel | null) => void
   onTransferred?: () => void
   /** Talus 38 — a view was authored from this layer in the Views tab; refresh the catalog so the new
    * view row appears (the dialog stays open). */
@@ -93,6 +97,9 @@ export default function ManageLayerDialog({
   const [nonadminMayPublic, setNonadminMayPublic] = useState(false) // org policy
   const [nonadminMayTransfer, setNonadminMayTransfer] = useState(false) // org policy
   const [error, setError] = useState<string | null>(null)
+  const [shared, setShared] = useState<StoredShares | null>(null) // the sharing as it stood when this dialog read it
+  const [loadError, setLoadError] = useState<string | null>(null) // why that read failed; cleared by the next good one
+  const [attempt, setAttempt] = useState(0) // raised by Try again
   const [saving, setSaving] = useState(false)
   // The dialog mounts fresh per open (CatalogView renders it only while a layer is selected), so the
   // initial value honors defaultTab without needing to react to later prop changes.
@@ -110,6 +117,10 @@ export default function ManageLayerDialog({
       .then(([shares, available, org]) => {
         if (!active) return
         loadedFor.current = layer.id
+        setLoadError(null)
+        setShared(shares)
+        // the row's badge too: after something done on the Open Data tab this is the first full answer
+        onSharesChange?.(shareBadgeLevel(shares))
         // Broadest tier wins: public ⊃ organization ⊃ owner.
         setLevel(shares.publicAccess ? 'public' : shares.organizationOnly ? 'org' : 'owner')
         setSelected(new Set(shares.groups.map((g) => g.group_id)))
@@ -118,11 +129,12 @@ export default function ManageLayerDialog({
         setNonadminMayPublic(org.nonadminCanSharePublic)
         setNonadminMayTransfer(org.nonadminCanTransferOwnership)
       })
-      .catch((e) => active && setError(e instanceof ApiError ? e.message : String(e)))
+      .catch((e) => active && setLoadError(readFault(e)))
     return () => {
       active = false
     }
-  }, [layer.id, accessToken])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- onSharesChange only sets the row's badge
+  }, [layer.id, accessToken, attempt])
 
   // Whether THIS caller may toggle Public Access (server re-enforces): admins always; a non-admin
   // owner only when org policy allows. The tier itself only appears when the deployment enables it.
@@ -149,18 +161,26 @@ export default function ManageLayerDialog({
     })
   }
 
+  function showSharing(shares: StoredShares): void {
+    setShared(shares)
+    setLevel(tierOf(shares))
+    setSelected(groupsOf(shares))
+  }
+
   async function save(): Promise<void> {
+    if (shared === null) return
     setSaving(true)
     setError(null)
-    // The radio level maps onto the two independent backend tiers; Owner Only clears both.
-    const organizationOnly = level === 'org'
-    const publicAccess = level === 'public'
     try {
-      const updated = await setLayerShares(
-        layer.id,
-        { organizationOnly, groups: [...selected], publicAccess },
-        accessToken,
-      )
+      const now = await fetchLayerShares(layer.id, accessToken)
+      if (sharingMoved(shared, level, selected, now)) {
+        showSharing(now)
+        onSharesChange?.(shareBadgeLevel(now))
+        setError(SHARING_MOVED)
+        setSaving(false)
+        return
+      }
+      const updated = await setLayerShares(layer.id, asShown(level, selected), accessToken)
       // Patch the catalog row's badge live from the authoritative response — no reload (mirrors the
       // delete-protection padlock). No cascade for layers (a leaf, §F2).
       onSharesChange?.(shareBadgeLevel(updated))
@@ -170,6 +190,21 @@ export default function ManageLayerDialog({
       setSaving(false)
     }
   }
+
+  // What stands in the place of the sharing, and of whatever rests on it, until it has been read.
+  const unread =
+    loadError !== null ? (
+      <ReadFailed
+        what="The sharing"
+        why={loadError}
+        onRetry={() => {
+          setLoadError(null)
+          setAttempt((n) => n + 1)
+        }}
+      />
+    ) : (
+      <p className="modal__muted">Loading sharing…</p>
+    )
 
   return (
     <div className="modal__backdrop" role="presentation" onClick={onClose}>
@@ -225,12 +260,15 @@ export default function ManageLayerDialog({
                 </div>
               </div>
 
-              {groups === null && error === null ? (
-                <p className="modal__muted">Loading sharing…</p>
+              {/* No choices until the sharing has been read: shown without, they would be untrue. */}
+              {groups === null || shared === null ? (
+                unread
               ) : (
                 <SharingSection
                   itemNoun="layer"
-                  groups={groups ?? []}
+                  groups={groups}
+                  sharedWith={shared?.groups}
+                  busy={saving}
                   level={level}
                   onLevelChange={setLevel}
                   selected={selected}
@@ -255,7 +293,7 @@ export default function ManageLayerDialog({
                 type="button"
                 className="btn btn--sm"
                 onClick={() => void save()}
-                disabled={saving || groups === null}
+                disabled={saving || shared === null}
               >
                 {saving ? 'Saving…' : 'Save'}
               </button>
@@ -295,12 +333,21 @@ export default function ManageLayerDialog({
 
         {/* Open Data — the governed curate/publish control; its own fetch/POST (Talus 33). The
             metadata-incomplete path jumps to the Metadata tab above. */}
-        {tab === 'opendata' && (
+        {tab === 'opendata' && groups === null && unread}
+        {tab === 'opendata' && groups !== null && (
           <CurateSection
             layerId={layer.id}
             accessToken={accessToken}
             publicEnabled={publicEnabled}
             onGoToMetadata={() => setTab('metadata')}
+            // what the Sharing tab holds is no longer so: publishing makes the item public
+            onCuratedChange={(now) => {
+              // the row's badge at once, as the dialog may be closed before the read below; not known: no badge, not the old one
+              if (now === null || now.public) onSharesChange?.(now === null ? null : 'public')
+              loadedFor.current = null
+              setShared(null) // no choices there until it has been read again
+              setAttempt((n) => n + 1)
+            }}
           />
         )}
 

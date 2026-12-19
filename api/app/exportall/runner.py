@@ -194,12 +194,12 @@ async def _export_layer(conn: AsyncConnection, job: _Job, archive: ArchiveWriter
     job.rows_written = rows_before + result.rows
     await run_in_threadpool(archive.add_file, f"layers/{file_name}", dest, compress=True, delete=True)
 
-    copied = missing = 0
+    copied, missing = 0, []
     for path, key, size in to_copy:
         try:
             entry = await run_in_threadpool(lambda: archive.add_stream(path, iter_object(key), compress=False))
         except MediaObjectMissing:
-            missing += 1
+            missing.append(path)
             continue
         copied += 1
         job.files_written += 1
@@ -208,22 +208,23 @@ async def _export_layer(conn: AsyncConnection, job: _Job, archive: ArchiveWriter
         await job.checkpoint()
 
     if missing:
-        job.warn(f"{title}: {missing} attached file(s) are listed in the layer but their files were not found "
-                 "in the server's storage, so they are not in the archive.")
+        job.warn(f"{title}: {len(missing)} attached file(s) are listed in the layer but their files were not found "
+                 "in the server's storage, so they are not in the archive. The layer's entry in manifest.json "
+                 "names each one under 'attachments_missing_files'.")
     if orphaned:
         job.warn(f"{title}: {orphaned} attachment record(s) belong to rows that no longer exist and were left out.")
     for key, count in stats.not_as_typed.items():
         job.warn(f"{title}: {count} value(s) of the field {key} did not fit its type and are kept as text "
-                 f"in the column {key}__as_stored.")
+                 f"in the column {stats.text_columns[key]}.")
     if stats.other_values:
         job.warn(f"{title}: {stats.other_values} row(s) hold a value under a name that is no field of the "
-                 "layer; these are kept in the column talus_other_values.")
+                 f"layer; these are kept in the column {stats.other_values_column}.")
 
     job.layers_done += 1
     return {
         "layer_id": layer_id, "title": title, "file": f"layers/{file_name}", "table": result.table,
         "rows": result.rows, "geometry": result.spatial, "as_of": result.snapshot_at.isoformat(),
-        "attachments": copied, "attachments_missing": missing,
+        "attachments": copied, "attachments_missing": len(missing), "attachments_missing_files": missing,
         "values_kept_as_text": dict(stats.not_as_typed), "rows_with_other_values": stats.other_values,
         "renamed_columns": dict(stats.renamed_columns),
     }
@@ -272,15 +273,22 @@ def _readme(made_at: datetime, layers: list[dict[str, Any]], rasters_included: b
         "               one against its row (feature_fid) with its path in this archive.",
         "attachments/   The attached photos and documents, in a folder for each layer and each row.",
         "web-maps/      Each web map's definition, as JSON. A record; no other software reads it.",
-        "               An address a map points at is written without anything after a '?' or '#'.",
-        "               A link inside text someone wrote is left as written, except that the",
-        "               value of a part named as a key (such as 'token=' or 'apikey=') is removed.",
+        "story-maps/, dashboards/, reports/",
+        "               The same for each story map, dashboard and report, where the server has them.",
         "metadata/      Each item's metadata as ISO 19139 XML.",
-        "lists/         items.csv (every item, its owner and whether it is public), people.csv,",
-        "               groups.csv, group-members.csv, sharing.csv, pick-lists.csv.",
+        "lists/         items.csv (every item, its owner and whether it is public; its description where it has",
+        "               one, and a layer's is in metadata/),",
+        "               people.csv, groups.csv, group-members.csv, sharing.csv, pick-lists.csv.",
         "rasters/       Imagery, as stored." if rasters_included else
         "rasters/       Not included. Imagery is left out unless it is asked for when the export is started.",
         "manifest.json  Every file with its size and SHA-256, and every layer with its row count.",
+        "",
+        "WEB ADDRESSES",
+        "",
+        "An address a map or another item points at is written without anything after a '?' or '#'. A",
+        "link inside text someone wrote there, or in an item's description or metadata, is left as",
+        "written, except that the value of a part named as a key (such as 'token=' or 'apikey=') and a",
+        "user name or password in the address are removed. The rows of a layer are written as they are.",
         "",
         "EACH LAYER IS A SNAPSHOT OF ITSELF",
         "",
@@ -289,10 +297,21 @@ def _readme(made_at: datetime, layers: list[dict[str, Any]], rasters_included: b
         "",
         "WHAT IS NOT HERE",
         "",
-        "Passwords, access tokens, keys and stored connection details; the server's settings file;",
-        "the history of edits; server logs; backups; the basemap; field project files (they carry a",
-        "working access token); reports already produced; and a layer view's rows (a view is a saved",
-        "filter over another layer, whose rows are here).",
+        "Anything not named above is not in the archive. In particular:",
+        "",
+        "How a layer looks and works in Talus: its colours and symbols, its form, the rules, defaults and",
+        "calculations on its fields, its links to related tables, and what may be edited in it. A web",
+        "map's definition names its layers, with the filters, labels and pop-ups set on that map, and not",
+        "each layer's own colours and symbols.",
+        "",
+        "The full address behind a refreshed layer or an outside service (lists/items.csv gives the kind of",
+        "source and its host), and the schedules of refreshed layers and of reports.",
+        "",
+        "Passwords, access tokens, keys and stored connection details; the server's settings; the history",
+        "of edits and of administrators' acts; server logs; backups; the basemap; field project files",
+        "(they carry a working access token); field packs; reports already produced; and a layer view's",
+        "rows (a view shows another layer, whose rows are here; lists/items.csv gives the view's columns,",
+        "its filter and any table joined to it).",
         "",
         "THIS ARCHIVE HOLDS PERSONAL AND PRIVATE DATA",
         "",
@@ -361,8 +380,12 @@ async def run_job(conn: AsyncConnection, job_row: dict[str, Any], pool: Any) -> 
         async with pool.connection() as c:
             await svc.update_progress(c, job.id, layers_done=job.layers_done, rows_written=job.rows_written,
                                       files_written=job.files_written)
-            await svc.finish_job(c, job.id, status="completed", archive_name=name, archive_bytes=size,
-                                 archive_sha256=digest, warnings=job.warnings)
+            # A request to stop can arrive after the last look at it, while the archive is being closed
+            # and checksummed. The statement that would record a finished export refuses one that was
+            # asked to stop, so a stop that was accepted is kept, and the older archive with it.
+            if not await svc.finish_job(c, job.id, status="completed", archive_name=name, archive_bytes=size,
+                                        archive_sha256=digest, warnings=job.warnings):
+                raise _Stopped()
             await svc.superseded_by(c, job.id)
             await admin_audit.record(
                 c, actor_id=job_row["created_by"], action="export.completed", target_type="export", target_id=job.id,

@@ -76,13 +76,14 @@ export default function AssetPopup({
         )}
         {titleActions}
       </div>
-      {rows.map(([k, val]) => {
+      {rows.map(([k, val], i) => {
         // Dates and times read as dates and times; the stored value is the tooltip. Done here, at
         // render, so every row source is covered: a map's configured fields, the slot defaults,
         // a view's own columns, a reference layer's properties.
         const when = formatTemporal(val)
+        // Two fields may share a display name, so a row is known by its place as well.
         return (
-          <div className="sign-popup__row" key={k}>
+          <div className="sign-popup__row" key={`${i} ${k}`}>
             <span className="sign-popup__k">{k}</span>
             <span className="sign-popup__v" title={when?.raw}>{when?.text ?? val}</span>
           </div>

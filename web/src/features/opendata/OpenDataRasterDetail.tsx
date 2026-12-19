@@ -4,6 +4,7 @@ import { useAuth } from 'react-oidc-context'
 import { Download } from 'lucide-react'
 
 import PanelSection from '@/components/PanelSection'
+import ReadFailed from '@/components/ReadFailed'
 
 import {
   ApiError,
@@ -11,6 +12,7 @@ import {
   fetchOpenRasterDataset,
   type OpenRasterDataset,
 } from '@/lib/api'
+import { readFault } from '@/lib/readFault'
 import {
   ApiSection,
   DetailHero,
@@ -39,24 +41,45 @@ export default function OpenDataRasterDetail() {
   const [notFound, setNotFound] = useState(false)
   const [thumbOk, setThumbOk] = useState(true)
 
+  const [unread, setUnread] = useState<string | null>(null) // why the last read failed; cleared by the next good one
+  const [attempt, setAttempt] = useState(0) // raised by Try again
+
+  // Another dataset starts empty. The same one read again, when the sign-in renews, stays on the page.
   useEffect(() => {
-    let active = true
     setDs(null)
     setNotFound(false)
+    setUnread(null)
+  }, [rasterId])
+
+  useEffect(() => {
+    let active = true
     fetchOpenRasterDataset(rasterId, token)
-      .then((d) => active && setDs(d))
-      .catch((e) => active && setNotFound(e instanceof ApiError && e.status === 404))
+      .then((d) => {
+        if (!active) return
+        setDs(d)
+        setNotFound(false)
+        setUnread(null)
+      })
+      .catch((e) => {
+        if (!active) return
+        if (e instanceof ApiError && e.status === 404) setNotFound(true)
+        else setUnread(readFault(e))
+      })
     return () => {
       active = false
     }
-  }, [rasterId, token])
+  }, [rasterId, token, attempt])
 
   if (notFound) return <NotFoundPage />
   if (!ds) {
     return (
       <div className="opendata opendata--detail">
         <div className="opendata__body">
-          <p className="opendata__muted">Loading…</p>
+          {unread !== null ? (
+            <ReadFailed what="This dataset" why={unread} onRetry={() => { setUnread(null); setAttempt((n) => n + 1) }} />
+          ) : (
+            <p className="opendata__muted">Loading…</p>
+          )}
         </div>
       </div>
     )
@@ -81,6 +104,7 @@ export default function OpenDataRasterDetail() {
 
       <div className="opendata__body opendata__split">
         <div className="opendata__main">
+          {unread !== null && <ReadFailed what="This dataset" why={unread} stale onRetry={() => setAttempt((n) => n + 1)} />}
           {/* A non-downloadable raster still shows its thumbnail — view-only is not empty. */}
           {thumbOk && (
             <img

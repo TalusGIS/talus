@@ -53,6 +53,54 @@ export async function loadRuntimeConfig(): Promise<RuntimeConfig | null> {
   }
 }
 
+/** Between one try and the next; the last is kept up for as long as it takes. */
+const WAITS_MS = [1000, 2000, 5000, 10000] as const
+
+/**
+ * The portal's start. While the browser is online, a config.json that did not come (a dropped connection,
+ * a server fault, a slow answer) is not the same as none: the fallbacks are a developer's addresses, and
+ * an installed portal that took them looked signed out until it was reloaded. So it asks again until it
+ * has an answer, calling `onWait` after each try that brought none. An answer that holds no config (a 404,
+ * a page instead of the file) still means the fallbacks. Opened offline, it starts as it always did; a
+ * connection that drops while it is waiting is waited out like any other silence. Talus Field
+ * calls loadRuntimeConfig, not this.
+ */
+export async function loadPortalConfig(
+  onWait: () => void,
+  pause: (ms: number) => Promise<void> = (ms) => new Promise((done) => setTimeout(done, ms)),
+): Promise<RuntimeConfig | null> {
+  if (navigator.onLine === false) return loadRuntimeConfig()
+  for (let tries = 0; ; tries++) {
+    // The first try is given what it always was; a server that is only slow gets longer after that.
+    const answer = await askOnce(tries === 0 ? CONFIG_TIMEOUT_MS : 15000)
+    if (answer !== undefined) return answer
+    onWait()
+    await pause(WAITS_MS[Math.min(tries, WAITS_MS.length - 1)])
+  }
+}
+
+/** One request for config.json: what it holds, null when this server has none, undefined when nothing usable came. */
+async function askOnce(timeoutMs: number): Promise<RuntimeConfig | null | undefined> {
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs)
+  let text: string
+  try {
+    const res = await fetch('/config.json', { cache: 'no-store', signal: ctrl.signal })
+    if (res.status >= 500) return undefined
+    if (!res.ok) return null
+    text = await res.text()
+  } catch {
+    return undefined
+  } finally {
+    clearTimeout(timer)
+  }
+  try {
+    return parse(JSON.parse(text))
+  } catch {
+    return null
+  }
+}
+
 function parse(cfg: unknown): RuntimeConfig | null {
   if (typeof cfg !== 'object' || cfg === null) return null
   return sanitize(cfg as Record<string, unknown>)
@@ -61,16 +109,13 @@ function parse(cfg: unknown): RuntimeConfig | null {
 /**
  * Whitelist the two values (security-review hardening, 2026-08-08): apiBase must be
  * SAME-ORIGIN-RELATIVE (a "/" path — never an absolute URL, so bearer-token'd fetches
- * can't be steered cross-origin even by a hypothetically compromised config), and
- * oidcAuthority must parse as an http(s) URL. Anything else is dropped field-wise —
- * the build-time fallbacks then apply, keeping a malformed config observable (login
+ * go to this server), and oidcAuthority must parse as an http(s) URL. Anything else is dropped
+ * field-wise — the build-time fallbacks then apply, keeping a malformed config observable (login
  * fails against the wrong authority) rather than silently dangerous.
  */
 function sanitize(cfg: Record<string, unknown>): RuntimeConfig {
   const out: RuntimeConfig = {}
-  if (typeof cfg.apiBase === 'string' && cfg.apiBase.startsWith('/') && !cfg.apiBase.startsWith('//')) {
-    out.apiBase = cfg.apiBase
-  }
+  if (typeof cfg.apiBase === 'string' && isOwnPath(cfg.apiBase)) out.apiBase = cfg.apiBase
   if (typeof cfg.oidcAuthority === 'string') {
     try {
       const u = new URL(cfg.oidcAuthority)
@@ -80,4 +125,9 @@ function sanitize(cfg: Record<string, unknown>): RuntimeConfig {
     }
   }
   return out
+}
+
+/** A path on this server, written plainly: one slash to begin with, no backslash, white space or control character. */
+function isOwnPath(address: string): boolean {
+  return address.startsWith('/') && !address.startsWith('//') && !/[\\\s\p{Cc}]/u.test(address)
 }

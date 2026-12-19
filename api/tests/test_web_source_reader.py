@@ -93,8 +93,14 @@ def _feature(oid: int, **props) -> dict:
             "geometry": {"type": "Polygon", "coordinates": [[[-82.5, 27.3], [-82.4, 27.3], [-82.4, 27.4], [-82.5, 27.3]]]}}
 
 
+def _after(q: dict[str, str]) -> int:
+    """The object id a page is asked to start after."""
+    return -1 if q["where"] == "1=1" else int(q["where"].removeprefix("OBJECTID > "))
+
+
 def _arcgis(features: list[dict], layer: dict | None = None, *, lie_about_count: int | None = None):
-    """A feature layer that pages honestly: `maxRecordCount` features a page, in id order."""
+    """A feature layer that pages honestly: `maxRecordCount` features a page, in id order, of those after
+    the object id it is asked for. `features` is read at every request, so a test can edit it between two."""
     layer = layer or _layer()
 
     def handler(request: httpx.Request):
@@ -105,8 +111,9 @@ def _arcgis(features: list[dict], layer: dict | None = None, *, lie_about_count:
         if q.get("returnCountOnly") == "true":
             return {"count": len(features) if lie_about_count is None else lie_about_count}
         offset, size = int(q["resultOffset"]), min(int(q["resultRecordCount"]), layer["maxRecordCount"])
-        page = features[offset:offset + size]
-        return {"type": "FeatureCollection", "features": page, "exceededTransferLimit": offset + size < len(features)}
+        asked = [f for f in features if f["id"] > _after(q)]
+        return {"type": "FeatureCollection", "features": asked[offset:offset + size],
+                "exceededTransferLimit": offset + size < len(asked)}
     return handler
 
 
@@ -130,15 +137,15 @@ def test_an_arcgis_address_is_stored_without_its_query_and_every_request_is_writ
     t = _target("https://GIS.Example.org:6443/arcgis/rest/services/P/FeatureServer/0/?where=OWNER%3D%27x%27&f=pjson")
     base = reader.arcgis_base(t)
     assert base == "https://gis.example.org:6443/arcgis/rest/services/P/FeatureServer/0"
-    q = parse_qs(urlsplit(reader.arcgis_page_url(base, "OBJECTID", 4000, 1000)).query)
-    assert q == {"where": ["1=1"], "outFields": ["*"], "f": ["geojson"], "outSR": ["4326"],
-                 "orderByFields": ["OBJECTID ASC"], "resultOffset": ["4000"], "resultRecordCount": ["1000"]}
-    assert "OWNER" not in reader.arcgis_page_url(base, "OBJECTID", 0, 1000)        # the typed filter is not carried
+    q = parse_qs(urlsplit(reader.arcgis_page_url(base, "OBJECTID", 1000, after=4000)).query)
+    assert q == {"where": ["OBJECTID > 4000"], "outFields": ["*"], "f": ["geojson"], "outSR": ["4326"],
+                 "orderByFields": ["OBJECTID ASC"], "resultOffset": ["0"], "resultRecordCount": ["1000"]}
+    assert "OWNER" not in reader.arcgis_page_url(base, "OBJECTID", 1000)           # the typed filter is not carried
 
 
 def test_a_name_from_the_layers_description_stays_a_query_value():
     """An id field's name comes from the other server. Whatever it holds, it cannot change where the request goes."""
-    url = reader.arcgis_page_url(LAYER, "x&f=html#@other.example/", 0, 10)
+    url = reader.arcgis_page_url(LAYER, "x&f=html#@other.example/", 10, after=7)
     parts = urlsplit(url)
     assert parts.netloc == "gis.example.org" and parts.path == LAYER_PATH + "/query" and parts.fragment == ""
     assert parse_qs(parts.query)["f"] == ["geojson"]
@@ -223,8 +230,8 @@ def test_a_layer_is_described_counted_and_read_page_by_page_in_id_order():
     # every request went to the checked address, under the name, and was one this module wrote
     assert all(r.url.host == PUBLIC and r.headers["host"] == "gis.example.org" for r in server.seen)
     assert server.urls[0] == LAYER_PATH + "?f=json"
-    offsets = [parse_qs(urlsplit(u).query).get("resultOffset") for u in server.urls[2:]]
-    assert offsets == [["0"], ["2"], ["4"]]
+    asked = [parse_qs(urlsplit(u).query)["where"] for u in server.urls[2:]]
+    assert asked == [["1=1"], ["OBJECTID > 2"], ["OBJECTID > 4"]]
     assert all(parse_qs(urlsplit(u).query)["orderByFields"] == ["OBJECTID ASC"] for u in server.urls[2:])
 
 
@@ -256,7 +263,7 @@ def test_paging_stops_at_the_feature_ceiling():
             return _layer()
         if q.get("returnCountOnly"):
             return {"count": 3}
-        start = int(q["resultOffset"])
+        start = max(_after(q), 0)
         return {"type": "FeatureCollection", "features": [_feature(start + 1), _feature(start + 2)], "exceededTransferLimit": True}
     server = Server(endless)
     fetcher = _fetcher(server)
@@ -668,8 +675,52 @@ def _read_all(server):
 def test_a_short_page_does_not_end_the_reading_while_the_service_says_there_is_more():
     server = Server(_paged([([_feature(1)], True), ([_feature(2), _feature(3)], False)]))     # the page size is 2
     assert _read_all(server) == [[1], [2, 3]]
-    offsets = [parse_qs(urlsplit(u).query)["resultOffset"] for u in server.urls[2:]]
-    assert offsets == [["0"], ["1"], ["3"]]                # each page starts after what has really arrived
+    asked = [parse_qs(urlsplit(u).query)["where"] for u in server.urls[2:]]
+    assert asked == [["1=1"], ["OBJECTID > 1"], ["OBJECTID > 3"]]      # each page starts after what has really arrived
+
+
+def test_an_edit_at_the_source_between_two_pages_loses_no_feature():
+    """One feature already read is deleted and another is added while the layer is being read. By position, the
+    feature that moved up onto the page already read is never sent, the total still matches, and the refresh
+    deletes it here."""
+    features = [_feature(i) for i in range(1, 7)]
+    honest = _arcgis(features)
+    pages = {"n": 0}
+
+    def edited(request):
+        answer = honest(request)
+        if "features" in answer:
+            pages["n"] += 1
+            if pages["n"] == 1:
+                del features[0]
+                features.append(_feature(7))
+        return answer
+    got = [i for page in _read_all(Server(edited)) for i in page]
+    assert got == [1, 2, 3, 4, 5, 6, 7]
+
+
+def test_a_service_with_no_usable_ids_is_read_by_position():
+    def bare(i):
+        f = _feature(i)
+        del f["id"], f["properties"]["OBJECTID"]
+        return f
+    everything = [bare(i) for i in range(1, 6)]
+
+    def handler(request):
+        q = {k: v[0] for k, v in parse_qs(request.url.query.decode()).items()}
+        if request.url.path == LAYER_PATH:
+            return _layer()
+        if q.get("returnCountOnly"):
+            return {"count": 5}
+        assert q["where"] == "1=1"
+        at = int(q["resultOffset"])
+        return {"type": "FeatureCollection", "features": everything[at:at + 2], "exceededTransferLimit": at + 2 < 5}
+    fetcher = _fetcher(Server(handler))
+    info = _run(reader.arcgis_info(fetcher, _target(LAYER)))
+
+    async def read():
+        return [page async for page in reader.arcgis_pages(fetcher, info, max_features=100, max_page_bytes=10**6)]
+    assert [f["properties"]["PIN"] for page in _run(read()) for f in page] == ["P1", "P2", "P3", "P4", "P5"]
 
 
 def test_reading_ends_on_an_empty_page():
@@ -821,3 +872,71 @@ def test_a_run_left_running_by_a_dead_process_is_failed_not_started_again():
     conn = _Scripted(("run", "source", "running") + (None,) * 16)
     _run(service.claim_next_run(conn))
     assert "WHERE status = 'pending'" in conn.executed[0][0] and "'running')" not in conn.executed[0][0]
+
+
+def _two_pages(first, second, *, ignores_where):
+    """Two pages of a service that gives its features in its own order, or never looks at `where`."""
+    everything = first + second
+
+    def handler(request):
+        q = {k: v[0] for k, v in parse_qs(request.url.query.decode()).items()}
+        if request.url.path == LAYER_PATH:
+            return _layer()
+        if q.get("returnCountOnly"):
+            return {"count": len(everything)}
+        asked = everything if ignores_where else [f for f in everything if f["properties"]["OBJECTID"] > _after(q)]
+        at = int(q["resultOffset"])
+        return {"type": "FeatureCollection", "features": asked[at:at + 2], "exceededTransferLimit": at + 2 < len(asked)}
+    return Server(handler)
+
+
+def test_a_service_that_ignores_where_is_read_by_position():
+    server = _two_pages([_feature(1), _feature(2)], [_feature(3), _feature(4), _feature(5)], ignores_where=True)
+    assert [i for page in _read_all(server) for i in page] == [1, 2, 3, 4, 5]
+
+
+def test_a_service_with_its_own_order_is_read_by_position():
+    server = _two_pages([_feature(9), _feature(2)], [_feature(5), _feature(1)], ignores_where=True)
+    assert [i for page in _read_all(server) for i in page] == [9, 2, 5, 1]
+
+
+def test_the_object_id_is_the_field_and_not_the_features_own_id():
+    features = [dict(_feature(i), id=100 - i) for i in range(1, 6)]
+    server = _two_pages(features[:2], features[2:], ignores_where=False)
+    assert [i for page in _read_all(server) for i in page] == [99, 98, 97, 96, 95]
+
+
+@pytest.mark.parametrize("second", ["an error", "nothing"])
+def test_a_service_that_cannot_be_asked_what_comes_after_an_id_is_read_by_position(second):
+    everything = [_feature(i) for i in range(1, 8)]
+
+    def handler(request):
+        q = {k: v[0] for k, v in parse_qs(request.url.query.decode()).items()}
+        if request.url.path == LAYER_PATH:
+            return _layer()
+        if q.get("returnCountOnly"):
+            return {"count": 7}
+        if q["where"] != "1=1":
+            return {"error": {"code": 400, "message": "no"}} if second == "an error" else {"type": "FeatureCollection", "features": []}
+        at = int(q["resultOffset"])
+        return {"type": "FeatureCollection", "features": everything[at:at + 2], "exceededTransferLimit": at + 2 < 7}
+    assert [i for page in _read_all(Server(handler)) for i in page] == [1, 2, 3, 4, 5, 6, 7]
+
+
+@pytest.mark.parametrize("fault", [{"error": {"code": 500, "message": "busy"}}, {"error": {"code": 498, "message": "token"}}, "not json", 503])
+def test_a_passing_fault_on_the_second_page_fails_the_run(fault):
+    """It must not change how the layer is read: by position, an edit made meanwhile could cost a feature."""
+    everything = [_feature(i) for i in range(1, 8)]
+
+    def handler(request):
+        q = {k: v[0] for k, v in parse_qs(request.url.query.decode()).items()}
+        if request.url.path == LAYER_PATH:
+            return _layer()
+        if q.get("returnCountOnly"):
+            return {"count": 7}
+        if q["where"] != "1=1":
+            return httpx.Response(503) if fault == 503 else fault
+        at = int(q["resultOffset"])
+        return {"type": "FeatureCollection", "features": everything[at:at + 2], "exceededTransferLimit": True}
+    with pytest.raises((SourceProblem, netfetch.FetchError)):
+        _read_all(Server(handler))

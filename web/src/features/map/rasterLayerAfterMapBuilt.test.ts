@@ -1,5 +1,6 @@
 /// <reference types="node" />
-// A raster recorded before the map object exists must still be added to the map.
+// A raster recorded before the map object exists must still be added to the map, a reference layer
+// restored before it must still be read again as the map moves, and a saved map's notes must still be drawn.
 //
 // The defect (found 2026-11-14 with the first raster ever uploaded to the development stack): a
 // raster opened from the catalog (/map?raster=<id>) sat in the layer list undrawn. The effect that
@@ -32,6 +33,18 @@ test('the effect that adds raster layers runs again once the map is built', () =
   assert.match(deps, /\bmapBuilt\b/, `the raster effect is re-run only by: ${deps}`)
   // …and still by everything it was re-run by before.
   for (const dep of ['rasterMeta', 'visible', 'selected', 'restack']) assert.match(deps, new RegExp(`\\b${dep}\\b`))
+})
+
+test('the effect that reads reference layers again as the map moves runs again once the map is built', () => {
+  const deps = depsOfEffectContaining('window.setTimeout(refreshAll, 250)')
+  assert.match(deps, /\bmapBuilt\b/, `the moving effect is re-run only by: ${deps}`)
+  for (const dep of ['selectedDefs', 'externals', 'refreshExternalLayer']) assert.match(deps, new RegExp(`\\b${dep}\\b`))
+})
+
+test('the effect that draws a saved map’s notes runs again once the map is built', () => {
+  const deps = depsOfEffectContaining('setSketchData(map, sketch, reshapingSketchId)')
+  assert.match(deps, /\bmapBuilt\b/, `the notes effect is re-run only by: ${deps}`)
+  for (const dep of ['sketch', 'sketchVisible', 'reshapingSketchId', 'basemap', 'capsReady']) assert.match(deps, new RegExp(`\\b${dep}\\b`))
 })
 
 test('the effect that builds the map raises mapBuilt, right where the map object is kept', () => {

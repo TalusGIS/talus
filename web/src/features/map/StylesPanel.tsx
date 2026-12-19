@@ -128,7 +128,9 @@ export default function StylesPanel({
     let cancelled = false
     fetchLayerFields(layerId, accessToken)
       .then((res) => {
-        if (!cancelled) setFields(res.fields)
+        if (cancelled) return
+        setFields(res.fields)
+        setFieldsError(null)
       })
       .catch((err) => {
         if (!cancelled) setFieldsError(err instanceof ApiError ? httpNote(err) : 'request failed')
@@ -361,7 +363,7 @@ export default function StylesPanel({
         <>
           <label className="styles-panel__field">
             <span>Attribute</span>
-            {fieldsError ? (
+            {!fields && fieldsError ? (
               <span className="styles-panel__muted">Could not load fields ({fieldsError})</span>
             ) : (
               <select value={field} onChange={(e) => onPickField(e.target.value)} disabled={!fields}>
@@ -415,7 +417,7 @@ export default function StylesPanel({
           layerId={layerId}
           accessToken={accessToken}
           fields={fields}
-          fieldsError={fieldsError}
+          fieldsError={fields ? null : fieldsError}
           fieldLabel={fieldLabel}
           value={ranges}
           savedDefaultLabel={savedDefaultLabel}

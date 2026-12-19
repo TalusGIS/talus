@@ -16,7 +16,7 @@
 # shapes the Helper's snapshot redacts. `.env` is checked for its KEY NAMES and its mode, never a
 # value. The api-log check prints counts and event NAMES, never a record's fields.
 #
-# Usage:  scripts/talus-doctor.sh            (from the install directory; it cd's there itself)
+# Usage:  sudo scripts/talus-doctor.sh       (from the install directory; it cd's there itself)
 #         scripts/talus-doctor.sh --scrub    (filter stdin through the scrub — the self-test uses it)
 # Exit:   0 = nothing failed · 1 = at least one FAIL · 2 = usage
 # bash 3.2-safe (no declare -A, mapfile, ${var,,}); needs docker, docker compose, jq, python3,
@@ -70,6 +70,24 @@ report() {
 echo "talus-doctor — $(date -u '+%Y-%m-%d %H:%M:%SZ') — $(pwd)"
 echo "(read-only; nothing was changed. Paste this whole report into a support request or the Helper.)"
 
+# An install or an upgrade run with sudo leaves .env readable by root alone. Everything below reads .env, itself or
+# through docker compose, so to anyone else a healthy server would look like an install that never finished. One true
+# line, and no further.
+if [ -e .env ] && [ ! -r .env ]; then
+  head_ "install directory"
+  fail "you may not read .env, so nothing was checked — run this with sudo: sudo scripts/talus-doctor.sh"
+  echo; echo "summary: $OK ok · $WARN warn · $FAIL fail"; echo "RESULT: NOT CHECKED — run it again with sudo."; return
+fi
+
+# The notice scripts/talus-upgrade.sh keeps in the install folder from before it stops the services until it has
+# ended. Said first, because the lines below tell a person to start what is stopped, which would start a release
+# that is only half in place. Never a FAIL: that command judges the server with this very report while its own notice
+# is there.
+if [ -e .talus-upgrade-in-progress ]; then
+  head_ "upgrade"
+  warn "an upgrade of this server did not finish, or is running now — before you act on any line below, run sudo scripts/talus-upgrade.sh --rollback: it says which it is, and asks before it puts the old release back (repaired by hand since? docs/upgrade-runbook.md says how to clear this notice)"
+fi
+
 # ---- 1. tools --------------------------------------------------------------------------------
 head_ "tools"
 for t in docker jq python3 openssl curl; do
@@ -77,7 +95,8 @@ for t in docker jq python3 openssl curl; do
 done
 if docker compose version >/dev/null 2>&1; then ok "docker compose"; else fail "docker compose (v2 plugin) missing"; fi
 if docker info >/dev/null 2>&1; then ok "docker daemon answers"; else
-  fail "docker daemon not answering — start Docker (systemctl start docker), then run docker compose up -d"
+  as_root=""; [ "$(id -u)" = "0" ] || as_root="run this with sudo; if it says the same, "
+  fail "docker daemon not answering — ${as_root}start Docker (sudo systemctl start docker), then run sudo docker compose --profile edge up -d"
   echo; echo "summary: $OK ok · $WARN warn · $FAIL fail"; return
 fi
 
@@ -90,7 +109,7 @@ if [ -f .env ]; then
   # appended the real mode to that block, so every Linux box warned ".env is mode   File: ..."
   # whatever the mode was (found on a Linux rehearsal; macOS never showed it).
   mode=$(stat -c '%a' .env 2>/dev/null || stat -f '%Lp' .env 2>/dev/null)
-  if [ "$mode" = "600" ]; then ok ".env present, mode 600"; else warn ".env is mode ${mode:-?} — should be 600 (chmod 600 .env)"; fi
+  if [ "$mode" = "600" ]; then ok ".env present, mode 600"; else warn ".env is mode ${mode:-?} — should be 600 (sudo chmod 600 .env)"; fi
   # The keys scripts/generate-secrets.sh's manifest marks `warn` (a secret with a stateful counterpart
   # — nothing can mint it later) plus the two OpenFGA ids load-openfga-model.sh writes. Names only.
   missing=""
@@ -114,7 +133,7 @@ fi
 head_ "services (docker compose ps)"
 ps_json=$(docker compose --profile edge ps -a --format json 2>/dev/null)
 if [ -z "$ps_json" ]; then
-  fail "no containers for this project — run docker compose up -d (or scripts/talus-setup.sh)"
+  fail "no containers for this project — run sudo docker compose --profile edge up -d (or scripts/talus-setup.sh)"
 else
   for svc in postgres api caddy pg_tileserv keycloak keycloak-postgres openfga openfga-postgres; do
     line=$(printf '%s\n' "$ps_json" | jq -r --arg s "$svc" 'if type=="array" then .[] else . end | select(.Service==$s) | "\(.State)|\(.Health)|\(.Status)"' 2>/dev/null | head -1)
@@ -124,10 +143,10 @@ else
         case "$health" in
           healthy|"") ok "$svc running${health:+ ($health)} — $status" ;;
           starting)   warn "$svc running but health is starting — $status; give it a minute, then run this again" ;;
-          *)          fail "$svc running but $health — docker compose logs $svc" ;;
+          *)          fail "$svc running but $health — sudo docker compose logs $svc" ;;
         esac ;;
-      "")  fail "$svc has no container — docker compose up -d" ;;
-      *)   fail "$svc is $state — $status; run docker compose up -d $svc, then docker compose logs $svc if it stops again" ;;
+      "")  fail "$svc has no container — sudo docker compose --profile edge up -d" ;;
+      *)   fail "$svc is $state — $status; run sudo docker compose up -d $svc, then sudo docker compose logs $svc if it stops again" ;;
     esac
   done
 fi
@@ -149,7 +168,7 @@ if command -v free >/dev/null 2>&1; then
 else na "memory (free not available on this OS)"; fi
 if command -v timedatectl >/dev/null 2>&1; then
   sync=$(timedatectl show -p NTPSynchronized --value 2>/dev/null)
-  case "$sync" in yes) ok "clock is NTP-synchronized" ;; no) warn "clock is NOT NTP-synchronized — sign-in tokens fail when the clock drifts (timedatectl set-ntp true)" ;; *) na "NTP status" ;; esac
+  case "$sync" in yes) ok "clock is NTP-synchronized" ;; no) warn "clock is NOT NTP-synchronized — sign-in tokens fail when the clock drifts (sudo timedatectl set-ntp true)" ;; *) na "NTP status" ;; esac
 else na "NTP status (timedatectl not available on this OS)"; fi
 
 # ---- 5. the edge and the api through it -------------------------------------------------------
@@ -164,7 +183,7 @@ listening=0
 for port in "$http_port" "$https_port"; do
   if (command -v ss >/dev/null 2>&1 && ss -ltn 2>/dev/null | grep -qE "[:.]$port[[:space:]]") || \
      (command -v lsof >/dev/null 2>&1 && lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1); then ok "port $port is listening"; listening=$((listening+1))
-  else fail "nothing listens on port $port — is caddy up? docker compose --profile edge up -d caddy"; fi
+  else fail "nothing listens on port $port — is caddy up? sudo docker compose --profile edge up -d caddy"; fi
 done
 code=$(curl -sk -o /dev/null -m 8 -w '%{http_code}' --resolve "$sni:$https_port:127.0.0.1" "https://$sni:$https_port/" 2>/dev/null)
 case "$code" in
@@ -176,7 +195,7 @@ case "$code" in
     if [ "$listening" -eq 2 ] && [ "$http_code" != "000" ] && [ -n "$http_code" ]; then
       fail "the edge is up (HTTP $http_code on $http_port) but refuses TLS for the name '$sni' — it serves no site by that name; TALUS_HOSTNAME in .env and the edge's configured address disagree (re-run scripts/talus-setup.sh, or scripts/talus-setup.sh --hostname <name>)"
     else
-      fail "portal does not answer on https://127.0.0.1:$https_port — caddy down or the port blocked; docker compose --profile edge ps caddy"
+      fail "portal does not answer on https://127.0.0.1:$https_port — caddy down or the port blocked; sudo docker compose --profile edge ps caddy"
     fi ;;
   *) warn "portal answers HTTP $code locally as $sni" ;;
 esac
@@ -187,7 +206,7 @@ else
   acode=$(curl -sk -o /dev/null -m 8 -w '%{http_code}' --resolve "$sni:$https_port:127.0.0.1" "https://$sni:$https_port$API_HEALTH" 2>/dev/null)
   case "$acode" in
     200) ok "api through the edge: $body" ;;
-    502|503|504) fail "api through the edge: HTTP $acode — the api is not serving; docker compose ps api, then docker compose logs api" ;;
+    502|503|504) fail "api through the edge: HTTP $acode — the api is not serving; sudo docker compose ps api, then sudo docker compose logs api" ;;
     000|"") fail "api through the edge: no answer" ;;
     *) warn "api through the edge: HTTP $acode — $body" ;;
   esac
@@ -208,8 +227,8 @@ else
   fi
   case "$scode" in
     200) ok "sign-in service answers at its address" ;;
-    502|503|504) fail "sign-in service: HTTP $scode — it is not serving yet or has stopped (it needs a minute or two after a start); docker compose ps keycloak, then docker compose logs keycloak" ;;
-    000|"") fail "sign-in service: no answer at its address — nobody can sign in; docker compose --profile edge ps keycloak caddy" ;;
+    502|503|504) fail "sign-in service: HTTP $scode — it is not serving yet or has stopped (it needs a minute or two after a start); sudo docker compose ps keycloak, then sudo docker compose logs keycloak" ;;
+    000|"") fail "sign-in service: no answer at its address — nobody can sign in; sudo docker compose --profile edge ps keycloak caddy" ;;
     *) warn "sign-in service: HTTP $scode at its address" ;;
   esac
 fi
@@ -232,12 +251,12 @@ except Exception: print("")' "$enddate")
     case "$issuer" in
       *"Caddy Local"*|*"Talus GIS"*|*"ECC Root"*)
         kind="built-in certificate authority"
-        if [ "$end_epoch" -le "$now_epoch" ]; then fail "certificate EXPIRED ($enddate; $kind) — caddy renews its own leaves; docker compose --profile edge restart caddy, then check again"
+        if [ "$end_epoch" -le "$now_epoch" ]; then fail "certificate EXPIRED ($enddate; $kind) — caddy renews its own leaves; sudo docker compose --profile edge restart caddy, then check again"
         else ok "$kind leaf, renews itself (expires $enddate); browsers must trust the root — install runbook §5"; fi ;;
       *)
         kind="public certificate ($issuer)"
-        if [ "$end_epoch" -le "$now_epoch" ]; then fail "certificate EXPIRED ($enddate; $kind) — renewal failed; ports 80/443 must be reachable from the internet; docker compose logs caddy"
-        elif [ "$days" -le 14 ]; then warn "certificate expires in $days days ($kind) — renewal should already have happened; docker compose logs caddy"
+        if [ "$end_epoch" -le "$now_epoch" ]; then fail "certificate EXPIRED ($enddate; $kind) — renewal failed; ports 80/443 must be reachable from the internet; sudo docker compose logs caddy"
+        elif [ "$days" -le 14 ]; then warn "certificate expires in $days days ($kind) — renewal should already have happened; sudo docker compose logs caddy"
         else ok "certificate valid for $days more days ($kind)"; fi ;;
     esac
   else
@@ -283,7 +302,7 @@ if docker compose exec -T postgres pg_isready -q 2>/dev/null; then
     else ok "last backup $when UTC, to $target"; fi
   fi
 else
-  fail "postgres is not accepting connections — docker compose ps postgres; docker compose logs postgres (a full disk is the usual cause)"
+  fail "postgres is not accepting connections — sudo docker compose ps postgres; sudo docker compose logs postgres (a full disk is the usual cause)"
 fi
 
 # ---- 9. recent api log ------------------------------------------------------------------------

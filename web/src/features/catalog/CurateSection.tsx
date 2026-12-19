@@ -41,13 +41,18 @@ export default function CurateSection({
   publicEnabled: boolean
   /** Jump the dialog to the Metadata tab (the "complete metadata first" path). */
   onGoToMetadata: () => void
-  /** Notify the parent when curation state flips (for any live catalog affordance). */
-  onCuratedChange?: (curated: boolean) => void
+  /** The item's sharing is no longer what the parent read: a publish or a removal went through, or went part
+   *  of the way (how it stands now is passed on), or may have (null). The parent reads the sharing again, which
+   *  drops a choice not yet saved there, so this is never called for an action that changed nothing. */
+  onCuratedChange?: (now: CurationStatus | null) => void
 }) {
   const [status, setStatus] = useState<CurationStatus | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null) // why the last read failed; cleared by the next good one
   const [busy, setBusy] = useState(false)
   const [confirming, setConfirming] = useState(false)
+  // A publish that failed has left the item public, or may have ('unread': how it stands could not be read).
+  const [leftPublic, setLeftPublic] = useState<'read' | 'unread' | null>(null)
 
   const fetchStatus = itemKind === 'raster' ? fetchRasterCuration : fetchCuration
   const doCurate = itemKind === 'raster' ? curateRaster : curateLayer
@@ -61,8 +66,13 @@ export default function CurateSection({
   useEffect(() => {
     let active = true
     fetchStatus(layerId, accessToken)
-      .then((s) => active && setStatus(s))
-      .catch((e) => active && setError(e instanceof ApiError ? e.message : String(e)))
+      .then((s) => {
+        if (!active) return
+        setStatus(s)
+        setLoadError(null)
+        setLeftPublic((left) => left && 'read')
+      })
+      .catch((e) => active && setLoadError(e instanceof ApiError ? e.message : String(e)))
     return () => {
       active = false
     }
@@ -72,22 +82,36 @@ export default function CurateSection({
   async function run(action: 'curate' | 'uncurate'): Promise<void> {
     setBusy(true)
     setError(null)
+    setLeftPublic(null)
     try {
       const s = action === 'curate'
         ? await doCurate(layerId, accessToken)
         : await doUncurate(layerId, accessToken)
       setStatus(s)
       setConfirming(false)
-      onCuratedChange?.(s.curated)
+      onCuratedChange?.(s)
     } catch (e) {
-      // Re-sync status so the readiness (missing metadata / membership) re-renders accurately even
-      // when the error body is opaque (the 422 metadata detail is a dict the client can't unwrap).
+      // A failure does not mean that nothing happened: the server may have got part of the way, and the answer
+      // alone can be lost. So read how the item stands now. (That read also brings the readiness up to date,
+      // missing metadata and membership, where the error body is opaque: the 422 metadata detail is a dict the
+      // client can't unwrap.)
+      let now: CurationStatus | null = null
       try {
-        setStatus(await fetchStatus(layerId, accessToken))
+        now = await fetchStatus(layerId, accessToken)
+        setStatus(now)
       } catch {
         /* keep the prior status */
       }
+      if (now === null || now.public !== status?.public || now.curated !== status?.curated) onCuratedChange?.(now)
+      if (now !== null && now.curated === (action === 'curate')) {
+        setConfirming(false) // what was asked for is done: only the answer was lost
+        return
+      }
       setError(e instanceof ApiError && e.message ? e.message : 'Action failed. Please try again.')
+      if (action === 'curate') {
+        if (now === null) setLeftPublic('unread')
+        else if (now.public && (leftPublic !== null || !status?.public)) setLeftPublic('read')
+      }
     } finally {
       setBusy(false)
     }
@@ -95,11 +119,11 @@ export default function CurateSection({
 
   const title = <p className="modal__section-title">Open Data</p>
 
-  if (error && !status) {
+  if (loadError && !status) {
     return (
       <section className="modal__section">
         {title}
-        <p className="modal__field-error">{error}</p>
+        <p className="modal__field-error">{loadError}</p>
       </section>
     )
   }
@@ -194,11 +218,18 @@ export default function CurateSection({
     )
   }
 
+  const listed = leftPublic !== null && status.curated // the publish that failed went through after all
+  let left: string | null = null
+  if (leftPublic === 'unread') left = 'This may be public now. Look under Sharing to see how it stands.'
+  else if (leftPublic === 'read' && status.public && !status.curated)
+    left = 'This is public now. Publish again to finish, or make it private under Sharing.'
+
   return (
     <section className="modal__section">
       {title}
       {body}
-      {error && <p className="modal__field-error">{error}</p>}
+      {(error ?? loadError) && !listed && <p className="modal__field-error">{error ?? loadError}</p>}
+      {left && <p className="modal__field-error">{left}</p>}
     </section>
   )
 }

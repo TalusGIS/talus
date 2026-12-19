@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useAuth } from 'react-oidc-context'
 
 import {
@@ -7,6 +7,8 @@ import {
   updateAdvertisedBaseUrl,
   type OrgSettings,
 } from '@/lib/api'
+import ReadFailed from '@/components/ReadFailed'
+import { readFault } from '@/lib/readFault'
 
 /**
  * Admin → Connections (handoff-admin-1a §3.4, split out of the Settings catch-all). The
@@ -30,22 +32,26 @@ export default function ConnectionsView() {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [justSaved, setJustSaved] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0) // raised by Try again
 
+  const loaded = useRef(false)
   useEffect(() => {
-    if (!token) return
+    if (!token || loaded.current) return // a renewed sign-in must not undo an address not yet saved
     let active = true
     fetchOrgSettings(token)
       .then((s) => {
         if (!active) return
+        loaded.current = true
         setSaved(s)
         setUrl(s.advertisedBaseUrl ?? '')
-        setError(null)
+        setLoadError(null)
       })
-      .catch((e) => active && setError(e instanceof ApiError ? e.message : 'Failed to load settings'))
+      .catch((e) => active && setLoadError(readFault(e)))
     return () => {
       active = false
     }
-  }, [token])
+  }, [token, attempt])
 
   const trimmed = url.trim()
   const invalid =
@@ -102,8 +108,12 @@ export default function ConnectionsView() {
 
       {error !== null && <p className="sa__error">{error}</p>}
 
-      {saved === null && error === null ? (
-        <p className="sa__muted">Loading…</p>
+      {saved === null ? (
+        loadError !== null ? (
+          <ReadFailed what="The saved address" why={loadError} onRetry={() => { setLoadError(null); setAttempt((n) => n + 1) }} />
+        ) : (
+          <p className="sa__muted">Loading…</p>
+        )
       ) : (
         <section className="org-settings__card">
           <label className="sign-form__field">

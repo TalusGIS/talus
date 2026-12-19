@@ -39,12 +39,17 @@ export default function EditingToggle({
   const [value, setValue] = useState<LayerEditing | null>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null) // why the last read failed; cleared by the next good one
 
   useEffect(() => {
     let active = true
     fetchLayerEditing(layerId, accessToken)
-      .then((v) => active && setValue(v))
-      .catch((e) => active && setError(e instanceof ApiError ? e.message : String(e)))
+      .then((v) => {
+        if (!active) return
+        setValue(v)
+        setLoadError(null)
+      })
+      .catch((e) => active && setLoadError(e instanceof ApiError ? e.message : String(e)))
     return () => {
       active = false
     }
@@ -84,7 +89,7 @@ export default function EditingToggle({
     <section className="modal__section">
       <p className="modal__section-title">Editing</p>
       {note !== undefined && note !== null && <p className="modal__muted">{note}</p>}
-      {value === null && error === null ? (
+      {value === null && loadError === null ? (
         <p className="modal__muted">Loading…</p>
       ) : (
         <>
@@ -125,7 +130,7 @@ export default function EditingToggle({
           </div>
         </>
       )}
-      {error && <p className="modal__field-error">{error}</p>}
+      {(error ?? loadError) && <p className="modal__field-error">{error ?? loadError}</p>}
     </section>
   )
 }

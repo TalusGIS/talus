@@ -6,8 +6,11 @@ one of them writes an export, and only one export is written at a time. Each tic
   1. any job still marked running is one a stopped or crashed api left behind; it is marked failed
      and its partial files are removed. (While this worker holds the lock and is between jobs,
      nothing can truly be running.)
-  2. any folder no job is owed is removed.
-  3. the pending job, if there is one, is run to its end.
+  2. any archive past its time is removed. Housekeeping does this too, once a day and only while it is
+     switched on; here it happens at the time the page gave, whatever that switch says, because how
+     long a copy of everything stays on the server is a promise and not tidying.
+  3. any folder no job is owed is removed.
+  4. the pending job, if there is one, is run to its end.
 
 A bad tick is logged and the loop carries on; it ends only when the api shuts down.
 """
@@ -19,6 +22,7 @@ import structlog
 
 from ..config import settings
 from ..db import get_pool
+from ..maintenance import expire_export_archives
 from . import service as svc
 from .runner import run_job
 
@@ -40,6 +44,7 @@ async def _run_due() -> None:
             return
         try:
             await svc.fail_interrupted(conn)
+            await expire_export_archives(conn)
             await svc.sweep_files(conn)
             job = await svc.claim_next_job(conn)
             if job is not None:

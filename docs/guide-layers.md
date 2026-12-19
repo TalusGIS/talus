@@ -53,8 +53,12 @@ In **Add a field**:
 - **Field Name**: lowercase letters, digits and underscores, starting with a letter. It can't change later.
 - **Field Alias**: the label people see.
 - **Type**: **Short Integer**, **Long Integer**, **Float**, **Double**, **Text** or **Date**. The type can't change later.
+  Use **Text** for long identifiers such as parcel numbers: a browser cannot hold every whole number of more than about 16
+  digits exactly, and Talus refuses one it would have to round.
 - **Format** (optional): for text, a preset (phone, ZIP, email, URL) or **Custom pattern (advanced)…**; for text and
   numbers, **Picklist (coded values)** or **Yes / No**.
+  Some custom patterns are checked only when the record is saved, not while you type. A pattern applies to new and
+  changed values: a value stored before it does not stop the rest of the record from being edited.
 - **Required**, a **Default Value**, and **Rules**: a **Minimum**/**Maximum** for numbers and dates, **Min length**/**Max
   length** for text. Date fields have **Default new features to today’s date**, ticked by default.
   A today or now default fills in on a new record. When an existing record is opened in a form, an empty field with
@@ -73,7 +77,8 @@ text fields with a separator; look up a value in a table; sort a number into ran
 another, multiply two, or multiply a field by a number; round a number; a point's X or Y; the days between two dates;
 or a date plus a number of days. Choose **On every save** to have the server fill the field whenever a record is saved,
 from any app, and keep it read-only in every form, or **When a record is created** to fill it once if it is empty and
-leave it editable after. A set of calculations that would read itself in a loop is refused. Forms show the result as
+leave it editable after. A set of calculations that would read itself in a loop is refused, and so is a calculation on
+a field that a refreshed layer fills from its source: add a field of your own and calculate that one. Forms show the result as
 you type; the value the server saves is the one kept. After you set a calculation on a layer that already has records,
 choose **Recalculate now** to fill them: each record's version changes, so a field crew with an unsynced edit to one of
 them is asked which version to keep.
@@ -150,7 +155,8 @@ times are set from them, and Talus recognises a task layer by them.
 With Talus+:
 
 - **Tasks**, in the top bar, lists a task layer's tasks and shows them on a map, filtered by person, status and due
-  date. Select tasks to assign them to someone (an unassigned task becomes Assigned) or to change their status.
+  date. Select tasks to assign them to someone (an unassigned task becomes Assigned) or to change their status. If a layer
+  that may hold tasks could not be loaded, the page names it and offers **Try again**.
 - To make tasks for assets, open the asset layer's table in a map, select the records, and choose **Make tasks**: one
   task per record, at its location and linked to it, with a due date, a priority and, if you choose, the person it is
   assigned to. Everyone who can see the task layer sees where each asset is and its ID.
@@ -274,7 +280,7 @@ There are two import paths:
 
 **Keep a layer up to date from a web address.** On the **Web address** tab, paste the address of a public ArcGIS
 feature layer or a GeoJSON file and click **Check**. **Copy once** imports the layer as before, and the copy doesn't
-change afterwards. **Keep up to date** has the Talus server read the address on a schedule: nightly at an hour, every so
+change afterwards. If the service gives fewer features than it counted, nothing is imported and Talus says so; try again. **Keep up to date** has the Talus server read the address on a schedule: nightly at an hour, every so
 many hours (one hour is the shortest), or only when you click **Refresh now**. The schedule keeps a time zone, your
 browser's when you set the source up; a time in the source that carries no time zone of its own is read in that zone
 too. A layer kept up to date is always a new
@@ -322,10 +328,11 @@ to signed-in users who can view the layer, never to anonymous visitors.
 ## When someone else saved first
 
 Every record carries a version, and a save based on an outdated version is refused rather than overwriting the other
-person's work (see `faq.md`). On a map, you see *"This … changed while you had it open"*, with the choice of
-**Discard mine & reload** or **Overwrite with mine**. For a move the first choice reads **Cancel**; for a delete,
-**Cancel** or **Delete anyway**. In a table's row
-form you see *"Someone else changed this row — close and reopen it to edit the latest version."*
+person's work (see `faq.md`). That is how the Talus web app and Talus Field work. A save from ArcGIS Pro, QGIS or
+QField isn't checked this way, and the later one wins (`connect-desktop.md`). On a map, you see *"This … changed while
+you had it open"*, with the choice of **Discard mine & reload** or **Overwrite with mine**. For a move the first
+choice reads **Cancel**; for a delete, **Cancel** or **Delete anyway**. In a table's row form you see *"Someone else
+changed this row — close and reopen it to edit the latest version."*
 
 ## Create a view
 

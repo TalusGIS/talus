@@ -76,6 +76,18 @@ def test_a_kind_that_is_not_one_of_the_three_is_refused(kind):
         SourceSchedule(kind=kind)
 
 
+@pytest.mark.parametrize("kind, fields, expected", [
+    ("geojson", [{"name": "seen", "dataType": "datetime"}], True),
+    ("geojson", [{"name": "seen", "dataType": "date"}, {"name": "n", "dataType": "number"}], False),
+    ("geojson", None, False),
+    ("arcgis-feature", [{"name": "seen", "dataType": "datetime"}], False),  # its times are counted from a fixed moment
+])
+def test_a_source_says_whether_its_own_times_are_read_in_its_zone(kind, fields, expected):
+    row = ("s", "tal_0a1b2c3d", "Layer", kind, "https://x.example.org/a", "x.example.org", 443, fields, "content", None,
+           False, "America/Chicago", "manual", None, None, None, None, None, None, "o", "Pat", None)
+    assert svc._source_dict(row, None)["timesReadInZone"] is expected
+
+
 def test_a_member_the_schedule_does_not_have_is_refused():
     with pytest.raises(ValidationError):
         SourceSchedule(kind="manual", every="5s")

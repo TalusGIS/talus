@@ -490,7 +490,17 @@ async def create_user(username: str, email: str, display_name: str) -> str:
     }
     async with httpx.AsyncClient(timeout=_KC_ADMIN_TIMEOUT) as client:
         token = await _admin_token(client)
-        created = await _kc_raw(client, token, "POST", "/users", json=rep)
+        try:
+            created = await _kc_raw(client, token, "POST", "/users", json=rep)
+        except HTTPException as exc:
+            # The request went out and no answer came: whether the account was made is not known, and one
+            # with this name may also have been there before, so it is not looked up and deleted.
+            raise _upstream(
+                f'The sign-in service did not answer in time, so "{username}" was not added. It may have made the '
+                f'account all the same: if a second try says that username already exists, and "{username}" is not on '
+                "the Users page, delete the account in the Keycloak admin console "
+                f'(realm "{settings.keycloak_realm}", Users) and add the person again.'
+            ) from exc
         if created.status_code == status.HTTP_409_CONFLICT:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,

@@ -74,12 +74,14 @@ class SourceProblem(Exception):
     """The address was fetched but is not a source this version reads, or its answer is wrong.
     `reason` is a stable code; the message is safe to show the person who set the source and never
     repeats the other server's text. `upstream` is True when the other server is at fault now
-    (it may answer differently later) and False when the address can never be a source."""
+    (it may answer differently later) and False when the address can never be a source. `code` is the
+    number an ArcGIS service gave with its error, when it gave one."""
 
-    def __init__(self, reason: str, message: str, *, upstream: bool = False):
+    def __init__(self, reason: str, message: str, *, upstream: bool = False, code: int | None = None):
         super().__init__(message)
         self.reason = reason
         self.upstream = upstream
+        self.code = code
 
 
 @dataclass
@@ -155,7 +157,8 @@ def _arcgis_error(doc: Any, host: str) -> None:
         raise SourceProblem("sign_in_required",
                             f"the service on '{host}' needs a sign-in; only a public service can be a source")
     shown = code if isinstance(code, int) and not isinstance(code, bool) else "unknown"
-    raise SourceProblem("source_error", f"the service on '{host}' answered with an error (code {shown})", upstream=True)
+    raise SourceProblem("source_error", f"the service on '{host}' answered with an error (code {shown})", upstream=True,
+                        code=shown if isinstance(shown, int) else None)
 
 
 def _text(v: Any, limit: int = 200) -> str:
@@ -227,13 +230,31 @@ def arcgis_count_url(base: str) -> str:
     return f"{base}/query?{urlencode({'where': '1=1', 'returnCountOnly': 'true', 'f': 'json'})}"
 
 
-def arcgis_page_url(base: str, oid_field: str, offset: int, size: int) -> str:
-    """One numbered page. Everything in the query is written here; the two values that came from
-    the layer's description (the id field's name, the page size) are query values only."""
+def arcgis_page_url(base: str, oid_field: str, size: int, *, after: int | None = None, offset: int = 0) -> str:
+    """One page: the first, the one after a given object id, or (for a service whose ids cannot be used)
+    the one at a position. Everything in the query is written here; the values that came from the layer
+    (the id field's name, the page size, an object id read as a whole number) are query values only."""
     return f"{base}/query?" + urlencode({
-        "where": "1=1", "outFields": "*", "f": "geojson", "outSR": "4326",
+        "where": "1=1" if after is None else f"{oid_field} > {int(after)}", "outFields": "*", "f": "geojson", "outSR": "4326",
         "orderByFields": f"{oid_field} ASC", "resultOffset": str(offset), "resultRecordCount": str(size),
     })
+
+
+def _object_ids(features: list[Any], oid_field: str) -> list[int] | None:
+    """The object id of every feature on a page, or None when one of them has none that is a whole number."""
+    out: list[int] = []
+    for f in features:
+        if not isinstance(f, dict):
+            return None
+        props = f.get("properties")
+        # the field the page was ordered and cut by; `id` is usually the same number, and need not be
+        v = props.get(oid_field) if isinstance(props, dict) else None
+        if not isinstance(v, int) or isinstance(v, bool):
+            v = f.get("id")
+        if not isinstance(v, int) or isinstance(v, bool):
+            return None
+        out.append(v)
+    return out
 
 
 def parse_count(doc: Any, host: str) -> int:
@@ -263,24 +284,62 @@ async def arcgis_info(fetcher: Fetcher, target: netfetch.Target) -> SourceInfo:
 
 async def arcgis_pages(fetcher: Fetcher, info: SourceInfo, *, max_features: int, max_page_bytes: int) -> AsyncIterator[list[Any]]:
     """Every page, in id order. Stops when a page is empty or short and the service does not say
-    there is more; fails past the feature ceiling or when a page repeats."""
+    there is more; fails past the feature ceiling or when a page repeats.
+
+    Each page asks for what comes after the last object id received, not for a position in the list.
+    A layer can be edited while it is read: one feature deleted from a page already read moves every
+    later one up a place, and reading by position then steps over a feature that is still there. The
+    refresh would take it for gone and delete it. By id nothing moves. A service that cannot be read that
+    way is read by position, as every service once was: its first page has no usable ids or is not in
+    their order, or it does not answer the second question, which asks what comes after an id."""
     assert info.oid_field is not None
-    offset, last_first = 0, object()
+    received, pages, last, by_id = 0, 0, None, True
+    last_first: Any = object()
+    first_of_page: Any = None
     while True:
-        if offset > max_features:
+        if received > max_features:
             raise SourceProblem("too_many_features", f"the source has more than {max_features} features, above the limit")
-        doc = await fetcher.json(arcgis_page_url(info.url, info.oid_field, offset, info.page_size), max_page_bytes)
-        features, more = parse_page(doc, info.host)
+        url = (arcgis_page_url(info.url, info.oid_field, info.page_size, after=last) if by_id
+               else arcgis_page_url(info.url, info.oid_field, info.page_size, offset=received))
+        try:
+            features, more = parse_page(await fetcher.json(url, max_page_bytes), info.host)
+        except (SourceProblem, netfetch.FetchError) as exc:
+            # It does not take a question that starts after an id: it said 400, "bad request". Any other fault is a
+            # passing one and fails the run, as ever: reading by position is for services that leave no choice.
+            refused = 400 in (getattr(exc, "code", None), getattr(exc, "status", None))
+            if by_id and pages == 1 and refused:
+                by_id, last_first = False, first_of_page
+                continue
+            raise
         if not features:
+            if by_id and pages == 1 and info.total is not None and received < info.total:  # nothing, where there is more
+                by_id, last_first = False, first_of_page
+                continue
             return
-        first = features[0].get("id") if isinstance(features[0], dict) else None
-        if offset > 0 and first is not None and first == last_first:
-            raise SourceProblem("page_repeated", f"the service on '{info.host}' sent the same page twice", upstream=True)
-        last_first = first
+        ids = _object_ids(features, info.oid_field) if by_id else None
+        if by_id and pages == 0 and (ids is None or ids != sorted(set(ids))):
+            by_id = False
+        if by_id:
+            if ids is None:
+                raise SourceProblem("no_paging", f"the service on '{info.host}' sent a feature with no object id", upstream=True)
+            if last is not None and min(ids) <= last:
+                if pages == 1:  # it does not go by the id it is asked to start after
+                    by_id, last_first = False, first_of_page
+                    continue
+                raise SourceProblem("page_repeated", f"the service on '{info.host}' sent features it had sent already",
+                                    upstream=True)
+            last = max(ids)
+            first_of_page = features[0].get("id")
+        else:
+            first = features[0].get("id") if isinstance(features[0], dict) else None
+            if received > 0 and first is not None and first == last_first:
+                raise SourceProblem("page_repeated", f"the service on '{info.host}' sent the same page twice", upstream=True)
+            last_first = first
         yield features
         if len(features) < info.page_size and not more:
             return
-        offset += len(features)
+        received += len(features)
+        pages += 1
 
 
 # ---------------------------------------------------------------------------------------------

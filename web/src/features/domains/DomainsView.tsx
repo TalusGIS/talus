@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp } from 'lucide-react'
 import { useAuth } from 'react-oidc-context'
 
@@ -13,13 +13,16 @@ import {
   deleteDomainValue,
   getCustomDomain,
   getDomainUsage,
-  httpNote,
   listCustomDomains,
   updateDomainValue,
 } from '@/lib/api'
 import type { CustomDomain, DomainBinding, DomainValue } from '@/lib/api'
 import { useIsAdmin, useIsPublisher } from '@/lib/auth/roles'
+import { LatestRead } from '@/lib/latestRead'
+import { readFault } from '@/lib/readFault'
 import Caret from '@/components/Caret'
+import ReadFailed from '@/components/ReadFailed'
+import useConfirm from '@/components/useConfirm'
 
 /**
  * The org-wide **Domains** management page (data-owner-independence arc, slice 2b). Reusable coded-value
@@ -34,8 +37,8 @@ import Caret from '@/components/Caret'
  *
  * Refreshed (06-main-pages.md): the shared page-header + a NEW search that matches on domain NAME or
  * any VALUE (label/code) and auto-expands every match. Value lists load lazily per card, so value
- * search uses a LAZY-EAGER strategy: the first time you type in the box, every domain's
- * values are batch-fetched once and cached — a normal visit stays a single list request.
+ * search uses a LAZY-EAGER strategy: while there is something in the box, every domain's values are
+ * batch-fetched once for each read of the list — a normal visit stays a single list request.
  */
 function SearchGlyph() {
   return (
@@ -52,7 +55,7 @@ export default function DomainsView() {
   const canCreate = useIsPublisher()
 
   const [domains, setDomains] = useState<CustomDomain[] | null>(null)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null) // why the last read failed; cleared by the next good one
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [showNew, setShowNew] = useState(false)
@@ -60,50 +63,61 @@ export default function DomainsView() {
   const [newDesc, setNewDesc] = useState('')
   const [query, setQuery] = useState('')
 
-  // Lazy-eager value cache for value-search: populated once on first search interaction.
+  // Lazy-eager value cache for value-search: read while a search is on, once for each list read.
   const [valuesById, setValuesById] = useState<Record<string, DomainValue[]>>({})
-  const [valuesLoaded, setValuesLoaded] = useState(false)
   const [valuesLoading, setValuesLoading] = useState(false)
+  const [valuesError, setValuesError] = useState<string | null>(null) // why the values of some could not be read
 
+  const [reads] = useState(() => new LatestRead())
   function refresh(): void {
+    const counts = reads.begin()
     listCustomDomains(token)
       .then((d) => {
+        if (!counts()) return
         setDomains(d)
-        // A create/delete may have changed the set; drop the value cache so a later search re-batches.
-        setValuesById({})
-        setValuesLoaded(false)
+        setLoadError(null)
       })
-      .catch((e) =>
-        setLoadError(e instanceof ApiError ? `Couldn’t load domains (${httpNote(e)})` : 'Couldn’t load domains'),
-      )
+      .catch((e) => {
+        if (counts()) setLoadError(readFault(e))
+      })
   }
   useEffect(() => {
     refresh()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token])
 
+  const [valueReads] = useState(() => new LatestRead())
   async function loadAllValues(list: CustomDomain[]): Promise<void> {
+    const counts = valueReads.begin()
     setValuesLoading(true)
-    const entries = await Promise.all(
-      list.map(async (d) => {
-        try {
-          const full = await getCustomDomain(d.id, token)
-          return [d.id, full.values] as const
-        } catch {
-          return [d.id, [] as DomainValue[]] as const
-        }
-      }),
+    const answers = await Promise.allSettled(list.map((d) => getCustomDomain(d.id, token)))
+    if (!counts()) return
+    // Values already read stay when they cannot be read again: without them a domain that matches only
+    // by a value would leave the list, with whatever is being typed on its card.
+    setValuesById((prev) =>
+      Object.fromEntries(
+        list.flatMap((d, i) => {
+          const a = answers[i]
+          const values = a.status === 'fulfilled' ? a.value.values : prev[d.id]
+          return values === undefined ? [] : [[d.id, values]]
+        }),
+      ),
     )
-    setValuesById(Object.fromEntries(entries))
-    setValuesLoaded(true)
+    const failed = answers.find((a) => a.status === 'rejected')
+    setValuesError(failed ? readFault(failed.reason) : null)
     setValuesLoading(false)
   }
 
-  function onQuery(next: string): void {
-    setQuery(next)
-    // First real search keystroke → batch-fetch every domain's values, once.
-    if (next.trim() !== '' && !valuesLoaded && !valuesLoading && domains) void loadAllValues(domains)
-  }
+  // The first search keystroke reads every domain's values, and so does each new list while a search is
+  // on. In an effect, because the list may still be on its way when the first letter is typed.
+  const searching = query.trim() !== ''
+  const valuesReadFor = useRef<CustomDomain[] | null>(null)
+  useEffect(() => {
+    if (!searching || domains === null || valuesReadFor.current === domains) return
+    valuesReadFor.current = domains
+    void loadAllValues(domains)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searching, domains])
 
   async function createDomain(): Promise<void> {
     if (newName.trim() === '') return
@@ -121,8 +135,6 @@ export default function DomainsView() {
       setBusy(false)
     }
   }
-
-  if (loadError !== null) return <div className="mp-page"><p className="sign-form__error">{loadError}</p></div>
 
   const q = query.trim().toLowerCase()
   const matched =
@@ -187,16 +199,25 @@ export default function DomainsView() {
           type="search"
           placeholder="Search by domain name or value…"
           value={query}
-          onChange={(e) => onQuery(e.target.value)}
+          onChange={(e) => setQuery(e.target.value)}
           aria-label="Search domains by name or value"
         />
         {valuesLoading && <span className="dm-search__hint">Loading values…</span>}
       </div>
 
+      {loadError !== null && (
+        <ReadFailed what="The domains" why={loadError} stale={domains !== null} onRetry={() => { setLoadError(null); refresh() }} />
+      )}
+      {searching && valuesError !== null && domains !== null && (
+        <ReadFailed what="The values of some domains" why={valuesError} onRetry={() => { setValuesError(null); void loadAllValues(domains) }} />
+      )}
       {matched === null ? (
-        <p className="mp-intro" style={{ margin: 0 }}>Loading…</p>
+        loadError === null && <p className="mp-intro" style={{ margin: 0 }}>Loading…</p>
       ) : matched.length === 0 ? (
-        <p className="dm-empty">{q ? `No domains matching “${query.trim()}”.` : 'No domains yet.'}</p>
+        // Not while the values are still being read: the match may be one of them.
+        !(searching && valuesLoading) && (
+          <p className="dm-empty">{q ? `No domains matching “${query.trim()}”.` : 'No domains yet.'}</p>
+        )
       ) : (
         <div className="dm-list">
           {matched.map((d) => (
@@ -206,7 +227,7 @@ export default function DomainsView() {
               token={token}
               onChanged={refresh}
               forceOpen={q !== ''}
-              preloadedValues={valuesById[d.id]}
+              preloadedValues={searching ? valuesById[d.id] : undefined}
               query={query}
             />
           ))}
@@ -235,7 +256,11 @@ function DomainCard({
   query?: string
 }) {
   const [openState, setOpenState] = useState(false)
-  const [values, setValues] = useState<DomainValue[] | null>(null)
+  // The card's own last read: the values, why the last one failed, and the parent's batch it was made
+  // beside. A batch read since then is newer than all of it.
+  const [own, setOwn] = useState<{ values: DomainValue[] | null; why: string | null; beside: DomainValue[] | undefined }>(
+    { values: null, why: null, beside: undefined },
+  )
   const [usage, setUsage] = useState<DomainBinding[] | null>(null)
   // A failed usage read must not render as "not bound": an empty list means that only when it loaded.
   const [usageFailed, setUsageFailed] = useState(false)
@@ -247,7 +272,10 @@ function DomainCard({
   const [newLabel, setNewLabel] = useState('')
   const canEdit = domain.canEdit === true
   const open = forceOpen || openState
-  const shownValues = values ?? preloadedValues ?? null
+  const ownIsNewest = own.beside === preloadedValues
+  const shownValues = (ownIsNewest ? (own.values ?? preloadedValues) : (preloadedValues ?? own.values)) ?? null
+  const valuesError = ownIsNewest ? own.why : null
+  const { confirm, confirmDialog } = useConfirm()
 
   function loadUsage(): void {
     getDomainUsage(domain.id, token)
@@ -261,33 +289,70 @@ function DomainCard({
       })
   }
 
+  const [reads] = useState(() => new LatestRead())
+  function loadValues(): void {
+    const counts = reads.begin()
+    getCustomDomain(domain.id, token)
+      .then((d) => {
+        if (counts()) setOwn({ values: d.values, why: null, beside: preloadedValues })
+      })
+      .catch((e) => {
+        if (!counts()) return
+        // What was read before stays. Nothing read is not the same as no values.
+        setOwn((prev) => ({
+          values: preloadedValues === undefined || prev.beside === preloadedValues ? prev.values : null,
+          why: readFault(e),
+          beside: preloadedValues,
+        }))
+      })
+  }
   function load(): void {
-    getCustomDomain(domain.id, token).then((d) => setValues(d.values)).catch(() => setValues([]))
+    loadValues()
     loadUsage()
   }
 
-  // Fetch on open. Values come free from the parent batch when searching; otherwise fetch them.
+  // Read on open, and again at each renewal while open: somebody else may have changed the values, or the
+  // last read may have failed. While searching they come free from the parent's batch.
+  const batched = preloadedValues !== undefined
   useEffect(() => {
     if (!open) return
-    if (values === null && !preloadedValues) {
-      getCustomDomain(domain.id, token).then((d) => setValues(d.values)).catch(() => setValues([]))
-    }
-    if (usage === null) loadUsage()
+    if (!batched) loadValues()
+    if (usage === null || usageFailed) loadUsage()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, preloadedValues])
+  }, [open, batched, token])
 
-  async function run(fn: () => Promise<unknown>): Promise<void> {
+  async function run(fn: () => Promise<unknown>, gone = false): Promise<void> {
     setBusy(true)
     setError(null)
     try {
       await fn()
-      load()
+      if (!gone) load()
       onChanged() // refresh the list so value/field counts stay accurate
     } catch (e) {
       setError(e instanceof ApiError ? e.message : 'Action failed')
     } finally {
       setBusy(false)
     }
+  }
+
+  /** One click deletes a domain whose values are there to be seen. When they are not, it asks first. */
+  function remove(): void {
+    const onConfirm = (): Promise<void> => run(() => deleteCustomDomain(domain.id, token), true)
+    if (shownValues !== null && valuesError === null) {
+      void onConfirm()
+      return
+    }
+    const n = domain.valueCount
+    confirm({
+      title: `Delete “${domain.name}”?`,
+      body: <p className="modal__muted">The list of its values here is missing, or may be out of date.</p>,
+      consequence:
+        n === 0
+          ? 'The domain is removed. This can’t be undone.'
+          : `The domain and ${n === 1 ? 'its one value' : `its ${n} values`} are removed. This can’t be undone.`,
+      confirmLabel: 'Delete domain',
+      onConfirm,
+    })
   }
 
   function addValue(): void {
@@ -328,8 +393,11 @@ function DomainCard({
           {domain.description && <p className="dm-card__desc">{domain.description}</p>}
 
           <p className="eyebrow dm-card__section">Values</p>
+          {valuesError !== null && (
+            <ReadFailed what="The values" why={valuesError} stale={shownValues !== null} onRetry={() => { setOwn((prev) => ({ ...prev, why: null })); loadValues() }} />
+          )}
           {shownValues === null ? (
-            <p className="dm-card__muted">Loading…</p>
+            valuesError === null && <p className="dm-card__muted">Loading…</p>
           ) : shownValues.length === 0 ? (
             <p className="dm-card__muted">No values yet.</p>
           ) : (
@@ -393,11 +461,12 @@ function DomainCard({
 
           {canEdit && (
             <div className="dm-card__footer">
-              <button type="button" className="btn btn--xs btn--ghost" disabled={busy || boundCount > 0} onClick={() => void run(() => deleteCustomDomain(domain.id, token).then(onChanged))}>
+              <button type="button" className="btn btn--xs btn--ghost" disabled={busy || boundCount > 0} onClick={remove}>
                 Delete domain
               </button>
             </div>
           )}
+          {confirmDialog}
         </div>
       )}
     </div>

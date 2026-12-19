@@ -525,12 +525,12 @@ fi
 say "Initial admin"
 if ! ./scripts/create-initial-admin.sh; then
   echo "" >&2
-  echo "  The stack is UP, but no administrator was created — you cannot sign in yet." >&2
+  echo "  The stack is UP, but no administrator was created — on a first install, nobody can sign in yet." >&2
   echo "  Fix the cause above, then run:" >&2
   if [ "$DRIVEN_BY_SETUP" -eq 1 ]; then
     echo "    ${RESUME_CMD}" >&2
   else
-    echo "    ./scripts/create-initial-admin.sh" >&2
+    echo "    sudo ./scripts/create-initial-admin.sh" >&2
   fi
   exit 1
 fi

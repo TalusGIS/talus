@@ -102,10 +102,11 @@ _CONSTRAINT_KEYS: dict[str, frozenset] = {
 }
 _MAX_PATTERN_LEN = 200
 _MAX_TEXT_LEN = 100_000   # upper bound for length constraints (the trigger casts to int4)
-# Reject the obvious catastrophic-backtracking shape: a group containing an unbounded quantifier that is
-# itself quantified, e.g. (a+)+ / (\d*)* / (x+)*. The length cap + the DB statement_timeout are the
-# remaining backstops (the trigger's `~` runs under it). Pattern is match/reject ONLY — never derivation.
+# A format rule is applied by the database alone (layer_props says why), whose matcher is not slowed by a
+# repeat inside a repeat. The obvious shapes, (a+)+ / (\d*)* / (x+)*, are refused all the same: other programs
+# read these rules too, and nothing needs to be written that way. Match/reject ONLY — never derivation.
 _NESTED_QUANT_RE = re.compile(r"\([^()]*[+*][^()]*\)\s*[*+]")
+_BACK_REFERENCE_RE = re.compile(r"(?<!\\)(?:\\\\)*\\[1-9]")
 
 
 # --- validation helpers ---------------------------------------------------------
@@ -182,6 +183,9 @@ def _validate_pattern(pattern: Any) -> str:
         raise ValueError("pattern must not contain control characters")
     if _NESTED_QUANT_RE.search(pattern):
         raise ValueError("pattern has nested quantifiers that risk catastrophic backtracking")
+    # \1 and its kin: the one thing the database's matcher, which applies every pattern, can be slow at.
+    if _BACK_REFERENCE_RE.search(pattern):
+        raise ValueError("pattern refers back to an earlier part of itself (such as \\1), which a format rule cannot do")
     # Wrap in a NON-CAPTURING group before anchoring, so an alternation like `cat|dog` becomes
     # `^(?:cat|dog)$` (whole-string match) — NOT `^cat|dog$`, which would accept 'catXYZ'. IDEMPOTENT:
     # a value already in this canonical form is left as-is, so re-saving a field never double-wraps.
@@ -974,6 +978,20 @@ async def _calc_source_facts(conn: AsyncConnection, other: str) -> calc_config.S
     return calc_config.SourceFacts(layer_id=other, geom_type=row[0], fields=facts)
 
 
+async def _filled_by_a_source(conn: AsyncConnection, layer_id: str, field_key: str) -> bool:
+    """Whether a refresh fills this field: the layer is kept up to date from a web address or a database,
+    and the field is one that came from there. A field the owner added beside those is not one."""
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "SELECT EXISTS (SELECT 1 FROM platform.web_sources s, jsonb_array_elements(s.fields) f "
+            "               WHERE s.target_layer_id = %(layer)s AND f ->> 'fieldKey' = %(key)s) "
+            "    OR EXISTS (SELECT 1 FROM platform.sql_pulls p, jsonb_array_elements(p.columns) f "
+            "               WHERE p.target_layer_id = %(layer)s AND f ->> 'fieldKey' = %(key)s)",
+            {"layer": layer_id, "key": field_key},
+        )
+        return bool((await cur.fetchone())[0])
+
+
 class CalcPut(BaseModel):
     """Set (or, with calc null, remove) a field's calculation."""
     calc: dict[str, Any] | None
@@ -1008,6 +1026,15 @@ async def put_field_calc(
     target_key = next((k for k, i in ids.items() if i == str(field_id)), None)
     if target_key is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="field not found")
+    # A refresh writes a record again only when the record has changed at its source. Values a calculation put
+    # over the source's would therefore stay after the calculation was removed, in a layer that is said to equal
+    # its source and cannot be edited to mend it. Removing a calculation is never refused.
+    if payload.calc is not None and await _filled_by_a_source(conn, layer_id, target_key):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"field '{target_key}' is filled from the layer's source at each refresh, so it cannot also be "
+                   "calculated — add a field of your own and put the calculation on that",
+        )
 
     # ft4: a calculation that reads ANOTHER layer copies that layer's values into this one, where everyone who can
     # see this layer reads them, and anyone who can edit it can look up any record there by its key. So only an

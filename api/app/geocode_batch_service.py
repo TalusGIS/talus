@@ -21,6 +21,7 @@ from psycopg.types.json import Jsonb
 from . import geocode, geocode_batch
 from .authz import _openfga_write
 from .geocoders import active_geocoder_configs
+from .unfinished_layer import take_away
 
 log = structlog.get_logger(__name__)
 
@@ -69,14 +70,58 @@ def _output_fields(headers: list[str]) -> list[tuple[str, str, str, str | None]]
     return out
 
 
+async def _fill_and_enqueue(
+    conn: AsyncConnection, actor_id, layer_id: str, locator_name: str, threshold: float,
+    credit_consuming: bool, headers: list[str], rows: list[dict[str, str]], columns: list[str],
+    header_to_key: dict[str, str], options: dict | None,
+) -> tuple[str, int]:
+    """Every input row into the new layer, and the job that works through them: one transaction."""
+    tbl = sql.Identifier("assets", layer_id)
+    async with conn.cursor() as cur:
+        await _set_audit(cur, actor_id)
+        insert = sql.SQL(
+            "INSERT INTO {tbl} (geom, props, created_by, updated_by) "
+            "VALUES (NULL, %(props)s, %(actor)s, %(actor)s)"
+        ).format(tbl=tbl)
+        params: list[dict[str, object]] = []
+        for r in rows:
+            addr = geocode_batch.assemble_address(r, columns)
+            props: dict[str, object] = {_GEOCODE_INPUT: addr}
+            for h in headers:
+                v = r.get(h)
+                props[header_to_key[h]] = "" if v is None else str(v)
+            # A blank address is terminal-skipped from the start (never geocoded); everything else queues.
+            props[_MATCH_STATUS] = geocode_batch.STATUS_PENDING if addr.strip() else geocode_batch.STATUS_SKIPPED
+            params.append({"props": Jsonb(props), "actor": str(actor_id)})
+        if params:
+            await cur.executemany(insert, params)
+
+        await cur.execute(
+            "INSERT INTO platform.geocode_batch_jobs "
+            "(status, locator_name, output_layer_id, threshold, credit_consuming, total_rows, options, "
+            " created_by) "
+            "VALUES ('pending', %s, %s, %s, %s, %s, %s, %s) RETURNING id::text",
+            (locator_name, layer_id, threshold, credit_consuming, len(params),
+             Jsonb(options) if options else None, actor_id),
+        )
+        job_id = (await cur.fetchone())[0]
+    await conn.commit()
+    return job_id, len(params)
+
+
 async def create_batch_job(
     conn: AsyncConnection, actor_id, display_name: str, locator_name: str, threshold: float,
     credit_consuming: bool, headers: list[str], rows: list[dict[str, str]], columns: list[str],
     options: dict | None = None,
 ) -> dict:
-    """Provision the output point layer + its fields, insert every input row as a pending null-geom
-    feature, and enqueue the job — one transaction after the OpenFGA owner grant (fail-safe: a mid-failure
-    leaves at most an orphan owner tuple, never an unowned layer). Returns {jobId, outputLayerId, totalRows}."""
+    """Provision the output point layer + its fields, then insert every input row as a pending null-geom
+    feature and enqueue the job. Returns {jobId, outputLayerId, totalRows}.
+
+    Two transactions after the OpenFGA owner grant. Making a layer's table holds the table of people until
+    the commit (its rows refer to them), and nobody else can make a layer meanwhile: so the empty layer is
+    committed at once, and the rows, which can be tens of thousands, go in after. If they cannot, the empty
+    layer is taken away again, or stays, empty, for its owner to delete. A stop of the api at the wrong moment
+    leaves at most an empty layer, or an owner tuple for a layer that was never made; never an unowned layer."""
     layer_id = await _fresh_layer_id(conn)
     # Owner grant FIRST (fail-closed, like every on-demand layer).
     await _openfga_write([(f"user:{actor_id}", "owner", f"layer:{layer_id}")])
@@ -106,36 +151,18 @@ async def create_batch_job(
                 "VALUES (%s, %s, %s, %s, false, %s, 'constant', %s, %s, %s)",
                 (layer_id, key, label, dtype, sort_order, subtype, actor_id, actor_id),
             )
-
-        insert = sql.SQL(
-            "INSERT INTO {tbl} (geom, props, created_by, updated_by) "
-            "VALUES (NULL, %(props)s, %(actor)s, %(actor)s)"
-        ).format(tbl=tbl)
-        params: list[dict[str, object]] = []
-        for r in rows:
-            addr = geocode_batch.assemble_address(r, columns)
-            props: dict[str, object] = {_GEOCODE_INPUT: addr}
-            for h in headers:
-                v = r.get(h)
-                props[header_to_key[h]] = "" if v is None else str(v)
-            # A blank address is terminal-skipped from the start (never geocoded); everything else queues.
-            props[_MATCH_STATUS] = geocode_batch.STATUS_PENDING if addr.strip() else geocode_batch.STATUS_SKIPPED
-            params.append({"props": Jsonb(props), "actor": str(actor_id)})
-        if params:
-            await cur.executemany(insert, params)
-
-        await cur.execute(
-            "INSERT INTO platform.geocode_batch_jobs "
-            "(status, locator_name, output_layer_id, threshold, credit_consuming, total_rows, options, "
-            " created_by) "
-            "VALUES ('pending', %s, %s, %s, %s, %s, %s, %s) RETURNING id::text",
-            (locator_name, layer_id, threshold, credit_consuming, len(params),
-             Jsonb(options) if options else None, actor_id),
-        )
-        job_id = (await cur.fetchone())[0]
     await conn.commit()
-    log.info("geocode_batch_enqueued", job_id=job_id, layer_id=layer_id, rows=len(params), locator=locator_name)
-    return {"jobId": job_id, "outputLayerId": layer_id, "totalRows": len(params)}
+
+    try:
+        job_id, total = await _fill_and_enqueue(
+            conn, actor_id, layer_id, locator_name, threshold, credit_consuming, headers, rows, columns,
+            header_to_key, options)
+    except Exception:
+        await conn.rollback()
+        await take_away(conn, [layer_id], actor_id, _AUDIT_CLIENT)
+        raise
+    log.info("geocode_batch_enqueued", job_id=job_id, layer_id=layer_id, rows=total, locator=locator_name)
+    return {"jobId": job_id, "outputLayerId": layer_id, "totalRows": total}
 
 
 # --- worker-side processing ----------------------------------------------------------------------

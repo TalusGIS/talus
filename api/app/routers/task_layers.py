@@ -28,8 +28,9 @@ from .. import calc_config, task_template
 from ..db import get_owner_db
 from ..form_config import FormConfigError, validate_form_config
 from ..models.user import User
+from ..unfinished_layer import left_behind, take_away
 from .layer_forms import _field_facts
-from .publisher import _create_spatial_layer, _drop_hosted_layer, _require_publisher, _set_audit_context
+from .publisher import _AUDIT_CLIENT, _create_spatial_layer, _require_publisher, _set_audit_context
 
 log = structlog.get_logger(__name__)
 
@@ -146,16 +147,19 @@ async def create_task_layer(
     except Exception as exc:
         await conn.rollback()
         log.error("task_layer_template_failed", layer_id=layer_id, error=str(exc)[:300])
-        await _drop_hosted_layer(conn, layer_id, user.id)
+        gone = await take_away(conn, [layer_id], user.id, _AUDIT_CLIENT)
+        stayed = "" if gone else left_behind([str(created["display_name"])])
         if domain_ids:
             async with conn.cursor() as cur:
                 await cur.execute("DELETE FROM platform.domains WHERE id = ANY(%s::uuid[])", (domain_ids,))
             await conn.commit()
         if isinstance(exc, HTTPException):
+            if stayed:
+                raise HTTPException(status_code=exc.status_code, detail=f"{str(exc.detail).rstrip('.')}. {stayed}") from exc
             raise
         if isinstance(exc, (FormConfigError, calc_config.CalcError)):
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                                detail="the task template is inconsistent; nothing was made")
+                                detail=f"The task template is inconsistent. {stayed or 'Nothing was made.'}")
         raise
     log.info("task_layer_created", layer_id=layer_id, actor=actor)
     return {**created, "template": "tasks", "people": len(await _count_people(conn, domain_ids[2]))}

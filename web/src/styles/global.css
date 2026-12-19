@@ -5822,6 +5822,54 @@ button.layer-toggle__range:hover {
   color: var(--warning-600);
 }
 
+/* Import an ArcGIS web map: the host list and the report scroll inside the dialog. */
+.webmapimport {
+  width: min(880px, 96vw);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+}
+.webmapimport__summary {
+  margin: 8px 0 4px;
+}
+.webmapimport__hosts ul {
+  margin: 4px 0 8px;
+  padding-left: 20px;
+}
+.webmapimport__flag {
+  color: var(--warning-600);
+}
+.webmapimport__report {
+  overflow: auto;
+  min-height: 120px;
+  max-height: 46vh;
+  margin: 8px 0;
+}
+.webmapimport__report h3 {
+  margin: 12px 0 2px;
+  font-size: 1em;
+}
+.webmapimport__report p {
+  margin: 2px 0;
+}
+.webmapimport__report ul {
+  margin: 2px 0 6px;
+  padding-left: 20px;
+}
+.webmapimport__copy {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 4px 0;
+}
+.webmapimport__line--dropped strong,
+p.webmapimport__line--dropped {
+  color: var(--danger-600);
+}
+.webmapimport__line--changed strong {
+  color: var(--warning-600);
+}
+
 /* ConfirmDialog (handoff-admin-1a §5): paragraph copy + a callout need more room than the
    base 360px form modal. */
 .modal--confirm {

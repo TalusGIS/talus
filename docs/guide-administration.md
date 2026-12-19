@@ -42,7 +42,7 @@ The **Services** table shows each check as **Up**, **Slow** (answered, but took 
 **When something is not OK:**
 
 1. Follow the issue's link (**Open Backups & recovery** or **Open Basemap**) where there is one.
-2. For a service that is **Down**, run `scripts/talus-doctor.sh` as `install-runbook.md` §8 describes. It changes nothing and says what to do next.
+2. For a service that is **Down**, run `sudo scripts/talus-doctor.sh` as `install-runbook.md` §8 describes. It changes nothing and says what to do next.
 3. For a failing maintenance job, read its **Detail** on **Maintenance**.
 4. For **recovery unproven**, run a restore drill (`dr-restore-runbook.md`, "Automated restore drill"). The issue "No successful restore drill has been recorded." appears from 14 days after installation.
 
@@ -82,7 +82,11 @@ backup cannot be opened in QGIS.
 **Reading it:** the page shows what an export would hold, how much room it needs and how much the server has. Tick
 **Include imagery** to add your rasters; they are left out otherwise. **Start export** runs it in the background;
 the page shows how far it is. When it is ready, **Download** saves the archive and **Delete now** removes it from
-the server. An archive is removed after seven days, and a new export replaces the last one.
+the server. An archive is removed after seven days, and a new export replaces the last one. A download that breaks
+off starts again from the beginning.
+
+**What is not in it:** how a layer looks and works in Talus. That is its colors and symbols, its form, its field rules
+and calculations, and its links to related tables. The README inside the archive lists everything that is left out.
 
 **Watch for:** an export reads every layer, so run it outside working hours on a busy server. The archive is a
 plain copy of all your data, private layers and every account's name and email address included: keep the
@@ -125,6 +129,9 @@ Tabs: **Content inventory**, **Members**, **Public content**, **Cross-references
 2. For someone who signs in through your organization's identity provider, tick **SSO user** under **Sign-in method**. The email must match what the provider sends. No local password is created. Connecting the identity provider itself is done in the sign-in service, outside these pages; `sso-runbook.md` has the steps.
 3. Click **Create**.
 4. For a local user, copy the **Temporary password**: it is shown once. The person must change it at first sign-in.
+
+A person is added whole or not at all. If the sign-in service stops answering in the middle, the message says whether an
+account was left behind, and what to do.
 
 **Bulk import:**
 
@@ -261,7 +268,7 @@ Webhook and email destinations where generated reports are announced. Only admin
 | "✗ Connection test failed — …" | Check endpoint, bucket and keys before saving. |
 | "No successful backup has ever been recorded." | **Back up now**, then read the new row's **Detail**. |
 | "Maintenance job '…' is failing …" | Read that job's **Detail** on **Maintenance**. |
-| "The portal certificate has expired — browsers will refuse the site." | Run `scripts/talus-doctor.sh` (`install-runbook.md` §8). |
+| "The portal certificate has expired — browsers will refuse the site." | Run `sudo scripts/talus-doctor.sh` (`install-runbook.md` §8). |
 | "The portal clock disagrees with its neighbours by over 60 s …" | Fix the server's time synchronization. |
 | "not a valid signed license (schema or signature check failed)" | Upload the file as delivered, or ask Talus GIS LLC for a new copy. |
 | "this install's license is file-managed …" | Replace the mounted file. |

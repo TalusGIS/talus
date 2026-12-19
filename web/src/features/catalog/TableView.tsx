@@ -21,8 +21,11 @@ import ImportFeaturesDialog from '@/features/catalog/ImportFeaturesDialog'
 import RowFormDialog from '@/features/catalog/RowFormDialog'
 import Badge from '@/components/Badge'
 
+import { extentOf, type ExtentBoxes } from './extentBox'
 import { cell, cellTitle, colLabel, columnKind, displayName, filterKind, HIDDEN_COLUMNS, isBlank, isTimeColumn } from './format'
+import { lastAnswerStands } from '@/lib/lastAnswer'
 import { dayRange, lastDayBefore, localDayOf } from '@/lib/localTime'
+import { readFault } from '@/lib/readFault'
 
 const DEFAULT_PAGE = 50
 const MAX_PAGE = 5000 // matches the api's per-request cap (GET /layers/{id}/features le=5000)
@@ -208,6 +211,7 @@ export default function TableView({
     loadedFor.current = null
     let active = true
     setColumns(null)
+    setData(null) // the rows of another layer must not stand under this one's name
     setError(null)
     Promise.all([
       fetchLayerColumns(layer.id, token),
@@ -279,11 +283,8 @@ export default function TableView({
     [filters, pinned],
   )
   const sortString = sort ? `${sort.field}:${sort.dir}` : undefined
-  const bboxString =
-    scopeBbox ??
-    (bounds.lonMin && bounds.latMin && bounds.lonMax && bounds.latMax
-      ? `${bounds.lonMin},${bounds.latMin},${bounds.lonMax},${bounds.latMax}`
-      : undefined)
+  const typedExtent = extentOf(bounds)
+  const bboxString = scopeBbox ?? typedExtent.bbox
 
   // Feature fetch — debounced + abortable; re-runs on any filter/sort/page/bbox change.
   // Selected-mode scoping: the sorted-ids key makes membership changes (not Set identity) the
@@ -303,6 +304,9 @@ export default function TableView({
     setAllTotal(null)
   }, [layer.id, filterStrings, bboxString, reloadKey])
 
+  // What the rows on the screen are the answer to. Others are not shown for it when a read fails.
+  const asked = JSON.stringify([layer.id, filterStrings, sortString, bboxString, selectedIdsKey, offset, pageSize])
+  const answered = useRef<string | null>(null)
   useEffect(() => {
     if (!authSettled || !columns) return
     const scoped = showSelectedOnly && selected.size > 0
@@ -323,13 +327,18 @@ export default function TableView({
         ctrl.signal,
       )
         .then((d) => {
+          answered.current = asked
           setData(d)
           if (!scoped) setAllTotal(d.numberMatched)
           setError(null)
         })
         .catch((e) => {
           if (e?.name === 'AbortError') return
-          setError(e instanceof ApiError ? e.message : String(e))
+          if (!lastAnswerStands(e, asked, answered.current)) {
+            answered.current = null
+            setData(null)
+            setError(`The rows could not be read: ${readFault(e)}.`)
+          } else setError(`The rows could not be read again: ${readFault(e)}. What is shown may be out of date.`)
         })
         .finally(() => setLoading(false))
     }, 250)
@@ -355,16 +364,20 @@ export default function TableView({
   }, [customDomains])
   const codeLabels = customLabels
 
-  if (error) return <p className="signs__error">{error}</p>
-  if (!columns) return <p className="signs__empty">Loading…</p>
+  // Only before there is a table does an error stand in its place. Afterwards it is shown above the table:
+  // taking the table away took the filters, the page and whatever was being typed with it.
+  if (!columns) {
+    return error ? <p className="signs__error">{error}</p> : <p className="signs__empty">Loading…</p>
+  }
 
   const ordered = sortColumns(columns, colSort)
   const visible = ordered.filter((c) => !hidden.has(c.name))
   const total = data?.numberMatched ?? 0
+  const unread = data === null && error !== null // not the same as a layer with nothing in it
   // The "N features" label ("N of M (filtered)" so a correct 0-match result doesn't read as a
   // broken/empty table; featureCount = the full unfiltered total from /me/layers). While the grid
   // is scoped to the selection, N comes from the cached UNSCOPED total ('…' until known).
-  const featTotal = showSelectedOnly ? allTotal : total
+  const featTotal = showSelectedOnly ? allTotal : unread ? null : total
   const featCount = featTotal !== null ? featTotal.toLocaleString() : '…'
   const featLabel = filterStrings.length
     ? `${featCount}${
@@ -754,7 +767,7 @@ export default function TableView({
             />
           ))}
           {!scopeBbox && (
-            <BoundsColumn bounds={bounds} onChange={(b) => { setBounds(b); setOffset(0) }} />
+            <BoundsColumn bounds={bounds} hint={typedExtent.hint} onChange={(b) => { setBounds(b); setOffset(0) }} />
           )}
         </div>
       )}
@@ -813,6 +826,7 @@ export default function TableView({
         </div>
       )}
 
+      {error && <p className="signs__error" role="status">{error}</p>}
       <div className="dtable__scroll">
         <table className="signs__table dtable">
           <thead>
@@ -894,7 +908,7 @@ export default function TableView({
                 ))}
               </tr>
             ))}
-            {pageFeatures.length === 0 && (
+            {pageFeatures.length === 0 && !unread && (
               <tr>
                 <td colSpan={visible.length + 1} className="signs__empty">
                   {filterStrings.length ? (
@@ -926,7 +940,7 @@ export default function TableView({
         {/* §4.4 — the "filtered from" clause renders ONLY while a filter is on, so a filtered grid
             can never be mistaken for the whole layer. Mono + tabular: these are counts to compare. */}
         <span className="dtable__pagecount">
-          {from.toLocaleString()}–{to.toLocaleString()} of {total.toLocaleString()}
+          {unread ? '…' : `${from.toLocaleString()}–${to.toLocaleString()} of ${total.toLocaleString()}`}
           {filterStrings.length > 0 && typeof layer.featureCount === 'number' && (
             <span className="dtable__filteredfrom">
               {' · '}filtered from {layer.featureCount.toLocaleString()}
@@ -1020,9 +1034,8 @@ export default function TableView({
           scopeLabel={
             selected.size
               ? `${selected.size.toLocaleString()} selected row${selected.size === 1 ? '' : 's'}`
-              : filterStrings.length || bboxString
-                ? `all ${total.toLocaleString()} filtered rows`
-                : `all ${total.toLocaleString()} rows`
+              : // without rows, read or not yet read, their number is not known: "all 0 rows" would be untrue
+                `all${data === null ? '' : ` ${total.toLocaleString()}`}${filterStrings.length || bboxString ? ' filtered' : ''} rows`
           }
           onClose={() => setShowCalc(false)}
           onApplied={() => setReloadKey((k) => k + 1)}
@@ -1270,10 +1283,12 @@ function FilterColumn({
 
 function BoundsColumn({
   bounds,
+  hint,
   onChange,
 }: {
-  bounds: { lonMin: string; latMin: string; lonMax: string; latMax: string }
-  onChange: (b: { lonMin: string; latMin: string; lonMax: string; latMax: string }) => void
+  bounds: ExtentBoxes
+  hint?: string
+  onChange: (b: ExtentBoxes) => void
 }) {
   const field = (key: keyof typeof bounds) => (
     <input
@@ -1291,6 +1306,7 @@ function BoundsColumn({
       {field('latMin')}
       {field('lonMax')}
       {field('latMax')}
+      {hint && <span className="modal__muted">{hint}</span>}
     </div>
   )
 }

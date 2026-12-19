@@ -121,6 +121,7 @@ def test_a_value_that_does_not_fit_its_type_is_kept_beside_it_and_counted(tmp_pa
     assert first["reflective"] is None and first["reflective__as_stored"] == "yes"
     assert (second["height_ft"], second["post_count"], second["height_ft__as_stored"]) == (6.5, 3, None)
     assert stats.not_as_typed == {"height_ft": 1, "post_count": 1, "installed": 1, "reflective": 1}
+    assert stats.text_columns["height_ft"] == "height_ft__as_stored"
 
 
 def test_a_value_under_no_field_is_kept_and_counted(tmp_path):
@@ -248,6 +249,42 @@ def test_a_number_too_large_for_its_column_is_kept_as_text_and_reads_back_whole(
     assert stats.not_as_typed == {"phone": 2, "big": 1}
 
 
+def test_a_whole_number_a_decimal_column_would_change_is_kept_as_text_beside_it(tmp_path):
+    """A 17-digit parcel number in a decimal field is a different parcel once it has been a decimal."""
+    spec = LayerSpec(
+        layer_id="tal_0a1b2c3d", display_name="Parcels",
+        fields=(FieldSpec("pcn", "PCN", "number", "double"), FieldSpec("acct", "Account", "number", "float"),
+                FieldSpec("any", "Any", "number")),
+    )
+    parcel = 12345678901234567
+    rows = [{"props": {"pcn": parcel, "acct": parcel, "any": -parcel}},
+            {"props": {"pcn": 1234567890123457, "acct": 2.5, "any": 7}}]
+    con, stats, table = _write(tmp_path, spec, rows)
+    first, second = con.execute(f'SELECT * FROM "{table}" ORDER BY fid').fetchall()
+    assert (first["pcn"], first["acct"], first["any"]) == (None, None, None)
+    assert (first["pcn__as_stored"], first["acct__as_stored"], first["any__as_stored"]) == (
+        "12345678901234567", "12345678901234567", "-12345678901234567")
+    assert (second["pcn"], second["acct"], second["any"], second["pcn__as_stored"]) == (
+        1234567890123457.0, 2.5, 7.0, None)
+    assert stats.not_as_typed == {"pcn": 1, "acct": 1, "any": 1}
+    assert {r["name"]: r["type"] for r in con.execute(f'PRAGMA table_info("{table}")')}["pcn"] == "DOUBLE"
+
+
+def test_the_columns_that_hold_odd_values_are_reported_by_the_name_they_have_in_the_file(tmp_path):
+    """A field called `fid` gives way to the file's own, and an owner may have a field with the name
+    the text column would take. What is reported must be where the values are."""
+    spec = LayerSpec("tal_0a1b2c3d", "Odd names", (
+        FieldSpec("fid", "Number", "number", "long_integer"), FieldSpec("n", "N", "number", "long_integer"),
+        FieldSpec("n__as_stored", "Mine", "text"), FieldSpec("talus_other_values", "Mine too", "text")))
+    con, stats, table = _write(tmp_path, spec, [
+        {"objectid": 1, "props": {"fid": "x", "n": "y", "n__as_stored": "mine", "talus_other_values": "mine", "gone": 1}}])
+    row = con.execute(f'SELECT * FROM "{table}"').fetchone()
+    assert set(stats.text_columns) == {"fid", "n"}
+    assert (row[stats.text_columns["fid"]], row[stats.text_columns["n"]]) == ("x", "y")
+    assert row[stats.other_values_column] == '{"gone":1}'
+    assert (row["n__as_stored"], row["talus_other_values"]) == ("mine", "mine")
+
+
 @pytest.mark.parametrize("spec, value, expected", [
     (FieldSpec("f", "F", "number", "long_integer"), 5, (5, True)),
     (FieldSpec("f", "F", "number", "long_integer"), 5.0, (5, True)),
@@ -267,6 +304,16 @@ def test_a_number_too_large_for_its_column_is_kept_as_text_and_reads_back_whole(
     (FieldSpec("f", "F", "number", "double"), 10**400, (None, False)),   # too large for any decimal
     (FieldSpec("f", "F", "number", "double"), float("inf"), (None, False)),
     (FieldSpec("f", "F", "number"), 3, (3.0, True)),
+    # a whole number in a decimal column: kept when the column gives it back, text when it would not
+    (FieldSpec("f", "F", "number", "double"), 2**53, (9007199254740992.0, True)),
+    (FieldSpec("f", "F", "number", "double"), 2**53 + 1, (None, False)),
+    (FieldSpec("f", "F", "number", "double"), 2**53 + 2, (9007199254740994.0, True)),
+    (FieldSpec("f", "F", "number", "double"), 12345678901234568, (12345678901234568.0, True)),
+    # a decimal is stored by the database with every digit written out, and comes back as a whole number
+    (FieldSpec("f", "F", "number", "double"), 10**23, (1e23, True)),
+    (FieldSpec("f", "F", "number", "double"), 98765432109876540, (9.876543210987654e16, True)),
+    (FieldSpec("f", "F", "number", "double"), 1e23, (1e23, True)),
+    (FieldSpec("f", "F", "number", "double"), 0.1, (0.1, True)),
     (FieldSpec("f", "F", "date"), "2026-02-30", (None, False)),
     (FieldSpec("f", "F", "boolean"), False, (0, True)),
     (FieldSpec("f", "F", "boolean"), 0, (None, False)),

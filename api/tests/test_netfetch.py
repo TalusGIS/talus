@@ -331,6 +331,22 @@ def test_plain_http_only_for_an_approved_inside_host_that_allows_it():
     assert "sni_hostname" not in server.seen[0].extensions
 
 
+@pytest.mark.parametrize("answer", [[PUBLIC, INSIDE], [INSIDE, PUBLIC], ["2606:4700::1111", INSIDE]])
+def test_plain_http_goes_to_the_private_address_of_a_machine_that_also_has_a_public_one(answer):
+    table = {"gis.cityhall.example": answer}
+    server = Server({("gis.cityhall.example:6080", "/a"): _ok(b"{}")})
+    _fetch("http://gis.cityhall.example:6080/a", table=table, server=server,
+           approvals={("gis.cityhall.example", 6080): InsideApproval(allow_http=True)})
+    assert [str(r.url) for r in server.seen] == [f"http://{INSIDE}:6080/a"]
+
+
+def test_over_https_the_first_address_is_used_as_before():
+    server = Server({("gis.cityhall.example:6443", "/a"): _ok(b"{}")})
+    _fetch("https://gis.cityhall.example:6443/a", table={"gis.cityhall.example": [PUBLIC, INSIDE]}, server=server,
+           approvals={("gis.cityhall.example", 6443): InsideApproval(allow_http=True)})
+    assert [str(r.url) for r in server.seen] == [f"https://{PUBLIC}:6443/a"]
+
+
 def test_an_approval_does_not_make_a_public_host_fetchable_over_http():
     _refused("scheme_not_https", "http://gis.example.org:8080/a", table={"gis.example.org": [PUBLIC]},
              approvals={("gis.example.org", 8080): InsideApproval(allow_http=True)})

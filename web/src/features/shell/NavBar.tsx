@@ -6,6 +6,7 @@ import { useAuth } from 'react-oidc-context'
 
 import LayerContextMenu from '@/features/map/LayerContextMenu'
 import { hasAdminRole, primaryRoleLabel, useIsPublisher } from '@/lib/auth/roles'
+import { dropSignOutCaches } from '@/lib/offline/signOutCaches'
 import { LICENSES_URL, SOURCE_URL } from '@/lib/release'
 import { userDisplayName } from '@/lib/auth/user'
 import { useTheme } from '@/lib/theme'
@@ -81,24 +82,16 @@ export default function NavBar() {
     if (refocus) newTrigger.current?.focus()
   }
 
-  // Security (Talus 35): the service worker runtime-caches authenticated GET reads (feature data,
-  // /me capabilities, tiles) keyed by URL, not by user. On a SHARED device, a later user who goes
-  // offline could otherwise see the previous user's cached data via the NetworkFirst fallback. So
-  // clear the caches AND the persisted OIDC session before redirecting to Keycloak sign-out.
+  // Security (Talus 35): what the service worker keeps is filed by address, not by person. It keeps no
+  // answer of an installed server's API (lib/offline/workerCaching.ts), but on a SHARED device the map tiles and
+  // files one person opened should not wait for the next. So clear those caches, by name: Talus Field keeps its
+  // own files in the same store, and must go on starting with no signal (lib/offline/signOutCaches.ts). Unsaved
+  // changes to a map stay too, for the person they belong to (features/map/mapDraft.ts).
+  // Then sign out: signoutRedirect takes the stored sign-in out of the browser itself, and first takes from it
+  // the proof of who is signing out. With the sign-in removed before it, the request carries no such proof, and
+  // the sign-in service asks "Do you want to log out?" and keeps the person signed in until somebody answers.
   async function logout(): Promise<void> {
-    try {
-      if ('caches' in window) {
-        const keys = await caches.keys()
-        await Promise.all(keys.map((k) => caches.delete(k)))
-      }
-    } catch {
-      /* best-effort — never block sign-out on a cache-clear failure */
-    }
-    try {
-      await auth.removeUser()
-    } catch {
-      /* ignore — sign-out proceeds regardless */
-    }
+    await dropSignOutCaches()
     void auth.signoutRedirect()
   }
 

@@ -39,6 +39,7 @@ Talus does not save automatically. Changes are kept only when you click **Create
 ## Arrange widgets
 
 - **Move** a widget by dragging it. **Resize** it from its right edge, bottom edge or corner. The grid is 12 columns wide. While you resize, a label shows columns × rows and the share of the width, for example `6 × 4 · 50% wide`.
+- A dashboard is as wide as the page, up to 1,280 pixels. On a phone or a narrow tablet it scrolls sideways.
 - **Lock** a widget with the padlock button (**Lock size and position**).
 - **Change** a widget's settings with **⚙**, then click **Apply**.
 - **Remove** a widget with **✕**. There is no confirmation, but nothing is saved until you click **Save**.
@@ -138,7 +139,7 @@ Viewers can change filters while they look at a dashboard, but their choices are
 
 ## Refresh
 
-Widgets read their data when the dashboard opens, and again whenever a filter changes. They do not refresh on a timer. To see edits made since you opened the page, reload it.
+Widgets read their data when the dashboard opens, and again whenever a filter changes. For someone signed in they are also read again every few minutes, when the sign-in renews, but not at a time you can rely on. To see edits made since you opened the page, reload it. If a dashboard could not be refreshed, a line at the top says so, and what it shows may be out of date.
 
 ## When the Talus+ term ends
 

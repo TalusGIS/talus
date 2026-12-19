@@ -58,7 +58,9 @@ from ..file_ingest import (
     open_shapefile_zip,
 )
 from ..idempotency import lookup_applied_op, optional_idempotency_key, record_applied_op
-from ..layer_props import PropsError, active_field_defs, as_text, map_props_check_violation, validate_props
+from ..layer_props import (
+    PropsError, active_field_defs, as_text, format_rules, map_props_check_violation, validate_props, wrong_format,
+)
 from ..media import MediaStoreUnavailable, remove_object
 from ..models.user import User
 from .layer_fields import _sanitize_key             # the ONE source-column -> field_key derivation
@@ -1068,7 +1070,9 @@ async def import_features(
     by_lower = {k.lower(): k for k in field_defs.keys()}
     coerce = payload.format == "csv"  # CSV cells are strings — coerce to the target field's type (see below)
 
-    valid: list[dict[str, Any]] = []          # {g, notes, props} — g is GeoJSON text or WKB bytes (per kind)
+    valid: list[dict[str, Any]] = []          # {i, g, notes, props} — g is GeoJSON text or WKB bytes (per kind)
+    rules: list[tuple[str, str, str]] = []    # values with a format to match, asked of the database below
+    rule_rows: list[int] = []                 # and the row each is from
     errors: list[dict[str, Any]] = []         # {index, reason}
     unmatched: set[str] = set()
     zoneless: set[str] = set()  # date-and-time fields that met a zoneless time with no zone to read it in
@@ -1112,7 +1116,18 @@ async def import_features(
             continue
         # g is the geom param bound at insert: GeoJSON text for kind='geojson', raw WKB bytes for kind='wkb'.
         g = json.dumps(rf["geom"]) if kind == "geojson" else rf["geom"]
-        valid.append({"g": g, "notes": notes, "props": props})
+        valid.append({"i": i, "g": g, "notes": notes, "props": props})
+        mine = format_rules(field_defs, props)
+        rules += mine
+        rule_rows += [i] * len(mine)
+
+    misfits: dict[int, list[str]] = {}
+    for n, reason in (await wrong_format(conn, rules)).items():
+        misfits.setdefault(rule_rows[n], []).append(reason)
+    if misfits:
+        valid = [r for r in valid if r["i"] not in misfits]
+        errors += [{"index": i, "reason": "; ".join(why)} for i, why in misfits.items()]
+        errors.sort(key=lambda e: e["index"])
 
     result: dict[str, Any] = {
         "total": len(raw),
@@ -1303,6 +1318,9 @@ async def calc_features(
             validate_props(field_defs, checked)
         except PropsError as e:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=e.errors)
+        misfit = await wrong_format(conn, format_rules(field_defs, checked))
+        if misfit:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=list(misfit.values()))
         # The check converts a date-and-time value to the stored spelling in the dict it is given
         # (V123); write that, not the value as sent.
         payload.value = checked[payload.target_field]

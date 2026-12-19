@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useAuth } from 'react-oidc-context'
 
-import { isConnectivityError } from '@/lib/auth/degraded'
+import { renewalUnanswered } from '@/lib/auth/degraded'
 import SignInScreen from './SignInScreen'
 
 /**
@@ -15,8 +15,8 @@ import SignInScreen from './SignInScreen'
  * renewal just failed on the network (the access token expires after minutes; a sign-in redirect is
  * then a doomed call that would tear down the surface and strand the user). `navigator.onLine` alone
  * is unreliable (it reports online when the server is unreachable), so we also treat a
- * connectivity-class auth error as degraded. While degraded we keep rendering the children so cached
- * viewing survives; auth recovers on reconnect. The real security boundary is the server, not this guard.
+ * renewal nobody answered as degraded. While degraded we keep rendering the children so what is on the
+ * page survives; lib/auth/renewAgain asks again. The real security boundary is the server, not this guard.
  */
 export default function RequireAuth({ children }: { children: ReactNode }) {
   const auth = useAuth()
@@ -33,7 +33,7 @@ export default function RequireAuth({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  const degraded = !online || isConnectivityError(auth.error)
+  const degraded = !online || renewalUnanswered(auth)
 
   useEffect(() => {
     // Only redirect to sign-in when truly online + connected — otherwise it can't succeed and would

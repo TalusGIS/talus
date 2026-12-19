@@ -718,8 +718,9 @@ if [ "$FIRST_RUN" -eq 1 ]; then
   # argument (ps), never .env, never a file. Not stdin — install.sh runs `docker compose run`,
   # which eats it.
   # create-initial-admin.sh reports back, through a file it is pointed at, whether it CREATED the
-  # administrator or found one from an earlier run (whose password it never changes) — the closing
-  # words must not promise "the password you just chose" when it is not the one in force.
+  # administrator, found one from an earlier run (whose password it never changes), or made none
+  # because the server has people already — the closing words must not promise "the password you
+  # just chose" when it is not the one in force, nor name an account nobody can sign in with.
   FR_RESULT="$(mktemp "${TMPDIR:-/tmp}/talus-admin-result.XXXXXX")" || die "cannot create a temporary file"
   # shellcheck disable=SC2086
   if ! TALUS_DRIVEN_BY_SETUP=1 TALUS_ADMIN_PASSWORD="$FR_PW" TALUS_ADMIN_RESULT_FILE="$FR_RESULT" ./install.sh --edge $TLS_FLAG; then
@@ -786,8 +787,14 @@ echo "     Portal:  ${DISPLAY_PORTAL}"
 echo "     Auth:    ${DISPLAY_AUTH}"
 if [ "$FIRST_RUN" -eq 1 ]; then
   echo ""
-  echo "   Sign in as:  admin   (your email works too: ${FR_EMAIL})"
-  if [ "${FR_ADMIN_STATE:-}" = "existed" ]; then
+  [ "${FR_ADMIN_STATE:-}" = "none" ] || echo "   Sign in as:  admin   (your email works too: ${FR_EMAIL})"
+  if [ "${FR_ADMIN_STATE:-}" = "none" ]; then
+    echo "   Sign in with your own account. This server already has people, so this run made"
+    echo "   no administrator account and set no password. If nobody can sign in as an"
+    echo "   administrator, have one made, in $(pwd):"
+    echo "     sudo env TALUS_RESTORE_ADMIN_ROLE=1 ADMIN_USERNAME=admin2 scripts/create-initial-admin.sh"
+    echo "   (admin2 is an example: choose a sign-in name that nobody here has.)"
+  elif [ "${FR_ADMIN_STATE:-}" = "existed" ]; then
     echo "   Password:    this administrator was already created by an earlier run, and"
     echo "                its password was NOT changed — use the one chosen THEN, not the"
     echo "                one typed just now. Lost it? See the admin-password recovery in"
@@ -923,5 +930,5 @@ if [ -n "$FR_BUNDLE" ]; then
 fi
 echo ""
 echo "  This summary is saved in $(pwd)/talus-summary.txt"
-echo "  If something looks wrong later:  scripts/talus-doctor.sh   (read-only; one line per check)"
+echo "  If something looks wrong later:  sudo scripts/talus-doctor.sh   (read-only; one line per check)"
 exit 0

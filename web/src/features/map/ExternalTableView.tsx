@@ -8,6 +8,7 @@ import {
   fetchExternalRows,
 } from '@/features/map/addFromUrl'
 import type { ExternalLayerSpec, ExternalTableColumn } from '@/features/map/addFromUrl'
+import { esriDateToIso } from '@/features/map/esriDates'
 import type { FilterCondition } from '@/lib/api/client'
 import { formatTemporal } from '@/lib/formatTemporal'
 
@@ -197,11 +198,11 @@ export default function ExternalTableView({
                   title={objectIdField ? 'Click to zoom to this feature' : undefined}
                   onClick={() => locate(r)}
                 >
-                  {columns.map((c) => (
-                    <td key={c.name} title={formatTemporal(r[c.name])?.raw}>
-                      {r[c.name] == null ? '—' : (formatTemporal(r[c.name])?.text ?? String(r[c.name]))}
-                    </td>
-                  ))}
+                  {columns.map((c) => {
+                    const v = c.date ? esriDateToIso(r[c.name]) : r[c.name]
+                    const when = formatTemporal(v)
+                    return <td key={c.name} title={when?.raw}>{v == null ? '—' : (when?.text ?? String(v))}</td>
+                  })}
                 </tr>
               ))}
               {rows.length === 0 && !busy && (

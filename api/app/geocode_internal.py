@@ -580,6 +580,13 @@ async def mappable_fields(conn: AsyncConnection, layer_id: str) -> list[dict[str
 # --- the F5 per-locator trigram index (runtime DDL, the T38-views precedent) ---------------------
 
 
+# How long making or dropping a locator's index waits for whoever is using the layer. Dropping one needs the
+# layer to itself, and while it waits every new read of the layer waits behind it, each holding one of the
+# api's database connections. An export, a backup or a refresh can read a layer for half an hour. So it asks
+# for a moment and gives up (LockNotAvailable): the door says to try again, and nothing has changed.
+_INDEX_WAIT = "5s"
+
+
 def index_name(geocoder_id: str) -> str:
     """`idx_geocoder_<32 hex>` — server-generated from the locator's uuid, never user-derived."""
     return f"idx_geocoder_{uuid_mod.UUID(str(geocoder_id)).hex}"
@@ -603,6 +610,7 @@ async def create_locator_index(
         doc=_doc_expr(exprs),
     )
     async with conn.cursor() as cur:
+        await cur.execute(sql.SQL("SET LOCAL lock_timeout = {}").format(sql.Literal(_INDEX_WAIT)))
         await cur.execute(ddl)
     log.info("geocoder_index_created", geocoder_id=str(geocoder_id), layer_id=layer_id, index=name)
     return name
@@ -613,6 +621,7 @@ async def drop_locator_index(conn: AsyncConnection, geocoder_id: str) -> None:
     be gone (e.g. created before a crash rolled back) — dropping a missing index is not an error."""
     name = index_name(geocoder_id)
     async with conn.cursor() as cur:
+        await cur.execute(sql.SQL("SET LOCAL lock_timeout = {}").format(sql.Literal(_INDEX_WAIT)))
         await cur.execute(
             sql.SQL("DROP INDEX IF EXISTS {idx}").format(idx=sql.Identifier("assets", name))
         )

@@ -86,16 +86,30 @@ sudo bash ../talus-upgrade.sh vX.Y.Z
   copy was put back.
 - **Stored files (photos, rasters, backups) are not copied.** An upgrade does not change them. A file added in
   between stays on disk, and a file deleted in between stays deleted. Add `--with-files` to copy them too, if
-  you have the disk.
+  you have the disk. Going back then puts the files back as they were: every photo, raster and **backup** added since is
+  deleted from this server, and on Talus+ the license goes back to the one that was there. Keep any backup you want off
+  this server first.
 - **The server still needs to reach the image registry.** Docker fetches the release's images as it does on an
   install. The command downloads nothing else, except on a git checkout, where it fetches the tag from the
-  checkout's own remote if the tag is not there yet.
+  checkout's own remote if the tag is not there yet. It also makes sure that every image the server uses now is there,
+  any that your own `docker-compose.override.yml` names among them. If one is missing and cannot be fetched, it names the
+  image and does not begin.
 - **On a git checkout, every tracked file becomes the release's.** If you changed a tracked file, the command
   lists it before it asks, and your version stays in the safety copy.
-- **Ctrl-C asks it to stop:** the step in progress finishes, then the old release is put back. If your session
-  drops, the work carries on without it, and the log beside the copy says how it ended.
+- **On a server installed by IP address,** the upgrade replaces `docker-compose.override.yml` with the release's own. If
+  you added anything to that file, add it again afterwards; your version is in the safety copy.
+- **Ctrl-C asks it to stop:** the step in progress finishes, then the old release is put back. With `--no-rollback`,
+  once the installer has started, the new release is left as it is. If your session drops, the work carries on without it,
+  and the log beside the copy says how it ended.
+- **One run at a time.** If you leave the command waiting at its question, it checks the server again when you answer.
+  If the server has changed or no longer passes its check, the command stops and changes nothing. An empty file named
+  `.<install folder>.upgrade-lock` stays beside the install folder; it is how two runs are kept apart.
+- **If the power fails in the first seconds of an upgrade,** only the services were stopped. Run the command again and
+  it says what to do: start the services, check the server, and remove the notice. There is nothing to put back.
 - **Going back later.** The copy is kept until the next upgrade. `sudo scripts/talus-upgrade.sh --rollback` puts
-  it back, after telling you that everything entered since the upgrade will be lost.
+  it back, after telling you that everything entered since the upgrade will be lost. The old release's container images
+  are needed: the command fetches any that were cleaned up, if the server can reach the registry. On Talus+, keep the
+  previous bundle until you are sure of the new release, because its image is in no registry.
 - **The copy holds your databases and `.env`.** The command prints where it is and how large. If a backup tool
   copies that part of the disk, it will carry the copy with it. Remove the copy with the `rm` line the command
   prints once you are sure of the new release.
@@ -103,7 +117,7 @@ sudo bash ../talus-upgrade.sh vX.Y.Z
   together with `--sha256` or `--commit`, or after checking the release yourself.
 - **After `--no-rollback` and a repair by hand,** every later upgrade stops with *"an earlier upgrade did not
   finish"*. That notice is the file `.talus-upgrade-in-progress` in the install folder. Once the server passes
-  `scripts/talus-doctor.sh`, delete that file and run the upgrade again. Going back instead puts the server as it was
+  `sudo scripts/talus-doctor.sh`, delete that file and run the upgrade again. Going back instead puts the server as it was
   when that upgrade began, and anything entered since is lost.
 
 **When the command does not apply,** it says so and changes nothing. Use the procedure below if the server was
@@ -148,13 +162,13 @@ These are the same steps the command takes, without the safety copy or the way b
    system (session lifetimes, login theme, password policy — users and clients untouched) and,
    on an IP-mode box, **refreshes the IP-mode overlay** (`docker-compose.override.yml`) from the
    release so it matches the release's Caddyfile. Both are idempotent. If either warns, the
-   manual forms are `scripts/apply-realm-settings.sh` and `scripts/talus-setup.sh` (press Enter).
+   manual forms are `sudo scripts/apply-realm-settings.sh` and `sudo scripts/talus-setup.sh` (press Enter).
 4. **Verify:**
-   - `docker compose ps` — everything the release defines is up and healthy, and nothing
+   - `sudo docker compose ps` — everything the release defines is up and healthy, and nothing
      the release *retired* is still running.
    - Sign in; open a layer, a map, and a record with a photo.
    - **Admin → Backups & recovery** loads and shows your existing backup history.
-   - Optionally run the shipped verification suite: `scripts/verify-invariants/run.sh` —
+   - Optionally run the shipped verification suite: `sudo scripts/verify-invariants/run.sh` —
      every leg should PASS (a loud SKIP with its reason printed is acceptable; a FAIL is not).
 
 A normal upgrade takes **well under a minute** of installer time; the backup is the slow part.
@@ -162,6 +176,18 @@ A normal upgrade takes **well under a minute** of installer time; the backup is 
 ---
 
 ## Per-version notes
+
+### Upgrading to v1.5.0
+
+- **From 1.4.0, any 1.3 release, 1.2.0 or any 1.1 release, with `scripts/talus-upgrade.sh` or by the standard procedure above.** This
+  release adds one database migration. It changes no record: it lets a username be used again after its person was removed. Back up
+  first, as the procedure says; the upgrade command takes its own safety copy. Coming from before 1.3.0, read its note below as
+  well. The upgrade pulls a new api image.
+- **Save maps first; reload the portal twice afterwards.** Unsaved changes to a map that the earlier release kept in a browser are not
+  offered back, and the first reload can still run the old portal. People who use Talus Field then open it once while they have a signal.
+- **If you removed the `admin` account,** this upgrade does not make it again. §8 of `install-runbook.md` says how to make an administrator.
+- **Talus+ needs the 1.5.0 bundle.** Apply it as step 2 of **Talus+ installs** below; an earlier bundle is refused. With the upgrade
+  command, keep the bundle outside the install folder: the upgrade replaces what is in it.
 
 ### Upgrading to v1.4.0
 
@@ -199,7 +225,7 @@ A normal upgrade takes **well under a minute** of installer time; the backup is 
 - **OGC API Features serves each field as its own property.** Re-point anything that read `properties.props`.
 - **Edit history rows without a name.** Only for an installation that ran database pulls (see the release notes).
   Both queries only read. Run them in `psql` on the main database
-  (`docker compose exec -T postgres psql -U talus -d talusgis`). How many history rows have no name, by table (the
+  (`sudo docker compose exec -T postgres psql -U talus -d talusgis`). How many history rows have no name, by table (the
   layer registry's table is left out: its rows lack a name for another reason):
 
   ```sql
@@ -267,7 +293,7 @@ A normal upgrade takes **well under a minute** of installer time; the backup is 
 - **Recreate the edge after step 3.** The 1.1.0 installer leaves the running edge on the old Caddyfile, so on a
   server with the portal (`--edge`) run this once after the installer finishes:
   ```
-  docker compose --profile edge up -d --force-recreate caddy
+  sudo docker compose --profile edge up -d --force-recreate caddy
   ```
   Talus+ servers can skip it, because applying the bundle recreates the edge. If you skip it on a Community server
   the portal works as before, and only the new header that asks search engines not to list two paths is missing.
@@ -285,7 +311,7 @@ A normal upgrade takes **well under a minute** of installer time; the backup is 
 ### General notes
 
 - **`.env` changes and the api:** if an upgrade's notes ever direct you to edit `.env`,
-  recreate the api afterwards (`docker compose up -d --force-recreate api`) — a plain
+  recreate the api afterwards (`sudo docker compose up -d --force-recreate api`) — a plain
   `restart` does not re-read `.env`.
 - **New `.env` keys:** a new version may need settings your `.env` predates. The installer
   appends the ones it can safely generate, and **prints a warning with remediation steps**
@@ -303,12 +329,12 @@ A normal upgrade takes **well under a minute** of installer time; the backup is 
 ## If you apply database migrations by hand
 
 The installer applies migrations for you and recreates the services that need it — prefer
-it. If you instead run `docker compose run --rm flyway migrate` directly, two rules:
+it. If you instead run `sudo docker compose run --rm flyway migrate` directly, two rules:
 
 1. **Back up first** (rule zero), and confirm the new version row in `flyway_schema_history`
    shows `success = t` afterwards.
 2. **★ If a migration adds new layer slots** (new `assets.tal_…` tables and their tile
-   functions), **restart the tile server**: `docker compose restart pg_tileserv`. It
+   functions), **restart the tile server**: `sudo docker compose restart pg_tileserv`. It
    discovers its function catalog at startup and never re-scans — brand-new tile functions
    it has never seen return 404s, so features on the new slots **silently never render**
    (no error anywhere; the map is just empty). The installer path is immune — it recreates
@@ -325,7 +351,7 @@ A Talus+ install upgrades in two steps, both re-runnable:
 2. **Then the matching plus bundle** — every Talus+ bundle targets exactly one core release
    (`<core-version>-plus`); apply the one that matches the release you just upgraded to:
 
-       ./scripts/talus-setup.sh --plus /path/to/talus-plus-<version>.tar.gz
+       sudo ./scripts/talus-setup.sh --plus /path/to/talus-plus-<version>.tar.gz
 
    Checksums are verified before anything changes; the previous web app is kept beside the
    new one (`web/dist.prev-<stamp>`) for a two-`mv` rollback; your license and data are not

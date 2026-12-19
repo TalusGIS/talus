@@ -1,11 +1,14 @@
 /**
- * The slot feature form's VALUES: what each input starts with when a form opens, and what a save sends
- * back. Part of the form model (`slotFormModel.ts`, which re-exports everything here), kept in a file of
+ * The slot feature form's VALUES: what each input starts with when a form opens, what stops a save, and what
+ * a save sends back. Part of the form model (`slotFormModel.ts`, which re-exports everything here), kept in a file of
  * its own with no import of the API client so the unit tests run it under plain node.
  */
 import type { CustomField } from '@/lib/api'
 
 import { formTimeToSend, nowLocalInput, storedToLocalInput } from '../../lib/localTime.ts'
+import { filledInOnSave } from './calcModel.ts'
+import { fitsFormat, ruleError } from './slotFormChecks.ts'
+import type { FormLayout } from './slotFormModel'
 
 export type Val = string | boolean
 
@@ -56,6 +59,59 @@ export function coerce(field: CustomField, v: Val, existing?: unknown): unknown 
   return s // text + date ride as strings
 }
 
+/** A whole number too long for a browser, which has already rounded it on the way in: 74434321010010013
+ *  arrives as 74434321010010020. Sent back, the rounded one would replace the right one. */
+function roundedOnTheWayIn(existing: unknown): boolean {
+  return typeof existing === 'number' && Number.isInteger(existing) && !Number.isSafeInteger(existing)
+}
+
+/** Does the input still hold the value the record was stored with? `original`: the record's props, undefined on a
+ *  new record's form. A rule is made for the values that come after it: the database applies one to a value
+ *  that is new, and never to a stored one when another field of its record is changed. So does the form. */
+function untouched(field: CustomField, v: Val, original: Record<string, unknown> | undefined): boolean {
+  const was = original?.[field.fieldKey]
+  return was !== undefined && was !== null && v === seed(field, was, false)
+}
+
+/** The form's feedback on one input (range, length, format, a number too long), or null. Feedback, not
+ *  enforcement: the server judges every save. Empty values defer to `required`. */
+export function fieldError(field: CustomField, v: Val, original: Record<string, unknown> | undefined): string | null {
+  return untouched(field, v, original) ? null : ruleError(field, v)
+}
+
+/** Is there a format rule this input's new value is held to, which only the server can apply? */
+export function formatLeftToServer(field: CustomField, v: Val, original: Record<string, unknown> | undefined): boolean {
+  const rule = field.dataType === 'text' ? field.constraints?.pattern : undefined
+  return !!rule && typeof v === 'string' && v !== '' && !untouched(field, v, original) && fitsFormat(rule, v) === null
+}
+
+/** Block save when a required (static, or conditional-and-firing), VISIBLE, non-boolean field is empty, or
+ *  any visible value that is new violates its constraints (the server also enforces all of it). Hidden fields
+ *  are not judged: they are not sent (assembleProps), and the server's static `required` can never hide (the
+ *  form door refuses that document). Nor is a field the server fills in as it saves (calcModel
+ *  `filledInOnSave`). */
+export function blocksSave(
+  fields: CustomField[],
+  values: Record<string, Val>,
+  layout: Pick<FormLayout, 'hidden' | 'conditionallyRequired'>,
+  original: Record<string, unknown> | undefined,
+): boolean {
+  const { hidden, conditionallyRequired: cond } = layout
+  const onSave = filledInOnSave(fields)
+  const missingRequired = fields.some(
+    (f) =>
+      !hidden.has(f.fieldKey) &&
+      !onSave.has(f.fieldKey) &&
+      (f.required || cond.has(f.fieldKey)) &&
+      f.dataType !== 'boolean' &&
+      (values[f.fieldKey] ?? '') === '',
+  )
+  const hasConstraintError = fields.some(
+    (f) => !hidden.has(f.fieldKey) && fieldError(f, values[f.fieldKey] ?? '', original) !== null,
+  )
+  return missingRequired || hasConstraintError
+}
+
 /** Seed every active field from the feature's props (edit) or the defaults (create). `creating` says
  *  which: it is asked for, not read from `props`, because an existing record can have no props. */
 export function seedValues(
@@ -91,7 +147,8 @@ export function fillWhereNoOneCan(
 /** The `props` object a save sends: every VISIBLE active field, coerced. A hidden field is omitted —
  *  on edit the row keeps its stored value (PATCH props is a partial merge), on create the trigger's
  *  defaults apply. `original` is the record's props on edit, so a time nobody touched goes back as it
- *  was stored. */
+ *  was stored. Two kinds of stored value are left out unless they were changed, so the row keeps them: a number
+ *  the browser cannot hold, and a value outside a rule made after it (the api checks whatever it is sent). */
 export function assembleProps(
   fields: CustomField[],
   values: Record<string, Val>,
@@ -100,7 +157,12 @@ export function assembleProps(
 ): Record<string, unknown> {
   const props: Record<string, unknown> = {}
   for (const f of fields) {
-    if (!hidden.has(f.fieldKey)) props[f.fieldKey] = coerce(f, values[f.fieldKey] ?? '', original?.[f.fieldKey])
+    if (hidden.has(f.fieldKey)) continue
+    const was = original?.[f.fieldKey]
+    if (f.dataType === 'number' && roundedOnTheWayIn(was) && values[f.fieldKey] === String(was)) continue
+    const v = values[f.fieldKey] ?? ''
+    if (untouched(f, v, original) && ruleError(f, v) !== null) continue
+    props[f.fieldKey] = coerce(f, v, was)
   }
   return props
 }

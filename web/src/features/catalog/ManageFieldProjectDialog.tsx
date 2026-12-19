@@ -15,8 +15,11 @@ import { useIsAdmin } from '@/lib/auth/roles'
 
 import DeleteProtectionToggle from './DeleteProtectionToggle'
 import SharingSection, { shareBadgeLevel } from './SharingSection'
+import { asShown, groupsOf, SHARING_MOVED, sharingMoved, tierOf, type StoredShares } from './sharesEdit'
 import TransferOwnershipSection from './TransferOwnershipSection'
 import CloseButton from '@/components/CloseButton'
+import ReadFailed from '@/components/ReadFailed'
+import { readFault } from '@/lib/readFault'
 
 /**
  * Manage dialog for a field project (V085, decision-field-projects.md). Stacked sections (the
@@ -46,6 +49,7 @@ export default function ManageFieldProjectDialog({
   const isAdmin = useIsAdmin()
   const [title, setTitle] = useState(project.title)
   const [description, setDescription] = useState(project.description ?? '')
+  const [saved, setSaved] = useState({ title, description }) // as opened, then as last saved here
   const [detailsSaving, setDetailsSaving] = useState(false)
   const [detailsError, setDetailsError] = useState<string | null>(null)
 
@@ -63,6 +67,9 @@ export default function ManageFieldProjectDialog({
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [nonadminMayTransfer, setNonadminMayTransfer] = useState(false)
   const [shareError, setShareError] = useState<string | null>(null)
+  const [shared, setShared] = useState<StoredShares | null>(null) // the sharing as it stood when this dialog read it
+  const [loadError, setLoadError] = useState<string | null>(null) // why that read failed; cleared by the next good one
+  const [attempt, setAttempt] = useState(0) // raised by Try again
   const [shareSaving, setShareSaving] = useState(false)
 
   const loadedFor = useRef<string | null>(null)
@@ -77,28 +84,33 @@ export default function ManageFieldProjectDialog({
       .then(([shares, available, org]) => {
         if (!active) return
         loadedFor.current = project.id
+        setLoadError(null)
+        setShared(shares)
         setLevel(shares.organizationOnly ? 'org' : 'owner')
         setSelected(new Set(shares.groups.map((g) => g.group_id)))
         setGroups(available)
         setNonadminMayTransfer(org.nonadminCanTransferOwnership)
       })
-      .catch((e) => active && setShareError(e instanceof ApiError ? e.message : String(e)))
+      .catch((e) => active && setLoadError(readFault(e)))
     return () => {
       active = false
     }
-  }, [project.id, accessToken])
+  }, [project.id, accessToken, attempt])
 
   const canTransfer = isAdmin || nonadminMayTransfer
 
   async function saveDetails(): Promise<void> {
+    // Only what was changed here: the list this was opened from may be older than somebody else's change.
+    const patch = {
+      ...(title.trim() !== saved.title.trim() ? { title: title.trim() } : {}),
+      ...(description.trim() !== saved.description.trim() ? { description: description.trim() } : {}),
+    }
+    if (Object.keys(patch).length === 0) return
     setDetailsSaving(true)
     setDetailsError(null)
     try {
-      await patchFieldProject(
-        project.id,
-        { title: title.trim(), description: description.trim() },
-        accessToken,
-      )
+      await patchFieldProject(project.id, patch, accessToken)
+      setSaved({ title, description })
       onChanged?.()
     } catch (e) {
       setDetailsError(e instanceof ApiError ? e.message : String(e))
@@ -153,15 +165,26 @@ export default function ManageFieldProjectDialog({
     })
   }
 
+  function showSharing(shares: StoredShares): void {
+    setShared(shares)
+    setLevel(tierOf(shares))
+    setSelected(groupsOf(shares))
+  }
+
   async function saveShares(): Promise<void> {
+    if (shared === null) return
     setShareSaving(true)
     setShareError(null)
     try {
-      const updated = await setFieldProjectShares(
-        project.id,
-        { organizationOnly: level === 'org', groups: [...selected] },
-        accessToken,
-      )
+      const now = await fetchFieldProjectShares(project.id, accessToken)
+      if (sharingMoved(shared, level, selected, now)) {
+        showSharing(now)
+        onSharesChange?.(shareBadgeLevel(now))
+        setShareError(SHARING_MOVED)
+        setShareSaving(false)
+        return
+      }
+      const updated = await setFieldProjectShares(project.id, asShown(level, selected), accessToken)
       onSharesChange?.(shareBadgeLevel(updated))
       onClose()
     } catch (e) {
@@ -280,12 +303,26 @@ export default function ManageFieldProjectDialog({
         </section>
 
         <section className="modal__section">
-          {groups === null && shareError === null ? (
-            <p className="modal__muted">Loading sharing…</p>
+          {/* No choices until the sharing has been read: shown without, they would be untrue. */}
+          {groups === null ? (
+            loadError !== null ? (
+              <ReadFailed
+                what="The sharing"
+                why={loadError}
+                onRetry={() => {
+                  setLoadError(null)
+                  setAttempt((n) => n + 1)
+                }}
+              />
+            ) : (
+              <p className="modal__muted">Loading sharing…</p>
+            )
           ) : (
             <SharingSection
               itemNoun="field project"
-              groups={groups ?? []}
+              groups={groups}
+              sharedWith={shared?.groups}
+              busy={shareSaving}
               level={level}
               onLevelChange={setLevel}
               selected={selected}

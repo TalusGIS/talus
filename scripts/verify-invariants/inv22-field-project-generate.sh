@@ -8,6 +8,8 @@
 #   [1]  anon generate (random map id)       -> 401
 #   [2]  viewer (non-publisher) generate     -> 403 (role gate fires before map load)
 #   [3]  publisher generate, absent map id   -> 404
+#   [3b] ANOTHER publisher, on the first one's private map -> 403, and no token is made for them
+#        (the owner's own try in [4] is the control that the map is real)
 #   [4]  publisher: fixture map -> generate  -> 201 (positive mint control)
 #   [5]  minted PAT visible in the owner's token list: 'field-project: …' label, the
 #        derived scope echoed by the response, no expiry, not revoked
@@ -89,6 +91,18 @@ MID=$(curl -sS -X POST -H "Authorization: Bearer $PUB" -H 'Content-Type: applica
   -d '{"title":"inv22 fixture map","definition":{"version":1,"basemap":"light","operationalLayers":[{"layerId":"'"$LID"'"}],"initialView":{"center":[-82.5,27.3],"zoom":15}}}' \
   "$API/web-maps" | jget 'd["id"]')
 [ -n "${MID:-}" ] || { echo "inv22: FAIL — fixture map create failed"; cleanup_files; exit 1; }
+
+# [3b] the role lets a publisher make field projects; it does not let them make one of a map they may not see
+tv_mint publisher || { echo "inv22: FAIL — no second publisher token"; fail=1; }
+PUBB="$TV_PUBLISHER_TOKEN"
+if [ "$PUBB" = "$PUB" ]; then echo "  [3b] FAIL: there is no second publisher to ask"; fail=1
+else
+  rc=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $PUBB" \
+    -H 'Content-Type: application/json' -d '{}' "$API/web-maps/$MID/field-project")
+  n=$(curl -sS -H "Authorization: Bearer $PUBB" "$API/me/tokens" | jget 'len(d["tokens"])')
+  echo "  [3b] another publisher generates from a private map -> $rc (expect 403), their tokens: ${n:-unread} (expect 0)"
+  [ "$rc" = "403" ] && [ "$n" = "0" ] || { echo "      FAIL: another person's map must be refused, and nothing minted"; fail=1; }
+fi
 
 # live-token baseline for [11]'s nothing-minted check
 tok_count(){ curl -sS -H "Authorization: Bearer $PUB" "$API/me/tokens" \

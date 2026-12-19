@@ -26,9 +26,12 @@ import {
 import type { ExternalRefSummary, FieldProjectSummary, GeometryType, MyFieldProjects, MyLayer, MyRasters, MyWebMaps, RasterSummary, ShareLevel, UsageRef, WebMapSummary, WebSource } from '@/lib/api'
 import { cardBadge } from '@/features/admin/webSourceText'
 import { useIsAdmin, useIsPublisher } from '@/lib/auth/roles'
+import { LatestRead } from '@/lib/latestRead'
+import { readFault } from '@/lib/readFault'
 import { EXT_KIND_LABEL } from '@/features/map/addFromUrl'
 import CreateLayerWizard, { type WizardGeometry } from '@/features/map/CreateLayerWizard'
 import NewTaskLayerDialog from '@/features/catalog/NewTaskLayerDialog'
+import ArcgisWebMapImportDialog from '@/features/catalog/ArcgisWebMapImportDialog'
 import XlsformImportDialog from '@/features/catalog/XlsformImportDialog'
 import CreateExternalRefDialog from '@/features/catalog/CreateExternalRefDialog'
 import BatchGeocodeDialog from '@/features/catalog/BatchGeocodeDialog'
@@ -51,6 +54,7 @@ import { FieldProjectIcon, GeometryIcon, GlobeIcon, GroupIcon, MapIcon, OrgIcon,
 import RasterThumb from './RasterThumb'
 import LayerDataView from './LayerDataView'
 import CloseButton from '@/components/CloseButton'
+import ReadFailed from '@/components/ReadFailed'
 import useConfirm from '@/components/useConfirm'
 
 /**
@@ -479,15 +483,33 @@ function projectEmptyMessage(scope: Scope, favoritesOnly: boolean, shareFilter: 
   return PROJECT_EMPTY_COPY[scope]
 }
 
+/** The lists this screen reads, each with its own failure. The Layers and Tables tabs share one. */
+type CatalogList = 'layers' | 'maps' | 'rasters' | 'refs' | 'projects'
+
 export default function CatalogView() {
   const auth = useAuth()
   const navigate = useNavigate()
   const { layerId } = useParams()
   const [searchParams, setSearchParams] = useSearchParams()
   const [layers, setLayers] = useState<MyLayer[] | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  // Why the last read of a list failed; cleared by its next good read. The layer list is read again
+  // each time the sign-in renews, so a read can fail behind a dialog that holds typed input or a
+  // running copy. A failure must therefore never replace the screen: a list already read stays, with a
+  // line saying it may be out of date, and only a list never read gives its place to the error.
+  const [listErrors, setListErrors] = useState<Partial<Record<CatalogList, string>>>({})
+  const listRead = useCallback((list: CatalogList) => {
+    setListErrors((prev) => (prev[list] === undefined ? prev : { ...prev, [list]: undefined }))
+  }, [])
+  const listFailed = useCallback((list: CatalogList, e: unknown) => {
+    setListErrors((prev) => ({ ...prev, [list]: readFault(e) }))
+  }, [])
+  // Two reads of one list can be out at once, and a change made here can overtake one (changedHere).
+  const [reads] = useState<Record<CatalogList, LatestRead>>(() => ({
+    layers: new LatestRead(), maps: new LatestRead(), rasters: new LatestRead(), refs: new LatestRead(), projects: new LatestRead(),
+  }))
+  const [layersAsked, setLayersAsked] = useState(false) // a read of the layers is out
   // A transient, dismissible message for action-level outcomes (a permission denial, a blocked or
-  // failed delete) — distinct from `error`, which is a fatal load failure that replaces the catalog.
+  // failed delete) — distinct from `listErrors`, which is about reading the lists themselves.
   // This keeps the list on screen so the user can react (e.g. open Manage and clear protection).
   const [notice, setNotice] = useState<string | null>(null)
   // Seed the scope from `?scope=` once on mount (validated; anything else → 'all'). This is a
@@ -575,6 +597,7 @@ export default function CatalogView() {
   const [createGeometry, setCreateGeometry] = useState<WizardGeometry | null>(null)
   const [taskLayerOpen, setTaskLayerOpen] = useState(false)
   const [xlsformOpen, setXlsformOpen] = useState(false)
+  const [webMapImportOpen, setWebMapImportOpen] = useState(false)
   const [batchOpen, setBatchOpen] = useState(false)
   // The import dialog's address-only KML handoff (decision-kml-address-geocode.md F5).
   const [geocodeFile, setGeocodeFile] = useState<File | null>(null)
@@ -596,11 +619,13 @@ export default function CatalogView() {
   const reloadLayers = useCallback(() => {
     const token = auth.user?.access_token
     if (!token) return
+    const counts = reads.layers.begin()
+    setLayersAsked(true)
     fetchMyLayers(token)
-      .then((r) => setLayers(r.layers))
-      .catch((e) => setError(e instanceof ApiError ? e.message : String(e)))
+      .then((r) => { if (counts()) { setLayers(r.layers); listRead('layers'); setLayersAsked(false) } })
+      .catch((e) => { if (counts()) { listFailed('layers', e); setLayersAsked(false) } })
     reloadWebSources()
-  }, [auth.user?.access_token, reloadWebSources])
+  }, [auth.user?.access_token, reads, reloadWebSources, listRead, listFailed])
 
   // Explicit maps refresh (after an ownership transfer, where a row may leave the Owned bucket — a
   // local patch can't express the bucket change, so we refetch). The lazy first-load effect below
@@ -608,34 +633,38 @@ export default function CatalogView() {
   const reloadMaps = useCallback(() => {
     const token = auth.user?.access_token
     if (!token) return
+    const counts = reads.maps.begin()
     fetchMyWebMaps(token)
-      .then(setMyMaps)
-      .catch((e) => setError(e instanceof ApiError ? e.message : String(e)))
-  }, [auth.user?.access_token])
+      .then((m) => { if (counts()) { setMyMaps(m); listRead('maps') } })
+      .catch((e) => { if (counts()) listFailed('maps', e) })
+  }, [auth.user?.access_token, reads, listRead, listFailed])
 
   const reloadRasters = useCallback(() => {
     const token = auth.user?.access_token
     if (!token) return
+    const counts = reads.rasters.begin()
     fetchMyRasters(token)
-      .then(setMyRasters)
-      .catch((e) => setError(e instanceof ApiError ? e.message : String(e)))
-  }, [auth.user?.access_token])
+      .then((r) => { if (counts()) { setMyRasters(r); listRead('rasters') } })
+      .catch((e) => { if (counts()) listFailed('rasters', e) })
+  }, [auth.user?.access_token, reads, listRead, listFailed])
 
   const reloadRefs = useCallback(() => {
     const token = auth.user?.access_token
     if (!token) return
+    const counts = reads.refs.begin()
     fetchMyExternalRefs(token)
-      .then(setMyRefs)
-      .catch((e) => setError(e instanceof ApiError ? e.message : String(e)))
-  }, [auth.user?.access_token])
+      .then((r) => { if (counts()) { setMyRefs(r); listRead('refs') } })
+      .catch((e) => { if (counts()) listFailed('refs', e) })
+  }, [auth.user?.access_token, reads, listRead, listFailed])
 
   const reloadProjects = useCallback(() => {
     const token = auth.user?.access_token
     if (!token) return
+    const counts = reads.projects.begin()
     fetchMyFieldProjects(token)
-      .then(setMyProjects)
-      .catch((e) => setError(e instanceof ApiError ? e.message : String(e)))
-  }, [auth.user?.access_token])
+      .then((p) => { if (counts()) { setMyProjects(p); listRead('projects') } })
+      .catch((e) => { if (counts()) listFailed('projects', e) })
+  }, [auth.user?.access_token, reads, listRead, listFailed])
 
   useEffect(() => {
     reloadLayers()
@@ -643,55 +672,23 @@ export default function CatalogView() {
 
   // Load rasters lazily the first time the Rasters facet is opened.
   useEffect(() => {
-    const token = auth.user?.access_token
-    if (!token || mode !== 'rasters' || myRasters !== null) return
-    let active = true
-    fetchMyRasters(token)
-      .then((r) => active && setMyRasters(r))
-      .catch((e) => active && setError(e instanceof ApiError ? e.message : String(e)))
-    return () => {
-      active = false
-    }
-  }, [auth.user?.access_token, mode, myRasters])
+    if (mode === 'rasters' && myRasters === null) reloadRasters()
+  }, [mode, myRasters, reloadRasters])
 
   // Load references lazily the first time the References facet is opened.
   useEffect(() => {
-    const token = auth.user?.access_token
-    if (!token || mode !== 'refs' || myRefs !== null) return
-    let active = true
-    fetchMyExternalRefs(token)
-      .then((r) => active && setMyRefs(r))
-      .catch((e) => active && setError(e instanceof ApiError ? e.message : String(e)))
-    return () => {
-      active = false
-    }
-  }, [auth.user?.access_token, mode, myRefs])
+    if (mode === 'refs' && myRefs === null) reloadRefs()
+  }, [mode, myRefs, reloadRefs])
 
   // Load field projects lazily the first time the Field projects facet is opened.
   useEffect(() => {
-    const token = auth.user?.access_token
-    if (!token || mode !== 'projects' || myProjects !== null) return
-    let active = true
-    fetchMyFieldProjects(token)
-      .then((p) => active && setMyProjects(p))
-      .catch((e) => active && setError(e instanceof ApiError ? e.message : String(e)))
-    return () => {
-      active = false
-    }
-  }, [auth.user?.access_token, mode, myProjects])
+    if (mode === 'projects' && myProjects === null) reloadProjects()
+  }, [mode, myProjects, reloadProjects])
 
   // Load saved maps lazily the first time the Maps facet is opened.
   useEffect(() => {
-    const token = auth.user?.access_token
-    if (!token || mode !== 'maps' || myMaps !== null) return
-    let active = true
-    fetchMyWebMaps(token)
-      .then((m) => active && setMyMaps(m))
-      .catch((e) => active && setError(e instanceof ApiError ? e.message : String(e)))
-    return () => {
-      active = false
-    }
-  }, [auth.user?.access_token, mode, myMaps])
+    if (mode === 'maps' && myMaps === null) reloadMaps()
+  }, [mode, myMaps, reloadMaps])
 
   // Manage/Delete are shown on EVERY row (parity). Permission is checked on interaction: a caller
   // who can't manage gets a notice instead of the dialog/delete; the server re-enforces regardless.
@@ -739,6 +736,7 @@ export default function CatalogView() {
           setMyMaps((prev) =>
             prev ? { owned: prev.owned.filter((x) => x.id !== m.id), shared: prev.shared.filter((x) => x.id !== m.id) } : prev,
           )
+          changedHere('maps')
         } catch (e) {
           // A delete rejection (e.g. 409 delete-protected) leaves the list intact and explains via the
           // notice, so the user can open Manage and turn protection off.
@@ -752,6 +750,7 @@ export default function CatalogView() {
   // so its padlock updates live (no reload). The dialog's PUT is the source of truth; this mirrors it.
   function onLayerProtectionChange(id: string, val: boolean): void {
     setLayers((prev) => prev?.map((l) => (l.id === id ? { ...l, deleteProtected: val } : l)) ?? prev)
+    changedHere('layers')
   }
   function onMapProtectionChange(id: string, val: boolean): void {
     setMyMaps((prev) =>
@@ -762,30 +761,39 @@ export default function CatalogView() {
           }
         : prev,
     )
+    changedHere('maps')
   }
 
   // When sharing is changed inside a Manage dialog, patch the matching row's shareLevel so its
   // badge updates live (no reload) — the same live-mirror seam as the delete-protection padlock.
-  function onLayerSharesChange(id: string, level: ShareLevel): void {
+  function onLayerSharesChange(id: string, level: ShareLevel | null): void {
     setLayers((prev) => prev?.map((l) => (l.id === id ? { ...l, shareLevel: level } : l)) ?? prev)
+    changedHere('layers')
   }
   function onMapSharesChange(id: string, level: ShareLevel): void {
-    // Sharing is only editable on maps you manage, which live in the owned bucket — so patch owned
-    // only (a shared-with-me row's sharing can't be changed from here, T36 server fix notwithstanding).
+    // Both buckets: an administrator manages maps that are somebody else's too.
     setMyMaps((prev) =>
       prev
-        ? { ...prev, owned: prev.owned.map((m) => (m.id === id ? { ...m, shareLevel: level } : m)) }
+        ? {
+            owned: prev.owned.map((m) => (m.id === id ? { ...m, shareLevel: level } : m)),
+            shared: prev.shared.map((m) => (m.id === id ? { ...m, shareLevel: level } : m)),
+          }
         : prev,
     )
+    changedHere('maps')
   }
 
-  // Patch a raster row's share badge live after the Manage dialog saves (owned bucket only).
-  function onRasterSharesChange(id: string, level: ShareLevel): void {
+  // Patch a raster row's share badge live after its sharing changed (both buckets, as above).
+  function onRasterSharesChange(id: string, level: ShareLevel | null): void {
     setMyRasters((prev) =>
       prev
-        ? { ...prev, owned: prev.owned.map((r) => (r.id === id ? { ...r, shareLevel: level } : r)) }
+        ? {
+            owned: prev.owned.map((r) => (r.id === id ? { ...r, shareLevel: level } : r)),
+            shared: prev.shared.map((r) => (r.id === id ? { ...r, shareLevel: level } : r)),
+          }
         : prev,
     )
+    changedHere('rasters')
   }
 
   // Mirror a raster's delete-protection flip to its row's padlock (both buckets — an admin manages
@@ -799,6 +807,7 @@ export default function CatalogView() {
           }
         : prev,
     )
+    changedHere('rasters')
   }
 
   // Where-used delete warning (decision-where-used.md §4.3): a soft warn-and-confirm when web maps
@@ -857,6 +866,7 @@ export default function CatalogView() {
           if (isView) await deleteLayerView(l.id, token)
           else await deleteLayer(l.id, token)
           setLayers((prev) => prev?.filter((x) => x.id !== l.id) ?? prev)
+          changedHere('layers')
         } catch (e) {
           setNotice(e instanceof ApiError ? e.message : String(e))
         }
@@ -891,11 +901,15 @@ export default function CatalogView() {
     const token = auth.user?.access_token
     if (!token) return
     const next = !layer.favorite
-    setLayers((prev) => prev?.map((l) => (l.id === layer.id ? { ...l, favorite: next } : l)) ?? prev)
+    const setFav = (val: boolean): void =>
+      setLayers((prev) => prev?.map((l) => (l.id === layer.id ? { ...l, favorite: val } : l)) ?? prev)
+    setFav(next)
     try {
       await (next ? addFavorite('layer', layer.id, token) : removeFavorite('layer', layer.id, token))
+      setFav(next) // again: a read begun before it may have answered meanwhile
+      changedHere('layers')
     } catch (e) {
-      setLayers((prev) => prev?.map((l) => (l.id === layer.id ? { ...l, favorite: !next } : l)) ?? prev)
+      setFav(!next)
       console.error('favorite toggle failed', e)
     }
   }
@@ -915,6 +929,8 @@ export default function CatalogView() {
     setMyMaps((prev) => setFav(next)(prev))
     try {
       await (next ? addFavorite('web_map', map.id, token) : removeFavorite('web_map', map.id, token))
+      setMyMaps((prev) => setFav(next)(prev))
+      changedHere('maps')
     } catch (e) {
       setMyMaps((prev) => setFav(!next)(prev))
       console.error('map favorite toggle failed', e)
@@ -936,6 +952,8 @@ export default function CatalogView() {
     setMyRasters((prev) => setFav(next)(prev))
     try {
       await (next ? addFavorite('raster', raster.id, token) : removeFavorite('raster', raster.id, token))
+      setMyRasters((prev) => setFav(next)(prev))
+      changedHere('rasters')
     } catch (e) {
       setMyRasters((prev) => setFav(!next)(prev))
       console.error('raster favorite toggle failed', e)
@@ -947,11 +965,15 @@ export default function CatalogView() {
     const token = auth.user?.access_token
     if (!token) return
     const next = !ref.favorite
-    setMyRefs((prev) => prev?.map((r) => (r.id === ref.id ? { ...r, favorite: next } : r)) ?? prev)
+    const setFav = (val: boolean): void =>
+      setMyRefs((prev) => prev?.map((r) => (r.id === ref.id ? { ...r, favorite: val } : r)) ?? prev)
+    setFav(next)
     try {
       await (next ? addFavorite('external', ref.id, token) : removeFavorite('external', ref.id, token))
+      setFav(next)
+      changedHere('refs')
     } catch (e) {
-      setMyRefs((prev) => prev?.map((r) => (r.id === ref.id ? { ...r, favorite: !next } : r)) ?? prev)
+      setFav(!next)
       console.error('reference favorite toggle failed', e)
     }
   }
@@ -959,9 +981,11 @@ export default function CatalogView() {
   // Live-mirror seams for the References Manage dialog (badge + row fields), mirroring layers.
   function onRefSharesChange(id: string, level: ShareLevel): void {
     setMyRefs((prev) => prev?.map((r) => (r.id === id ? { ...r, shareLevel: level } : r)) ?? prev)
+    changedHere('refs')
   }
   function onRefUpdated(updated: ExternalRefSummary): void {
     setMyRefs((prev) => prev?.map((r) => (r.id === updated.id ? updated : r)) ?? prev)
+    changedHere('refs')
   }
 
   async function deleteRefRow(ref: ExternalRefSummary): Promise<void> {
@@ -980,6 +1004,7 @@ export default function CatalogView() {
         try {
           await deleteExternalRef(ref.id, token)
           setMyRefs((prev) => prev?.filter((x) => x.id !== ref.id) ?? prev)
+          changedHere('refs')
         } catch (e) {
           setNotice(e instanceof ApiError ? e.message : String(e))
         }
@@ -1006,6 +1031,7 @@ export default function CatalogView() {
               ? { owned: prev.owned.filter((x) => x.id !== r.id), shared: prev.shared.filter((x) => x.id !== r.id) }
               : prev,
           )
+          changedHere('rasters')
         } catch (e) {
           setNotice(e instanceof ApiError ? e.message : String(e))
         }
@@ -1030,6 +1056,8 @@ export default function CatalogView() {
       await (next
         ? addFavorite('field_project', project.id, token)
         : removeFavorite('field_project', project.id, token))
+      setMyProjects((prev) => setFav(next)(prev))
+      changedHere('projects')
     } catch (e) {
       setMyProjects((prev) => setFav(!next)(prev))
       console.error('field project favorite toggle failed', e)
@@ -1046,6 +1074,7 @@ export default function CatalogView() {
           }
         : prev,
     )
+    changedHere('projects')
   }
   function onProjectProtectionChange(id: string, value: boolean): void {
     setMyProjects((prev) =>
@@ -1056,6 +1085,7 @@ export default function CatalogView() {
           }
         : prev,
     )
+    changedHere('projects')
   }
 
   async function deleteProjectRow(p: FieldProjectSummary, canManage: boolean): Promise<void> {
@@ -1076,6 +1106,7 @@ export default function CatalogView() {
               ? { owned: prev.owned.filter((x) => x.id !== p.id), shared: prev.shared.filter((x) => x.id !== p.id) }
               : prev,
           )
+          changedHere('projects')
         } catch (e) {
           setNotice(e instanceof ApiError ? e.message : String(e))
         }
@@ -1087,11 +1118,54 @@ export default function CatalogView() {
   const tablesMode = mode === 'tables'
   const layerList = tablesMode ? visibleTables : visible
 
-  if (error) return <p className="signs__error">{error}</p>
-  if (!layers) return <p className="signs__empty">Loading catalog…</p>
+  // The list behind the open tab (none for Data sources and the Talus+ tabs, which read their own).
+  const tabList: CatalogList | null =
+    mode === 'layers' || mode === 'tables' ? 'layers'
+      : mode === 'maps' || mode === 'rasters' || mode === 'refs' || mode === 'projects' ? mode : null
+  const held: Record<CatalogList, unknown> = {
+    layers, maps: myMaps, rasters: myRasters, refs: myRefs, projects: myProjects,
+  }
+  const staleWhy = tabList !== null && held[tabList] !== null ? listErrors[tabList] : undefined
+
+  /** Read a list again. The old failure goes at once, so pressing the button is seen to do something. */
+  function retryList(list: CatalogList): void {
+    if (!auth.user?.access_token) return
+    listRead(list)
+    readList(list)
+  }
+
+  /** After a change made on this screen: a read that began before it would undo it here, so read once more. */
+  function changedHere(list: CatalogList): void {
+    if (reads[list].waiting) readList(list)
+  }
+
+  function readList(list: CatalogList): void {
+    if (list === 'layers') reloadLayers()
+    else if (list === 'maps') reloadMaps()
+    else if (list === 'rasters') reloadRasters()
+    else if (list === 'refs') reloadRefs()
+    else reloadProjects()
+  }
+
+  /** In place of a list never read: that it is loading, or that it could not be loaded. */
+  const unread = (list: CatalogList, loading: string): ReactNode =>
+    listErrors[list] === undefined ? (
+      <p className="signs__empty">{loading}</p>
+    ) : (
+      <ReadFailed what="This list" why={listErrors[list]} onRetry={() => retryList(list)} />
+    )
+
+  // No dialog is lost here: none is drawn until the layers have been read once.
+  if (!layers) return unread('layers', 'Loading catalog…')
 
   if (layerId) {
     const selected = layers.find((l) => l.id === layerId)
+    // A layer just made is missing from a list that could not be refreshed; that is not "unavailable".
+    if (!selected && listErrors.layers !== undefined) {
+      return <ReadFailed what="The list of layers" why={listErrors.layers} onRetry={() => retryList('layers')} />
+    }
+    // Nor is a layer whose list is still on its way: one just made shows here before it is in the list.
+    if (!selected && layersAsked) return <p className="signs__empty">Loading the layer…</p>
     if (!selected) return <p className="signs__empty">That layer isn’t available to you.</p>
     return <LayerDataView layer={selected} onBack={() => navigate('/catalog')} />
   }
@@ -1108,6 +1182,10 @@ export default function CatalogView() {
           <span>{notice}</span>
           <CloseButton onClick={() => setNotice(null)} label="Dismiss" className="catalog__notice-close" />
         </div>
+      )}
+
+      {staleWhy !== undefined && tabList !== null && (
+        <ReadFailed what="This list" why={staleWhy} stale onRetry={() => retryList(tabList)} />
       )}
 
       {/* Item-type facet: Layers | Tables (non-spatial) | Maps | [Dashboards | Stories | Reports — Talus+]
@@ -1205,6 +1283,13 @@ export default function CatalogView() {
                 + Layer from an XLSForm
               </button>
             )}
+            {/* A map made from an ArcGIS web map, after a report of what came across. Saving a map is
+                for publishers, so the import is too. */}
+            {isPublisher && !tablesMode && (
+              <button type="button" className="btn btn--sm" onClick={() => setWebMapImportOpen(true)}>
+                + Import an ArcGIS web map
+              </button>
+            )}
             {isPublisher && !tablesMode && (
               <button
                 type="button"
@@ -1278,7 +1363,7 @@ export default function CatalogView() {
         </>
       ) : mode === 'maps' ? (
         myMaps === null ? (
-          <p className="signs__empty">Loading maps…</p>
+          unread('maps', 'Loading maps…')
         ) : (
         (() => {
           const ownedIds = new Set(myMaps.owned.map((m) => m.id))
@@ -1356,7 +1441,7 @@ export default function CatalogView() {
         )
       ) : mode === 'refs' ? (
         myRefs === null ? (
-          <p className="signs__empty">Loading references…</p>
+          unread('refs', 'Loading references…')
         ) : (
           (() => {
             const basePool = myRefs.filter((r) =>
@@ -1453,7 +1538,7 @@ export default function CatalogView() {
         )
       ) : mode === 'projects' ? (
         myProjects === null ? (
-          <p className="signs__empty">Loading field projects…</p>
+          unread('projects', 'Loading field projects…')
         ) : (
           (() => {
             const ownedIds = new Set(myProjects.owned.map((p) => p.id))
@@ -1542,7 +1627,7 @@ export default function CatalogView() {
           })()
         )
       ) : myRasters === null ? (
-        <p className="signs__empty">Loading rasters…</p>
+        unread('rasters', 'Loading rasters…')
       ) : (
         (() => {
           const ownedIds = new Set(myRasters.owned.map((r) => r.id))
@@ -1659,6 +1744,17 @@ export default function CatalogView() {
         />
       )}
 
+      {webMapImportOpen && (
+        <ArcgisWebMapImportDialog
+          accessToken={auth.user?.access_token ?? ''}
+          onClose={() => { setWebMapImportOpen(false); reloadMaps(); reloadLayers() }}
+          onCreated={(id) => {
+            setWebMapImportOpen(false)
+            navigate(`/map/${id}`)
+          }}
+        />
+      )}
+
       {xlsformOpen && (
         <XlsformImportDialog
           accessToken={auth.user?.access_token ?? ''}
@@ -1731,6 +1827,7 @@ export default function CatalogView() {
           accessToken={auth.user?.access_token ?? ''}
           onProtectionChange={(val) => onMapProtectionChange(managingMap.id, val)}
           onSharesChange={(level) => onMapSharesChange(managingMap.id, level)}
+          onItemPublic={(kind, id) => (kind === 'layer' ? onLayerSharesChange : onRasterSharesChange)(id, 'public')}
           onTransferred={() => reloadMaps()}
           onFieldProjectGenerated={() => reloadProjects()}
           onClose={() => setManagingMap(null)}

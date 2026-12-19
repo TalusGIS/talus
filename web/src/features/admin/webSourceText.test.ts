@@ -11,6 +11,7 @@ import {
   refreshedWhen,
   refusalHelp,
   scheduleFormFrom,
+  scheduleZone,
   webRunSummary,
   webScheduleLabel,
 } from './webSourceText.ts'
@@ -61,6 +62,18 @@ test('a saved schedule fills the form it is changed in', () => {
   assert.deepEqual(scheduleFormFrom({ kind: 'manual', hour: null, minutes: null }), { kind: 'manual', hour: '2', hours: '6' })
   // An interval that is not whole hours (set through the API) is shown as the nearest whole number of hours.
   assert.deepEqual(scheduleFormFrom({ kind: 'interval', hour: null, minutes: 90 }), { kind: 'interval', hour: '2', hours: '2' })
+})
+
+test('giving a paused source a schedule never changes the zone its own times are read in', () => {
+  const schedule = { kind: 'manual' as const, hour: null, minutes: null, timezone: ZONE }
+  const other = 'America/New_York'
+  assert.equal(scheduleZone({ paused: true, timesReadInZone: true, schedule }, other), ZONE)
+  assert.equal(buildWebSchedule(DEFAULT_SCHEDULE_FORM, scheduleZone({ paused: true, timesReadInZone: true, schedule }, other))?.timezone, ZONE)
+  // With no such times the zone is only the clock the hour is on, and that is the new owner's.
+  assert.equal(scheduleZone({ paused: true, timesReadInZone: false, schedule }, other), other)
+  assert.equal(scheduleZone({ paused: false, timesReadInZone: false, schedule }, other), ZONE)
+  assert.equal(scheduleZone({ paused: false, timesReadInZone: true, schedule }, other), ZONE)
+  assert.equal(scheduleZone({ paused: false, timesReadInZone: false, schedule: { ...schedule, timezone: undefined } }, other), other)
 })
 
 test('a schedule is said in words, with the zone its hour is in', () => {

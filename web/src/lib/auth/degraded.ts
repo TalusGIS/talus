@@ -8,8 +8,7 @@
  *
  * It lived as two byte-identical copies of this regex. A third consumer was about to be added —
  * SyncIndicator, so the offline pill reports the SAME state the gate computes rather than its own
- * narrower one — and three copies of a security-adjacent predicate is how they drift. Extracted
- * unchanged: the pattern is character-for-character what both call sites had.
+ * narrower one — and three copies of a security-adjacent predicate is how they drift.
  *
  * Note `navigator.onLine` alone is an unreliable guard: it reports online when the SERVER is
  * unreachable. That is exactly why this test exists alongside it, and why `degraded` is the OR of
@@ -18,10 +17,46 @@
 export function isConnectivityError(err: { message?: string } | null | undefined): boolean {
   return (
     !!err &&
-    /failed to fetch|load failed|networkerror|err_internet|err_network|err_connection|err_timed_out/i.test(
+    /failed to fetch|load failed|networkerror|err_internet|err_network|err_connection|err_timed_out|network timed out/i.test(
       err.message ?? '',
     )
   )
+}
+
+/**
+ * Did the sign-in service ANSWER, and say that the session is over? Keycloak refuses a renewal with
+ * `invalid_grant` ("Session not active", "Token is not active"); a silent sign-in says that a person is
+ * needed (`login_required` and its kin). The page's own error keeps only the message of what the library
+ * threw, with the original inside it, so both are read.
+ */
+export function sessionIsOver(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const e = err as { error?: unknown; error_description?: unknown; message?: unknown; innerError?: unknown }
+  const text = [e.error, e.error_description, e.message].filter((v) => typeof v === 'string').join(' ')
+  return (
+    /invalid_grant|login_required|interaction_required|consent_required|account_selection_required|not active|invalid refresh token/i.test(
+      text,
+    ) || (e.innerError !== err && sessionIsOver(e.innerError))
+  )
+}
+
+/**
+ * The session this page was signed in with is over: a renewal was refused. The library goes on calling the
+ * person signed in after an error, and no request of theirs will be let through again, so the page must
+ * say so itself. (A sign-in code that was refused is another matter: that sign-in failed, and is shown.)
+ */
+export function sessionEnded(auth: { error?: { source?: string } | null }): boolean {
+  return auth.error?.source === 'renewSilent' && sessionIsOver(auth.error)
+}
+
+/**
+ * Someone is signed in and the last renewal got no usable answer: the service was away, slow, or had a
+ * fault of its own. lib/auth/renewAgain asks again, so the page stays as it is meanwhile. With nobody signed
+ * in, only a connectivity error counts: any other is a sign-in that failed, and is shown.
+ */
+export function renewalUnanswered(auth: { user?: unknown; error?: { message?: string; source?: string } | null }): boolean {
+  if (!auth.error || sessionIsOver(auth.error)) return false
+  return isConnectivityError(auth.error) || (!!auth.user && auth.error.source === 'renewSilent')
 }
 
 /**

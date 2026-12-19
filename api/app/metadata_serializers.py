@@ -11,6 +11,7 @@ topicCategory, license, pointOfContact{name,organization,email,role}, language, 
 Optional fields are simply omitted from the output; a documented (Open Data-complete) item carries the
 required core, so its export is full.
 """
+import re
 from typing import Any
 from xml.etree import ElementTree as ET
 
@@ -30,8 +31,16 @@ def _lang3(value: Any) -> str:
     return _ISO_LANG.get(v, v if len(v) == 3 else "eng")
 
 
+# The characters XML 1.0 has no way to hold, escaped or not. A file with one in it does not open.
+_NOT_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
 def _xml(root: ET.Element) -> str:
-    return '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode")
+    """The document as text. A word processor's line break and page break arrive in pasted text as a
+    vertical tab and a form feed; they become line breaks. Any other character XML cannot hold is
+    dropped. The library escapes markup and writes these as they are."""
+    text = ET.tostring(root, encoding="unicode").replace("\x0b", "\n").replace("\x0c", "\n")
+    return '<?xml version="1.0" encoding="UTF-8"?>\n' + _NOT_XML.sub("", text)
 
 
 # --- QGIS .qmd ------------------------------------------------------------------

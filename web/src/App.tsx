@@ -7,7 +7,8 @@ import PortalShell from '@/features/shell/PortalShell'
 import SignInScreen from '@/features/shell/SignInScreen'
 import { isEmbedPath, isFramed } from '@/lib/embedPath'
 import { fetchPublicConfig, type PublicConfig } from '@/lib/api'
-import { isConnectivityError, signinUnreachableText } from '@/lib/auth/degraded'
+import { askAgain } from '@/lib/askAgain'
+import { renewalUnanswered, sessionEnded, signinUnreachableText } from '@/lib/auth/degraded'
 
 /**
  * Top-level gate (Talus 30). The SPA renders the portal shell for:
@@ -16,7 +17,7 @@ import { isConnectivityError, signinUnreachableText } from '@/lib/auth/degraded'
  *     (`/public/config.publicAnonAccessEnabled`, the F6 deploy switch).
  * Otherwise the login wall stays — so internal/air-gapped deploys (public access OFF) are unchanged.
  *
- * Fail-safe: if /public/config can't be read, we treat the public face as OFF (login wall). The real
+ * Fail-safe: while /public/config can't be read, we treat the public face as OFF (login wall). The real
  * security boundary is the API (T23 fail-closed: anon sees only public_shared); this shell is cosmetic.
  */
 export default function App() {
@@ -24,6 +25,11 @@ export default function App() {
   // first-touch finding: a refused redirect (the sign-in address unreachable, or
   // its certificate not trusted) left the card inert — the card now names the address to open once
   const [signinProblem, setSigninProblem] = useState<string | null>(null)
+  // A session that ended stays ended until somebody has signed in, which clears the error. A sign-in that then
+  // fails puts its own error in the place of the one that said so.
+  const [ended, setEnded] = useState(false)
+  if (sessionEnded(auth) && !ended) setEnded(true)
+  if (!auth.error && ended) setEnded(false)
   const signIn = useCallback(() => {
     setSigninProblem(null)
     auth.signinRedirect().catch(() => setSigninProblem(signinUnreachableText(auth.settings.authority)))
@@ -35,11 +41,19 @@ export default function App() {
   // app with the auth-error wall (which would strand a field editor mid-session).
   const [online, setOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine))
 
-  useEffect(() => {
-    fetchPublicConfig()
-      .then(setConfig)
-      .catch(() => setConfigError(true)) // unreachable => treat public face as OFF (fail-safe)
-  }, [])
+  // A browser's tabs share one sign-in. When somebody else signs in from another tab, this one takes
+  // theirs over at its next renewal. The shell then starts afresh: nothing read or typed as one person
+  // stays on the other's screen. (Unsaved changes to a map do stay in the browser, filed by person and offered
+  // only to them: features/map/mapDraft.ts.) The same person's renewal changes nothing here.
+  const person = auth.user?.profile.sub
+  const [seen, setSeen] = useState({ person, changes: 0 })
+  if (person !== undefined && person !== seen.person) {
+    setSeen({ person, changes: seen.person === undefined ? seen.changes : seen.changes + 1 })
+  }
+
+  // unreachable => treat public face as OFF (fail-safe) until an answer comes: a public page opened while the
+  // server restarts must not stay a login wall for a visitor who has no account
+  useEffect(() => askAgain(fetchPublicConfig, setConfig, () => setConfigError(true)), [])
 
   useEffect(() => {
     const goOnline = () => setOnline(true)
@@ -70,30 +84,37 @@ export default function App() {
     return <SignInScreen state="loading" onSignIn={signIn} />
   }
 
-  // react-oidc-context surfaces a failed silent (prompt=none) renew as `auth.error`. The OIDC
-  // "interactive login required" signals — login_required / interaction_required / consent_required /
-  // account_selection_required — are NOT failures: they mean the SSO session simply lapsed (a returning
-  // user whose Keycloak session timed out, or a stale persisted token). Those drop to the normal sign-in
-  // prompt below, NOT the scary red error wall (which previously showed "Authentication error:
-  // login_required" to anyone returning after their session expired).
+  // The sign-in service answered a renewal, and said the session is over (a tab open past the longest session,
+  // a laptop asleep for hours, an account switched off). Not a fault, so not the red error wall; but BEFORE
+  // the portal below, because the library still says `isAuthenticated` and every save would be refused.
+  if (auth.error && (ended || sessionEnded(auth))) {
+    return (
+      <SignInScreen
+        state={sessionEnded(auth) ? 'expired' : 'error'}
+        errorDetail={auth.error.message}
+        onSignIn={signIn}
+      />
+    )
+  }
+
+  // The OIDC "interactive login required" signals from anywhere else mean the same thing: they drop to the
+  // sign-in prompt below.
   const oidcErr = auth.error as (Error & { error?: string }) | undefined
   const needsInteractiveLogin =
     !!oidcErr &&
     /login_required|interaction_required|consent_required|account_selection_required/i.test(
       `${oidcErr.error ?? ''} ${oidcErr.message ?? ''}`,
     )
-  // A token renewal that failed because the NETWORK was unreachable (the access token expired while
-  // offline → `automaticSilentRenew` POSTs to the token endpoint → "Failed to fetch"). This is the
-  // common offline case, and `navigator.onLine` is an unreliable guard (it reports online when the
-  // server is unreachable). So treat a connectivity-class auth error like being offline: keep the app
-  // rendering (cached viewing survives) rather than collapsing to the error wall; auth recovers on reconnect.
-  const connectivityError = isConnectivityError(oidcErr)
-  const degraded = !online || connectivityError
+  // A renewal nobody answered: the network or the sign-in service was away, which `navigator.onLine`
+  // cannot tell (it reports online when the server is unreachable). Treat it like being offline: keep the
+  // app rendering rather than collapsing to the error wall; lib/auth/renewAgain asks again until it is mended.
+  const unanswered = renewalUnanswered(auth)
+  const degraded = !online || unanswered
 
   // The hard auth-error wall is reserved for a GENUINE, unexpected error while ONLINE and connected.
   // Offline/degraded, a renewal failure must NOT replace the running app; an expired SSO session
   // (login_required) falls through to the sign-in prompt below.
-  if (auth.error && online && !needsInteractiveLogin && !connectivityError) {
+  if (auth.error && online && !needsInteractiveLogin && !unanswered) {
     return (
       <SignInScreen
         state="error"
@@ -104,19 +125,20 @@ export default function App() {
   }
 
   if (auth.isAuthenticated) {
-    return <PortalShell publicConfig={config} />
+    return <PortalShell key={seen.changes} publicConfig={config} />
   }
 
   // Degraded connectivity with no live session (the token lapsed offline, or a renewal hit the
-  // network and failed): still render the shell so the cached map stays viewable. RequireAuth is
+  // network and failed): still render the shell so what is on it stays viewable. RequireAuth is
   // likewise degraded-aware, and the server remains the real auth boundary. Auth recovers on reconnect.
   if (degraded) {
-    return <PortalShell publicConfig={config} />
+    return <PortalShell key={seen.changes} publicConfig={config} />
   }
 
   // Anonymous: render the public shell ONLY when this deployment offers a public face.
+  // The same key as above: a visitor whose network drops moves between these lines, and must keep the page.
   if (config?.publicAnonAccessEnabled) {
-    return <PortalShell publicConfig={config} />
+    return <PortalShell key={seen.changes} publicConfig={config} />
   }
 
   // `expired` is the lapsed-SSO-session case separated above (needsInteractiveLogin) — presented

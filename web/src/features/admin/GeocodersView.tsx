@@ -409,7 +409,7 @@ export default function GeocodersView() {
               {form.type === 'arcgis' && (
                 <div className="sign-form__field">
                   <span>Token (optional — for a secured service)</span>
-                  {editingRow?.hasToken && !form.clearToken && !form.replacingToken ? (
+                  {editingRow?.hasToken && !form.clearToken && !form.replacingToken && !form.token && form.url.trim() === editingRow.url ? (
                     <p>
                       <span className="sa-badge sa-badge--on">
                         Token set{editingRow.tokenHint ? ` (…${editingRow.tokenHint})` : ''}
@@ -456,6 +456,18 @@ export default function GeocodersView() {
                       onChange={(e) => setForm({ ...form, token: e.target.value })}
                       placeholder="paste the service token"
                     />
+                  )}
+                  {editingRow?.hasToken && !form.clearToken && form.url.trim() !== editingRow.url && (
+                    <p className="sa__muted">
+                      Enter the token again, or remove it: you changed the address it is sent to.{' '}
+                      <button
+                        type="button"
+                        className="btn btn--sm btn--danger"
+                        onClick={() => setForm({ ...form, clearToken: true, token: '', replacingToken: false })}
+                      >
+                        Clear
+                      </button>
+                    </p>
                   )}
                   <p className="sa__muted">
                     Stored encrypted on the server and never shown again — only that a token is set

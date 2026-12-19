@@ -212,6 +212,11 @@ that backup is rehearsed too.
   tokens only in a header, by decision (QGIS and Pro never needed a URL token; a token in a URL
   leaks into browser history and proxy logs). On an editing-enabled public layer GeoLibre will offer
   the save, Talus refuses it with a 401, and nothing is written.
+- **Can we bring our ArcGIS web maps across?** Yes, one public web map at a time (**Catalog → Import
+  an ArcGIS web map**). The layers arrive in order as live references to the services they already
+  use, and any feature layer can be copied into Talus with its single-symbol, unique-value or
+  number-range colors. A report lists everything that did not come across, such as Arcade
+  expressions, layer groups and vector tile layers. Dashboards, story maps and apps are still rebuilt.
 - **Dashboards, scheduled reports, story maps?** Yes — all three are Talus+ modules: operational
   dashboards (indicators, charts, filtered map widgets with cross-filtering), scheduled and
   per-feature PDF reports with delivery to email or webhook targets, and story maps. The
@@ -258,7 +263,8 @@ yet field-tested).** "Why isn't my service working?" The Helper reads a **snapsh
 assembles from what it already records: live checks of the database, sign-in, permissions,
 storage and the backup destination; the last ~200 warnings and errors; recent administrative
 actions; backup, maintenance and migration state; license status. **You see the snapshot before
-it is sent, section by section, and choose what goes.** The answer is a diagnosis, the steps
+it is sent, section by section, and choose what goes.** (It is put together again at the moment of
+sending, so a log line written in between can differ.) The answer is a diagnosis, the steps
 *you* perform (from the runbooks), and a support summary carrying the request id.
 
 **Where does it run? What leaves my server?** Your portal talks to a small service Talus GIS LLC

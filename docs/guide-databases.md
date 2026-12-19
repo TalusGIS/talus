@@ -61,7 +61,8 @@ columns in a view. Binary and geometry columns are skipped, and the column list 
    never shown in a failure message.
 
 To change a connection, choose **Edit**. A saved password shows as **Password set**; choose **Replace** to enter a new one
-or **Clear** to remove it.
+or **Clear** to remove it. If you change the database type, server, port, encryption or CA bundle, enter the password
+again: Talus does not send a saved password to a server it was not entered for.
 
 ## Create a pull
 
@@ -91,7 +92,8 @@ or **Clear** to remove it.
 The **Pulls** list shows each pull's source, column count, schedule, and **Last run**.
 
 - A finished run reads, for example, *"12 added, 3 changed, 1 removed, 410 unchanged"*. A run that found nothing new
-  reads *"nothing to copy"*. Rows the copy could not accept are counted as *"refused"*.
+  reads *"nothing to copy"*. Rows the copy could not accept are counted as *"refused"*. If a row already in the copy
+  changes to something Talus can't accept, it leaves the copy until the source is corrected.
 - Only rows that changed are written. A changed row keeps its Talus identity, so relates and selections survive a refresh.
 - While a run is in progress the row reads *"queued"* or *"running"* with a row count, and offers **Cancel**. A canceled
   run reads *"canceled — last good copy kept"*.

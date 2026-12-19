@@ -224,7 +224,7 @@ the original is your way back if a field type or a projection did not arrive as 
   plus the PostgreSQL volumes. `docker volume ls` shows them.
 - **`talus-summary.txt`** — the addresses and how to sign in, as the setup printed them.
   No secrets in it.
-- **Which flags did I install with?** — `grep TALUS_INSTALL_MODE .env`. (The setup runs the
+- **Which flags did I install with?** — `sudo grep TALUS_INSTALL_MODE .env`. (The setup runs the
   installer for you; an upgrade re-runs it with these flags — `docs/upgrade-runbook.md`.)
 
 ## 8. If something goes wrong
@@ -240,16 +240,23 @@ the original is your way back if a field type or a projection did not arrive as 
 - **Running the setup again never changes an existing administrator account**: not its password, role,
   email or name. If you made `admin` a non-administrator on purpose, it stays that way, and the run says so.
   To make it an administrator again, use **Admin → Users**, or run the setup with `TALUS_RESTORE_ADMIN_ROLE=1`.
+- **If you removed `admin`, neither the setup nor an upgrade makes it again.** The run says so, and says whether
+  anybody can still sign in as an administrator.
+- **Nobody can sign in as an administrator?** Make one, from the install directory, with a sign-in name nobody here has
+  had (`admin2` is an example). The password is shown once:
+  ```
+  sudo env TALUS_RESTORE_ADMIN_ROLE=1 ADMIN_USERNAME=admin2 scripts/create-initial-admin.sh
+  ```
 - **Log in button does nothing** → the second certificate warning, §5.
 - **Ports 80/443 already taken** (or 8443, on an install without a DNS name) → nothing checks this
   beforehand. The install stops near its end, when the edge starts, with Docker's error naming the
   port. Free the port and run `scripts/talus-setup.sh` again (§4).
 - **A pull fails** → the message names the image and cause; fix it and run
   `scripts/talus-setup.sh` again (§4).
-- **The portal won't load, or a service shows unhealthy** → run `scripts/talus-doctor.sh` from the
+- **The portal won't load, or a service shows unhealthy** → run `sudo scripts/talus-doctor.sh` from the
   install directory. It changes nothing; it reads the services, the host's disk and clock, the edge,
   the certificate, the name, the database and the recent log, and prints one line per check with
-  what to do next on every FAIL. Then `docker compose ps`, `docker compose logs <service>` for the
+  what to do next on every FAIL. Then `sudo docker compose ps`, `sudo docker compose logs <service>` for the
   detail; re-running `scripts/talus-setup.sh` is safe (same answers; your account and data are kept).
 - **Stuck** → write to `support@talusgis.com` (`docs/support.md` says how support works); include the
   `talus-doctor.sh` report (it is already scrubbed of secrets) and `talus-summary.txt`.

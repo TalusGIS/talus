@@ -156,7 +156,7 @@ export default function SlotForm({
   // exactly as the field app evaluates it (the same model), and mirrored by the V104 trigger for requiredIf.
   const layout = applyFormRules(formConfig, fields, values)
   // Required-empty / constraint violations block save (the server also enforces both) — the model's rule.
-  const blockSave = blocksSave(fields, values, layout) || coordInvalid
+  const blockSave = blocksSave(fields, values, layout, initial?.props) || coordInvalid
 
   function setVal(key: string, v: Val): void {
     if (fields.some((f) => f.fieldKey === key && f.calcMode === 'on_create')) touched.current.add(key)
@@ -266,7 +266,7 @@ export default function SlotForm({
         const allOpts = f.dataType === 'coded' ? (domainValues[f.domainId ?? ''] ?? []) : []
         // Contingency (V077) + retired/forbidden current values: the model's rules (slotFormModel.ts).
         const { opts, pairInvalid, showRetired, parentField, parentVal } = codedState(f, values, domainValues, fields)
-        const err = fieldError(f, values[f.fieldKey] ?? '')
+        const err = fieldError(f, values[f.fieldKey] ?? '', initial?.props)
         return (
           <label key={f.id} className="sign-form__field">
             <span>

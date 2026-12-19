@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { useAuth } from 'react-oidc-context'
 import { ArrowLeft } from 'lucide-react'
@@ -13,13 +13,17 @@ import {
   fetchMyRasters,
   fetchMyWebMaps,
   fetchTransferTargets,
-  httpNote,
   removeGroupItem,
   removeGroupMember,
   transferGroup,
   updateGroup,
 } from '@/lib/api'
 import type { GroupContentItem, GroupDetail, ShareableItemType } from '@/lib/api'
+import ReadFailed from '@/components/ReadFailed'
+import { LatestRead } from '@/lib/latestRead'
+import { readFault } from '@/lib/readFault'
+
+import { groupEdit, type GroupForm } from './groupEdit'
 
 type Tab = 'overview' | 'members' | 'content'
 
@@ -32,49 +36,76 @@ type Tab = 'overview' | 'members' | 'content'
  */
 export default function GroupDetailView() {
   const { groupId = '' } = useParams()
+  // This route stays mounted when the address goes from one group to another. Keyed, each group starts
+  // clean: one group, or the answer to a slow read of it, is never shown as another.
+  return <GroupPage key={groupId} groupId={groupId} />
+}
+
+function GroupPage({ groupId }: { groupId: string }) {
   const auth = useAuth()
   const token = auth.user?.access_token ?? ''
   const navigate = useNavigate()
 
   const [group, setGroup] = useState<GroupDetail | null>(null)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<{ why: string; gone: boolean } | null>(null) // cleared by the next good read
   const [tab, setTab] = useState<Tab>('overview')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [reads] = useState(() => new LatestRead())
+
+  const here = useRef(true) // is this page still the one on the screen?
+  useEffect(() => {
+    here.current = true
+    return () => {
+      here.current = false
+    }
+  }, [])
 
   function refresh(): void {
+    const counts = reads.begin()
     fetchGroupDetail(groupId, token)
-      .then(setGroup)
-      .catch((e) =>
-        setLoadError(
-          e instanceof ApiError
-            ? e.status === 404
-              ? 'This group doesn’t exist, or you don’t have access to it.'
-              : `Couldn’t load the group (${httpNote(e)})`
-            : 'Couldn’t load the group',
-        ),
-      )
+      .then((g) => {
+        if (!counts()) return
+        setGroup(g)
+        setLoadError(null)
+      })
+      .catch((e) => {
+        if (!counts()) return
+        const gone = e instanceof ApiError && e.status === 404
+        // What was read of it goes too, or the next failure of another kind would show it again.
+        if (gone) setGroup(null)
+        setLoadError({ why: readFault(e), gone })
+      })
+  }
+  function retry(): void {
+    setLoadError(null)
+    refresh()
   }
   useEffect(() => {
     refresh()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, groupId])
 
-  /** Run a mutation, surface errors, refresh on success. */
-  async function run(fn: () => Promise<unknown>): Promise<void> {
+  /** Run a mutation, surface errors, refresh on success. Never throws: it answers whether the change was
+   *  made, and a caller that closes a form or leaves the page must ask, or a refusal looks like success. */
+  async function run(fn: () => Promise<unknown>): Promise<boolean> {
     setBusy(true)
     setError(null)
     try {
       await fn()
       refresh()
+      return true
     } catch (e) {
       setError(e instanceof ApiError ? e.message : 'Action failed')
+      return false
     } finally {
       setBusy(false)
     }
   }
 
-  if (loadError !== null)
+  // A group that is gone, or no longer open to this person, takes the page: there is nothing left to
+  // edit. Any other failure keeps a group already read on the screen, with whatever is being typed.
+  if (loadError !== null && (loadError.gone || group === null))
     return (
       <div className="page">
         <p>
@@ -83,7 +114,11 @@ export default function GroupDetailView() {
             Groups
           </Link>
         </p>
-        <p className="sign-form__error">{loadError}</p>
+        {loadError.gone ? (
+          <p className="sign-form__error">This group doesn’t exist, or you don’t have access to it.</p>
+        ) : (
+          <ReadFailed what="This group" why={loadError.why} onRetry={retry} />
+        )}
       </div>
     )
   if (group === null) return <div className="page"><p className="modal__muted">Loading…</p></div>
@@ -126,10 +161,11 @@ export default function GroupDetailView() {
         ))}
       </div>
 
+      {loadError !== null && <ReadFailed what="This group" why={loadError.why} stale onRetry={retry} />}
       {error !== null && <p className="sign-form__error">{error}</p>}
 
       {tab === 'overview' && (
-        <OverviewTab group={group} canManage={canManage} busy={busy} token={token} run={run} onDeleted={() => navigate('/groups')} />
+        <OverviewTab group={group} canManage={canManage} busy={busy} token={token} run={run} onDeleted={() => { if (here.current) navigate('/groups') }} />
       )}
       {tab === 'members' && (
         <MembersTab group={group} canManage={canManage} busy={busy} token={token} run={run} />
@@ -147,13 +183,26 @@ function OverviewTab({
   group, canManage, busy, token, run, onDeleted,
 }: {
   group: GroupDetail; canManage: boolean; busy: boolean; token: string
-  run: (fn: () => Promise<unknown>) => Promise<void>; onDeleted: () => void
+  run: (fn: () => Promise<unknown>) => Promise<boolean>; onDeleted: () => void
 }) {
-  const [editing, setEditing] = useState(false)
-  const [name, setName] = useState(group.displayName)
-  const [summary, setSummary] = useState(group.summary ?? '')
-  const [protect, setProtect] = useState(group.deleteProtected)
+  const [opened, setOpened] = useState<GroupForm | null>(null) // what the form was opened with; null = closed
+  const editing = opened !== null
+  const [name, setName] = useState('')
+  const [summary, setSummary] = useState('')
+  const [protect, setProtect] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+
+  function edit(): void {
+    const form = { name: group.displayName, summary: group.summary ?? '', protect: group.deleteProtected }
+    setName(form.name)
+    setSummary(form.summary)
+    setProtect(form.protect)
+    setOpened(form)
+  }
+  async function save(): Promise<void> {
+    const patch = opened && groupEdit(opened, { name, summary, protect })
+    if (patch === null || (await run(() => updateGroup(group.groupId, patch, token)))) setOpened(null)
+  }
 
   return (
     <section className="modal__section">
@@ -181,10 +230,10 @@ function OverviewTab({
           </label>
           <div className="sign-form__actions">
             <button type="button" className="btn btn--sm" disabled={busy || name.trim() === ''}
-              onClick={() => void run(() => updateGroup(group.groupId, { displayName: name.trim(), summary: summary.trim(), deleteProtected: protect }, token)).then(() => setEditing(false))}>
+              onClick={() => void save()}>
               {busy ? 'Saving…' : 'Save'}
             </button>
-            <button type="button" className="btn btn--ghost btn--sm" onClick={() => setEditing(false)}>Cancel</button>
+            <button type="button" className="btn btn--ghost btn--sm" onClick={() => setOpened(null)}>Cancel</button>
           </div>
         </>
       )}
@@ -192,7 +241,7 @@ function OverviewTab({
       {canManage && !editing && (
         <div className="sign-form__actions" style={{ marginTop: '1rem' }}>
           {!group.system && (
-            <button type="button" className="btn btn--sm" onClick={() => { setName(group.displayName); setSummary(group.summary ?? ''); setProtect(group.deleteProtected); setEditing(true) }}>
+            <button type="button" className="btn btn--sm" onClick={edit}>
               Edit details
             </button>
           )}
@@ -207,7 +256,7 @@ function OverviewTab({
             <>
               <span className="modal__muted">Delete this group? Members lose access to its shared content.</span>
               <button type="button" className="btn btn--danger btn--sm" disabled={busy}
-                onClick={() => void run(() => deleteGroup(group.groupId, token)).then(onDeleted)}>
+                onClick={() => void run(() => deleteGroup(group.groupId, token)).then((deleted) => { if (deleted) onDeleted() })}>
                 {busy ? 'Deleting…' : 'Confirm delete'}
               </button>
               <button type="button" className="btn btn--ghost btn--sm" onClick={() => setConfirmDelete(false)}>Cancel</button>
@@ -226,16 +275,18 @@ function MembersTab({
   group, canManage, busy, token, run,
 }: {
   group: GroupDetail; canManage: boolean; busy: boolean; token: string
-  run: (fn: () => Promise<unknown>) => Promise<void>
+  run: (fn: () => Promise<unknown>) => Promise<boolean>
 }) {
   const [adding, setAdding] = useState(false)
   const [candidates, setCandidates] = useState<{ id: string; display_name: string }[] | null>(null)
+  const [unread, setUnread] = useState<string | null>(null) // why the people could not be read
   const memberIds = useMemo(() => new Set(group.members.map((m) => m.userId)), [group.members])
 
   function openAdd(): void {
     setAdding(true)
+    setUnread(null)
     if (candidates === null)
-      fetchTransferTargets(token).then(setCandidates).catch(() => setCandidates([]))
+      fetchTransferTargets(token).then(setCandidates).catch((e) => setUnread(readFault(e)))
   }
   const addable = (candidates ?? []).filter((c) => !memberIds.has(c.id))
 
@@ -272,7 +323,11 @@ function MembersTab({
           <div style={{ marginTop: '0.75rem' }}>
             <h4 className="modal__section-title">Add a member</h4>
             {candidates === null ? (
-              <p className="modal__muted">Loading users…</p>
+              unread !== null ? (
+                <ReadFailed what="The list of people" why={unread} onRetry={openAdd} />
+              ) : (
+                <p className="modal__muted">Loading users…</p>
+              )
             ) : addable.length === 0 ? (
               <p className="modal__muted">Everyone is already a member.</p>
             ) : (
@@ -313,11 +368,12 @@ function ContentTab({
   group, canManage, busy, token, run,
 }: {
   group: GroupDetail; canManage: boolean; busy: boolean; token: string
-  run: (fn: () => Promise<unknown>) => Promise<void>
+  run: (fn: () => Promise<unknown>) => Promise<boolean>
 }) {
   const isContributor = group.myRole !== null // member, owner, or admin
   const [adding, setAdding] = useState(false)
   const [myItems, setMyItems] = useState<PickItem[] | null>(null)
+  const [unread, setUnread] = useState<string | null>(null) // why a part of them could not be read
 
   const sharedIds = useMemo(() => {
     const s = new Set<string>()
@@ -329,12 +385,18 @@ function ContentTab({
 
   function openAdd(): void {
     setAdding(true)
-    if (myItems !== null) return
-    Promise.all([
-      fetchMyLayers(token).then((r) => r.layers.filter((l) => l.owner).map((l): PickItem => ({ itemType: 'layer', id: l.id, title: l.displayName ?? l.id }))).catch(() => []),
-      fetchMyWebMaps(token).then((r) => r.owned.map((m): PickItem => ({ itemType: 'web_map', id: m.id, title: m.title }))).catch(() => []),
-      fetchMyRasters(token).then((r) => r.owned.map((rs): PickItem => ({ itemType: 'raster', id: rs.id, title: rs.title }))).catch(() => []),
-    ]).then((lists) => setMyItems(lists.flat()))
+    if (myItems !== null && unread === null) return
+    setUnread(null)
+    setMyItems(null)
+    void Promise.allSettled([
+      fetchMyLayers(token).then((r) => r.layers.filter((l) => l.owner).map((l): PickItem => ({ itemType: 'layer', id: l.id, title: l.displayName ?? l.id }))),
+      fetchMyWebMaps(token).then((r) => r.owned.map((m): PickItem => ({ itemType: 'web_map', id: m.id, title: m.title }))),
+      fetchMyRasters(token).then((r) => r.owned.map((rs): PickItem => ({ itemType: 'raster', id: rs.id, title: rs.title }))),
+    ]).then((lists) => {
+      const failed = lists.find((l) => l.status === 'rejected')
+      setUnread(failed ? readFault(failed.reason) : null)
+      setMyItems(lists.flatMap((l) => (l.status === 'fulfilled' ? l.value : [])))
+    })
   }
   const addable = (myItems ?? []).filter((i) => !sharedIds.has(`${i.itemType}:${i.id}`))
 
@@ -350,10 +412,11 @@ function ContentTab({
         adding ? (
           <div style={{ marginTop: '0.75rem' }}>
             <h4 className="modal__section-title">Add an item you own</h4>
+            {unread !== null && <ReadFailed what="Some of your items" why={unread} onRetry={openAdd} />}
             {myItems === null ? (
               <p className="modal__muted">Loading your items…</p>
             ) : addable.length === 0 ? (
-              <p className="modal__muted">You have no other items to add.</p>
+              unread === null && <p className="modal__muted">You have no other items to add.</p>
             ) : (
               <ul className="cf-fieldlist">
                 {addable.map((i) => (
@@ -391,7 +454,7 @@ function ContentList({
   label, items, kind, canManage, busy, token, groupId, run, showEdit = false,
 }: {
   label: string; items: GroupContentItem[]; kind: ShareableItemType; canManage: boolean
-  busy: boolean; token: string; groupId: string; run: (fn: () => Promise<unknown>) => Promise<void>
+  busy: boolean; token: string; groupId: string; run: (fn: () => Promise<unknown>) => Promise<boolean>
   showEdit?: boolean
 }) {
   if (items.length === 0) return null

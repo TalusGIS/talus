@@ -18,6 +18,7 @@ import { GeometryIcon } from '@/features/catalog/ItemTypeIcons'
 import { ApiError, httpNote, searchFeatures } from '@/lib/api'
 import type { FeatureSearchResult, GeometryType } from '@/lib/api'
 import CloseButton from '@/components/CloseButton'
+import { temporalText } from '@/lib/formatTemporal'
 
 
 const DEBOUNCE_MS = 300
@@ -32,7 +33,8 @@ function pickLabel(r: FeatureSearchResult, layer: LocateLayer | undefined): stri
   const tf = layer?.titleField
   if (tf && r.properties) {
     const v = r.properties[tf]
-    if (v != null && String(v).trim()) return String(v).trim()
+    // A reference layer titled by a date reads as one here too, as in its pop-up.
+    if (v != null && String(v).trim()) return (layer?.external && temporalText(v)) || String(v).trim()
   }
   return r.label || `#${r.id.slice(0, 8)}`
 }

@@ -24,6 +24,7 @@ from ..authz import public_object_allowed, require_view_or_public, view_allowed
 from ..config import settings
 from ..db import get_db
 from ..models.user import User
+from ..upstream_client import UpstreamClient
 
 log = structlog.get_logger(__name__)
 
@@ -43,6 +44,9 @@ _TILE_CACHE_CONTROL = "no-cache"
 # and a short browser/CDN cache sharply cuts anonymous tile load + cost.
 _PUBLIC_TILE_CACHE_CONTROL = "public, max-age=60"
 _UPSTREAM_TIMEOUT = httpx.Timeout(10.0)
+# One client for every tile. pg_tileserv hangs up on a connection left idle for one second, so one is
+# kept for half of that.
+_tileserv = UpstreamClient(timeout=_UPSTREAM_TIMEOUT, keep_idle=0.5)
 
 
 async def _proxy_tile(
@@ -60,8 +64,7 @@ async def _proxy_tile(
     cache_control = _PUBLIC_TILE_CACHE_CONTROL if anon else _TILE_CACHE_CONTROL
     url = f"{settings.tileserv_url}/{layer}/{z}/{x}/{y}.pbf"
     try:
-        async with httpx.AsyncClient(timeout=_UPSTREAM_TIMEOUT) as client:
-            upstream = await client.get(url, params=params)
+        upstream = await _tileserv.get().get(url, params=params)
     except httpx.HTTPError as exc:
         # pg_tileserv unreachable/timed out — this 502 stands in for the absent
         # pg_tileserv healthcheck (see docker-compose.yml).

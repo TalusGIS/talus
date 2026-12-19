@@ -44,7 +44,8 @@ _JOB_COLUMNS = (
     "id, scope, status, include_rasters, cancel_requested, estimate_bytes, layers_total, layers_done, "
     "rows_written, files_written, archive_name, archive_bytes, archive_sha256, warnings, error, created_by, "
     "created_at, started_at, finished_at, updated_at, expires_at, removed_at, removed_because, "
-    "download_count, last_downloaded_at"
+    "download_count, last_downloaded_at, "
+    "(status = 'completed' AND expires_at <= now()) AS past_its_time"
 )
 
 
@@ -170,8 +171,12 @@ def check_space(estimate_total: int) -> tuple[int, int]:
 # -- the job's row ---------------------------------------------------------------------------------
 
 def _job(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    """A job as every caller sees it. An archive past its time reads as removed from that moment, so
+    that nothing offers it or hands it over, even if its file has not been cleared yet."""
     if row is None:
         return None
+    if row.pop("past_its_time"):
+        row["status"], row["removed_because"] = "removed", "expired"
     row["id"] = str(row["id"])
     row["created_by"] = str(row["created_by"])
     return row
@@ -212,7 +217,8 @@ async def latest_job(conn: AsyncConnection) -> dict[str, Any] | None:
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             f"SELECT {_JOB_COLUMNS} FROM platform.export_jobs WHERE scope = 'everything' "
-            "ORDER BY (status IN ('pending', 'running')) DESC, (status = 'completed') DESC, created_at DESC LIMIT 1"
+            "ORDER BY (status IN ('pending', 'running')) DESC, (status = 'completed' AND expires_at > now()) DESC, "
+            "created_at DESC LIMIT 1"
         )
         return _job(await cur.fetchone())
 
@@ -283,18 +289,23 @@ async def finish_job(
     conn: AsyncConnection, job_id: str, *, status: str, error: str | None = None,
     archive_name: str | None = None, archive_bytes: int | None = None, archive_sha256: str | None = None,
     warnings: list[str] | None = None,
-) -> None:
-    """Record how a job ended. A completed job gets the time its archive will be removed. Commits."""
+) -> bool:
+    """Record how a job ended. A completed job gets the time its archive will be removed. A job that
+    was asked to stop is never recorded as completed: the answer is then False and the row is
+    unchanged. One statement does both, so no request to stop can fall between a look at the request
+    and the record. Commits."""
     async with conn.cursor() as cur:
         await cur.execute(
             "UPDATE platform.export_jobs SET status = %s, error = %s, archive_name = %s, archive_bytes = %s, "
             "  archive_sha256 = %s, warnings = %s, finished_at = now(), updated_at = now(), "
             "  expires_at = CASE WHEN %s = 'completed' THEN now() + make_interval(days => %s) END "
-            "WHERE id = %s",
+            "WHERE id = %s AND NOT (%s = 'completed' AND cancel_requested)",
             (status, (error or None) and error[:500], archive_name, archive_bytes, archive_sha256,
-             Jsonb((warnings or [])[:_MAX_WARNINGS]), status, settings.export_retention_days, job_id),
+             Jsonb((warnings or [])[:_MAX_WARNINGS]), status, settings.export_retention_days, job_id, status),
         )
+        recorded = cur.rowcount == 1
     await conn.commit()
+    return recorded
 
 
 async def mark_removed(conn: AsyncConnection, job_id: str, because: str) -> bool:
@@ -408,14 +419,14 @@ async def note_download(conn: AsyncConnection, job_id: str) -> None:
 
 async def mint_ticket(conn: AsyncConnection, job_id: str, *, actor: UUID | str) -> str | None:
     """A one-use link to a completed job's archive, good for TICKET_SECONDS. Returns the ticket, or
-    None when the job has no archive. The ticket is 32 random bytes; only its SHA-256 is stored, so
+    None when the job has no archive or the archive is past its time. The ticket is 32 random bytes; only its SHA-256 is stored, so
     nothing in the database can be turned back into a working link. Commits."""
     ticket = secrets.token_urlsafe(32)
     async with conn.cursor() as cur:
         await cur.execute(
             "INSERT INTO platform.export_download_tickets (ticket_hash, job_id, minted_by, expires_at) "
             "SELECT %s, id, %s, now() + make_interval(secs => %s) FROM platform.export_jobs "
-            "WHERE id = %s AND scope = 'everything' AND status = 'completed'",
+            "WHERE id = %s AND scope = 'everything' AND status = 'completed' AND expires_at > now()",
             (hashlib.sha256(ticket.encode()).digest(), str(actor), TICKET_SECONDS, job_id),
         )
         made = cur.rowcount == 1
@@ -426,8 +437,8 @@ async def mint_ticket(conn: AsyncConnection, job_id: str, *, actor: UUID | str) 
 async def redeem_ticket(conn: AsyncConnection, ticket: str) -> dict[str, Any] | None:
     """The job a ticket opens, or None. A ticket opens its job once: the statement that finds it
     also marks it used, so of two requests carrying the same ticket only one gets an answer. A
-    ticket that is unknown, used, past its time, or whose archive has since been removed, all give
-    the same None. Commits."""
+    ticket that is unknown, used, past its time, or whose archive has since been removed or is past its
+    own time, all give the same None. Commits."""
     if not isinstance(ticket, str) or not _TICKET_SHAPE.fullmatch(ticket):
         return None
     async with conn.cursor(row_factory=dict_row) as cur:
@@ -435,7 +446,7 @@ async def redeem_ticket(conn: AsyncConnection, ticket: str) -> dict[str, Any] | 
             "UPDATE platform.export_download_tickets t SET used_at = now() "
             "FROM platform.export_jobs j "
             "WHERE t.ticket_hash = %s AND t.used_at IS NULL AND t.expires_at > now() "
-            "  AND j.id = t.job_id AND j.status = 'completed' "
+            "  AND j.id = t.job_id AND j.status = 'completed' AND j.expires_at > now() "
             "RETURNING j.id::text AS id, j.archive_name, j.archive_bytes, t.minted_by::text AS minted_by",
             (hashlib.sha256(ticket.encode()).digest(),),
         )

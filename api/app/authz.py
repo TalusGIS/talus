@@ -33,6 +33,7 @@ from .config import settings
 from .db import get_db
 from .models.user import User
 from .public_sharing import public_sharing_enabled
+from .upstream_client import UpstreamClient
 
 log = structlog.get_logger(__name__)
 
@@ -45,6 +46,10 @@ _EDIT_ROLES = frozenset({"talus-data-editor", "talus-publisher", "talus-admin"})
 _PUBLISH_ROLES = frozenset({"talus-publisher", "talus-admin"})
 
 _OPENFGA_TIMEOUT = httpx.Timeout(5.0)
+# One client for every question. OpenFGA holds an idle connection open for well over a minute. After
+# it restarts, a connection it closed is replaced before it is used; a question caught as one closes
+# is refused, as it is while the service is down.
+_openfga = UpstreamClient(timeout=_OPENFGA_TIMEOUT, keep_idle=5.0)
 
 # Release reads every tuple on an object then deletes them in batches (decision-11 §Q4).
 # Page size for the paginated Read; batch size for deletes (kept <= the store's per-write
@@ -137,8 +142,7 @@ async def _openfga_check(
         },
     }
     try:
-        async with httpx.AsyncClient(timeout=_OPENFGA_TIMEOUT) as client:
-            resp = await client.post(url, json=body)
+        resp = await _openfga.get().post(url, json=body)
         resp.raise_for_status()
     except httpx.HTTPError as exc:
         log.warning(
@@ -155,7 +159,11 @@ async def _openfga_check(
     return bool(resp.json().get("allowed", False))
 
 
-async def _openfga_write(tuples: list[tuple[str, str, str]]) -> None:
+class AlreadyThere(Exception):
+    """Something in a write is there already, so nothing of the write was made (`_openfga_write`, `new_only`)."""
+
+
+async def _openfga_write(tuples: list[tuple[str, str, str]], *, new_only: bool = False) -> None:
     """Write relationship tuples to OpenFGA. Each item is (user, relation, object),
     e.g. ("user:<sub>", "owner", "layer:<id>"). Body shape mirrors
     scripts/seed-county-boundary-tuples.sh.
@@ -163,7 +171,9 @@ async def _openfga_write(tuples: list[tuple[str, str, str]]) -> None:
     Fails CLOSED, same discipline as _openfga_check: any transport/HTTP error becomes
     a 503, never a silent success — the caller must not proceed as if access was
     granted. An "already exists" rejection is idempotent SUCCESS (re-claim / re-run),
-    so it returns normally.
+    so it returns normally. The service takes a write whole or not at all, so the other
+    tuples of such a write are NOT written: a caller that has to know asks for `new_only`
+    and gets AlreadyThere instead.
     """
     if not settings.openfga_store_id or not settings.openfga_model_id:
         log.error("openfga_unconfigured", store=bool(settings.openfga_store_id))
@@ -181,14 +191,15 @@ async def _openfga_write(tuples: list[tuple[str, str, str]]) -> None:
         },
     }
     try:
-        async with httpx.AsyncClient(timeout=_OPENFGA_TIMEOUT) as client:
-            resp = await client.post(url, json=body)
+        resp = await _openfga.get().post(url, json=body)
         resp.raise_for_status()
     except httpx.HTTPStatusError as exc:
         # OpenFGA returns 400 when a tuple already exists; that is idempotent success,
         # not a failure (mirrors the seed script's "already exists" -> skip).
         if "already exists" in exc.response.text.lower():
             log.info("openfga_write_exists", count=len(tuples))
+            if new_only:
+                raise AlreadyThere from exc
             return
         log.warning(
             "openfga_write_rejected",
@@ -233,23 +244,22 @@ async def _openfga_read_object_tuples(object_id: str) -> list[tuple[str, str, st
     found: list[tuple[str, str, str]] = []
     continuation = ""
     try:
-        async with httpx.AsyncClient(timeout=_OPENFGA_TIMEOUT) as client:
-            while True:
-                body: dict[str, Any] = {
-                    "tuple_key": {"object": object_id},
-                    "page_size": _OPENFGA_READ_PAGE_SIZE,
-                }
-                if continuation:
-                    body["continuation_token"] = continuation
-                resp = await client.post(url, json=body)
-                resp.raise_for_status()
-                data = resp.json()
-                for t in data.get("tuples", []):
-                    key = t.get("key") or {}
-                    found.append((key["user"], key["relation"], key["object"]))
-                continuation = data.get("continuation_token") or ""
-                if not continuation:
-                    break
+        while True:
+            body: dict[str, Any] = {
+                "tuple_key": {"object": object_id},
+                "page_size": _OPENFGA_READ_PAGE_SIZE,
+            }
+            if continuation:
+                body["continuation_token"] = continuation
+            resp = await _openfga.get().post(url, json=body)
+            resp.raise_for_status()
+            data = resp.json()
+            for t in data.get("tuples", []):
+                key = t.get("key") or {}
+                found.append((key["user"], key["relation"], key["object"]))
+            continuation = data.get("continuation_token") or ""
+            if not continuation:
+                break
     except httpx.HTTPError as exc:
         log.warning(
             "openfga_unreachable",
@@ -287,28 +297,27 @@ async def _openfga_read_user_groups(user_id: UUID) -> list[str]:
     slugs: list[str] = []
     continuation = ""
     try:
-        async with httpx.AsyncClient(timeout=_OPENFGA_TIMEOUT) as client:
-            while True:
-                body: dict[str, Any] = {
-                    "tuple_key": {
-                        "user": f"user:{user_id}",
-                        "relation": "member",
-                        "object": prefix,
-                    },
-                    "page_size": _OPENFGA_READ_PAGE_SIZE,
-                }
-                if continuation:
-                    body["continuation_token"] = continuation
-                resp = await client.post(url, json=body)
-                resp.raise_for_status()
-                data = resp.json()
-                for t in data.get("tuples", []):
-                    obj = (t.get("key") or {}).get("object", "")
-                    if obj.startswith(prefix):
-                        slugs.append(obj[len(prefix):])
-                continuation = data.get("continuation_token") or ""
-                if not continuation:
-                    break
+        while True:
+            body: dict[str, Any] = {
+                "tuple_key": {
+                    "user": f"user:{user_id}",
+                    "relation": "member",
+                    "object": prefix,
+                },
+                "page_size": _OPENFGA_READ_PAGE_SIZE,
+            }
+            if continuation:
+                body["continuation_token"] = continuation
+            resp = await _openfga.get().post(url, json=body)
+            resp.raise_for_status()
+            data = resp.json()
+            for t in data.get("tuples", []):
+                obj = (t.get("key") or {}).get("object", "")
+                if obj.startswith(prefix):
+                    slugs.append(obj[len(prefix):])
+            continuation = data.get("continuation_token") or ""
+            if not continuation:
+                break
     except httpx.HTTPError as exc:
         log.warning(
             "openfga_unreachable",
@@ -362,28 +371,27 @@ async def _objects_shared_with_group(group_slug: str, object_type: str) -> list[
     ids: list[str] = []
     continuation = ""
     try:
-        async with httpx.AsyncClient(timeout=_OPENFGA_TIMEOUT) as client:
-            while True:
-                body: dict[str, Any] = {
-                    "tuple_key": {
-                        "user": f"group:{group_slug}",
-                        "relation": "shared_group",
-                        "object": prefix,
-                    },
-                    "page_size": _OPENFGA_READ_PAGE_SIZE,
-                }
-                if continuation:
-                    body["continuation_token"] = continuation
-                resp = await client.post(url, json=body)
-                resp.raise_for_status()
-                data = resp.json()
-                for t in data.get("tuples", []):
-                    obj = (t.get("key") or {}).get("object", "")
-                    if obj.startswith(prefix):
-                        ids.append(obj[len(prefix):])
-                continuation = data.get("continuation_token") or ""
-                if not continuation:
-                    break
+        while True:
+            body: dict[str, Any] = {
+                "tuple_key": {
+                    "user": f"group:{group_slug}",
+                    "relation": "shared_group",
+                    "object": prefix,
+                },
+                "page_size": _OPENFGA_READ_PAGE_SIZE,
+            }
+            if continuation:
+                body["continuation_token"] = continuation
+            resp = await _openfga.get().post(url, json=body)
+            resp.raise_for_status()
+            data = resp.json()
+            for t in data.get("tuples", []):
+                obj = (t.get("key") or {}).get("object", "")
+                if obj.startswith(prefix):
+                    ids.append(obj[len(prefix):])
+            continuation = data.get("continuation_token") or ""
+            if not continuation:
+                break
     except httpx.HTTPError as exc:
         log.warning(
             "openfga_unreachable",
@@ -417,24 +425,23 @@ async def _public_shared_objects(object_type: str) -> list[str]:
     ids: list[str] = []
     continuation = ""
     try:
-        async with httpx.AsyncClient(timeout=_OPENFGA_TIMEOUT) as client:
-            while True:
-                body: dict[str, Any] = {
-                    "tuple_key": {"user": _PUBLIC_USER, "relation": "public_shared", "object": prefix},
-                    "page_size": _OPENFGA_READ_PAGE_SIZE,
-                }
-                if continuation:
-                    body["continuation_token"] = continuation
-                resp = await client.post(url, json=body)
-                resp.raise_for_status()
-                data = resp.json()
-                for t in data.get("tuples", []):
-                    obj = (t.get("key") or {}).get("object", "")
-                    if obj.startswith(prefix):
-                        ids.append(obj[len(prefix):])
-                continuation = data.get("continuation_token") or ""
-                if not continuation:
-                    break
+        while True:
+            body: dict[str, Any] = {
+                "tuple_key": {"user": _PUBLIC_USER, "relation": "public_shared", "object": prefix},
+                "page_size": _OPENFGA_READ_PAGE_SIZE,
+            }
+            if continuation:
+                body["continuation_token"] = continuation
+            resp = await _openfga.get().post(url, json=body)
+            resp.raise_for_status()
+            data = resp.json()
+            for t in data.get("tuples", []):
+                obj = (t.get("key") or {}).get("object", "")
+                if obj.startswith(prefix):
+                    ids.append(obj[len(prefix):])
+            continuation = data.get("continuation_token") or ""
+            if not continuation:
+                break
     except httpx.HTTPError as exc:
         log.warning(
             "openfga_unreachable", op="public_shared_objects", object_type=object_type,
@@ -466,37 +473,36 @@ async def _openfga_delete(tuples: list[tuple[str, str, str]]) -> None:
         )
     url = f"{settings.openfga_api_url}/stores/{settings.openfga_store_id}/write"
     try:
-        async with httpx.AsyncClient(timeout=_OPENFGA_TIMEOUT) as client:
-            for start in range(0, len(tuples), _OPENFGA_DELETE_BATCH):
-                batch = tuples[start : start + _OPENFGA_DELETE_BATCH]
-                # Each tuple of the batch is removed whether or not another is already gone: the service
-                # takes a write whole or not at all.
-                body = {
-                    "authorization_model_id": settings.openfga_model_id,
-                    "deletes": {
-                        "on_missing": "ignore",
-                        "tuple_keys": [
-                            {"user": u, "relation": r, "object": o}
-                            for (u, r, o) in batch
-                        ],
-                    },
-                }
-                resp = await client.post(url, json=body)
-                try:
-                    resp.raise_for_status()
-                except httpx.HTTPStatusError as exc:
-                    if "does not exist" in exc.response.text.lower():
-                        log.info("openfga_delete_absent", count=len(batch))
-                        continue
-                    log.warning(
-                        "openfga_delete_rejected",
-                        upstream_status=exc.response.status_code,
-                        detail=exc.response.text[:500],
-                    )
-                    raise HTTPException(
-                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                        detail="authorization service unavailable",
-                    ) from exc
+        for start in range(0, len(tuples), _OPENFGA_DELETE_BATCH):
+            batch = tuples[start : start + _OPENFGA_DELETE_BATCH]
+            # Each tuple of the batch is removed whether or not another is already gone: the service
+            # takes a write whole or not at all.
+            body = {
+                "authorization_model_id": settings.openfga_model_id,
+                "deletes": {
+                    "on_missing": "ignore",
+                    "tuple_keys": [
+                        {"user": u, "relation": r, "object": o}
+                        for (u, r, o) in batch
+                    ],
+                },
+            }
+            resp = await _openfga.get().post(url, json=body)
+            try:
+                resp.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                if "does not exist" in exc.response.text.lower():
+                    log.info("openfga_delete_absent", count=len(batch))
+                    continue
+                log.warning(
+                    "openfga_delete_rejected",
+                    upstream_status=exc.response.status_code,
+                    detail=exc.response.text[:500],
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="authorization service unavailable",
+                ) from exc
     except httpx.HTTPError as exc:
         log.warning(
             "openfga_unreachable",
@@ -537,8 +543,7 @@ async def _openfga_list_objects(
     }
     prefix = f"{object_type}:"
     try:
-        async with httpx.AsyncClient(timeout=_OPENFGA_TIMEOUT) as client:
-            resp = await client.post(url, json=body)
+        resp = await _openfga.get().post(url, json=body)
         resp.raise_for_status()
     except httpx.HTTPError as exc:
         log.warning(
@@ -768,8 +773,7 @@ async def _probe_openfga_resource(
     last_error: str | None = None
     for attempt in range(1, _BOOT_OPENFGA_RETRIES + 1):
         try:
-            async with httpx.AsyncClient(timeout=_OPENFGA_TIMEOUT) as client:
-                resp = await client.get(url)
+            resp = await _openfga.get().get(url)
         except httpx.HTTPError as exc:
             # Transient: OpenFGA not up yet / connection refused. Bounded retry.
             last_error = f"{exc.__class__.__name__}: {exc}"

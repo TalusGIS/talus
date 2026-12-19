@@ -17,9 +17,12 @@ import DeleteProtectionToggle from './DeleteProtectionToggle'
 import ManageTabs, { type ManageTab } from './ManageTabs'
 import MetadataSection from './MetadataSection'
 import SharingSection, { shareBadgeLevel } from './SharingSection'
+import { asShown, groupsOf, SHARING_MOVED, sharingMoved, tierOf, type StoredShares } from './sharesEdit'
 import TransferOwnershipSection from './TransferOwnershipSection'
 import UsedInSection from './UsedInSection'
 import CloseButton from '@/components/CloseButton'
+import ReadFailed from '@/components/ReadFailed'
+import { readFault } from '@/lib/readFault'
 
 /**
  * Manage dialog for a raster (V045+): the FULL four-tier sharing model (org/group/PUBLIC —
@@ -37,7 +40,8 @@ export default function ManageRasterDialog({
 }: {
   raster: RasterSummary
   accessToken: string
-  onSharesChange?: (level: ShareLevel) => void
+  /** null: it changed, and how it stands now is not known. */
+  onSharesChange?: (level: ShareLevel | null) => void
   onProtectionChange?: (value: boolean) => void
   onTransferred?: () => void
   onClose: () => void
@@ -55,6 +59,9 @@ export default function ManageRasterDialog({
   const [nonadminMayPublic, setNonadminMayPublic] = useState(false) // org policy
   const [nonadminMayTransfer, setNonadminMayTransfer] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [shared, setShared] = useState<StoredShares | null>(null) // the sharing as it stood when this dialog read it
+  const [loadError, setLoadError] = useState<string | null>(null) // why that read failed; cleared by the next good one
+  const [attempt, setAttempt] = useState(0) // raised by Try again
   const [saving, setSaving] = useState(false)
 
   const loadedFor = useRef<string | null>(null)
@@ -70,6 +77,10 @@ export default function ManageRasterDialog({
       .then(([shares, available, org, settings]) => {
         if (!active) return
         loadedFor.current = raster.id
+        setLoadError(null)
+        setShared(shares)
+        // the row's badge too: after something done on the Open Data tab this is the first full answer
+        onSharesChange?.(shareBadgeLevel(shares))
         // Broadest tier wins: public ⊃ organization ⊃ owner.
         setLevel(shares.publicAccess ? 'public' : shares.organizationOnly ? 'org' : 'owner')
         setSelected(new Set(shares.groups.map((g) => g.group_id)))
@@ -79,11 +90,12 @@ export default function ManageRasterDialog({
         setNonadminMayTransfer(org.nonadminCanTransferOwnership)
         setDownloadable(settings.downloadable)
       })
-      .catch((e) => active && setError(e instanceof ApiError ? e.message : String(e)))
+      .catch((e) => active && setLoadError(readFault(e)))
     return () => {
       active = false
     }
-  }, [raster.id, accessToken])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- onSharesChange only sets the row's badge
+  }, [raster.id, accessToken, attempt])
 
   async function toggleDownloadable(next: boolean): Promise<void> {
     setDlSaving(true)
@@ -114,19 +126,26 @@ export default function ManageRasterDialog({
     })
   }
 
+  function showSharing(shares: StoredShares): void {
+    setShared(shares)
+    setLevel(tierOf(shares))
+    setSelected(groupsOf(shares))
+  }
+
   async function save(): Promise<void> {
+    if (shared === null) return
     setSaving(true)
     setError(null)
     try {
-      const updated = await setRasterShares(
-        raster.id,
-        {
-          organizationOnly: level === 'org',
-          groups: [...selected],
-          publicAccess: level === 'public',
-        },
-        accessToken,
-      )
+      const now = await fetchRasterShares(raster.id, accessToken)
+      if (sharingMoved(shared, level, selected, now)) {
+        showSharing(now)
+        onSharesChange?.(shareBadgeLevel(now))
+        setError(SHARING_MOVED)
+        setSaving(false)
+        return
+      }
+      const updated = await setRasterShares(raster.id, asShown(level, selected), accessToken)
       // Patch the catalog row's badge live from the authoritative response.
       onSharesChange?.(shareBadgeLevel(updated))
       onClose()
@@ -135,6 +154,21 @@ export default function ManageRasterDialog({
       setSaving(false)
     }
   }
+
+  // What stands in the place of the sharing, and of whatever rests on it, until it has been read.
+  const unread =
+    loadError !== null ? (
+      <ReadFailed
+        what="The sharing"
+        why={loadError}
+        onRetry={() => {
+          setLoadError(null)
+          setAttempt((n) => n + 1)
+        }}
+      />
+    ) : (
+      <p className="modal__muted">Loading sharing…</p>
+    )
 
   return (
     <div className="modal__backdrop" role="presentation" onClick={onClose}>
@@ -155,12 +189,15 @@ export default function ManageRasterDialog({
         {tab === 'sharing' && (
           <>
             <section className="modal__section">
-              {groups === null && error === null ? (
-                <p className="modal__muted">Loading sharing…</p>
+              {/* No choices until the sharing has been read: shown without, they would be untrue. */}
+              {groups === null || shared === null ? (
+                unread
               ) : (
                 <SharingSection
                   itemNoun="raster"
-                  groups={groups ?? []}
+                  groups={groups}
+                  sharedWith={shared?.groups}
+                  busy={saving}
                   level={level}
                   onLevelChange={setLevel}
                   selected={selected}
@@ -180,7 +217,7 @@ export default function ManageRasterDialog({
                 type="button"
                 className="btn btn--sm"
                 onClick={() => void save()}
-                disabled={saving || groups === null}
+                disabled={saving || shared === null}
               >
                 {saving ? 'Saving…' : 'Save'}
               </button>
@@ -200,13 +237,22 @@ export default function ManageRasterDialog({
         )}
 
         {/* Open Data — the governed raster publish (raster-public slice). */}
-        {tab === 'opendata' && (
+        {tab === 'opendata' && groups === null && unread}
+        {tab === 'opendata' && groups !== null && (
           <CurateSection
             layerId={raster.id}
             itemKind="raster"
             accessToken={accessToken}
             publicEnabled={publicEnabled}
             onGoToMetadata={() => setTab('metadata')}
+            // what the Sharing tab holds is no longer so: publishing makes the item public
+            onCuratedChange={(now) => {
+              // the row's badge at once, as the dialog may be closed before the read below; not known: no badge, not the old one
+              if (now === null || now.public) onSharesChange?.(now === null ? null : 'public')
+              loadedFor.current = null
+              setShared(null) // no choices there until it has been read again
+              setAttempt((n) => n + 1)
+            }}
           />
         )}
 

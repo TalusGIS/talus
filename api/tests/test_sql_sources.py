@@ -11,7 +11,8 @@ No live source, no stack. What is proven here:
      and a key that was not pulled;
   5. driver errors are translated to fixed sentences — the driver's text (with addresses, banners,
      paths) never crosses;
-  6. request models: hosts, ports, time zones, CA bundles.
+  6. request models: hosts, ports, time zones, CA bundles;
+  12. a pull made from somebody else's connection, whose id travels in the body, is refused as "not found".
 
 Run:   cd api && python -m pytest tests/test_sql_sources.py -q
 """
@@ -21,9 +22,11 @@ import asyncio
 import datetime as _dt
 import zoneinfo
 from decimal import Decimal
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
+from fastapi import HTTPException
 from pydantic import ValidationError
 
 from app.deps import _require_admin
@@ -602,3 +605,35 @@ def test_my_cleartext_auth_switch_is_refused():
         h.authenticate(None)
     assert exc.value.reason == "auth_refused" and "clear text" in str(exc.value)
 
+
+
+# ---------------------------------------------------------------------------------------------
+# 12. Somebody else's connection, named in the body
+# ---------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("exists", [True, False])
+def test_a_pull_from_somebody_elses_connection_is_refused_as_one_that_is_not_there(monkeypatch, exists):
+    """POST /sql-pulls takes the connection's id in what is sent, not in the address. The refusal comes before the
+    stored password is read or the source is opened, and reads the same whether or not the connection exists."""
+    owner, other = UUID(int=1), UUID(int=2)
+    theirs = SimpleNamespace(created_by=str(owner))
+    opened = []
+
+    async def row(_conn, _cid):
+        return theirs if exists else None
+
+    async def open_session(r):
+        opened.append(r)
+        raise d.SourceError("unreachable", "the database did not answer")
+    monkeypatch.setattr(svc, "get_connection_row", row)
+    monkeypatch.setattr(svc, "open_session", open_session)
+    body = svc.PullCreate.model_validate(
+        {"connectionId": str(UUID(int=3)), "schema": "public", "table": "bills", "columns": [{"name": "id"}], "name": "Bills"})
+
+    def ask(person):
+        with pytest.raises(HTTPException) as exc:
+            _run(router_mod.create_pull(body, conn=None, user=SimpleNamespace(id=person)))
+        return exc.value
+    refused = ask(other)
+    assert (refused.status_code, refused.detail) == (404, "connection not found") and opened == []
+    if exists:      # the owner is let through, as far as the database that does not answer
+        assert ask(owner).status_code != 404 and opened == [theirs]

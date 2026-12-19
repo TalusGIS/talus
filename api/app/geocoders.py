@@ -39,6 +39,10 @@ _MAX_URL = 2000
 _MAX_TOKEN = 2048  # generous for an ArcGIS token; a fence against absurd input, not a format check
 
 
+class TokenNeeded(ValueError):
+    """An edit would send the stored token to another address than the one it was entered for (router → 422)."""
+
+
 def _validate_url(v: str) -> str:
     """http/https only (decision §3 F4 — SSRF posture). Admin-trusted, so scheme-restrict + note it,
     no allowlist. Rejects file:/gopher:/etc. so the proxy can't be aimed at a non-HTTP target."""
@@ -145,7 +149,8 @@ class GeocoderWrite(BaseModel):
     localityFields: list[str] | None = None
     # WRITE-ONLY credential (decision-geocoder-token-locators §3 F2): `token` set/replaces the
     # stored secret; `clearToken` removes it; BOTH OMITTED on an edit = keep what's stored (a
-    # write-only field can't round-trip, so a full-replace PUT deliberately does NOT null it).
+    # write-only field can't round-trip, so a full-replace PUT deliberately does NOT null it), which is
+    # refused when the edit also changes `url`: the stored one is not sent to another address.
     token: str | None = None
     clearToken: bool = False
 
@@ -332,8 +337,9 @@ async def update_geocoder(
     raises MappingError (router → 422) and the whole edit rolls back."""
     # Token semantics (decision §3 F2 — write-only fields can't round-trip, so this PUT is
     # full-replace for everything EXCEPT the token): `token` set → replace; `clearToken` → clear;
-    # neither → keep what's stored. A type moving off arcgis force-clears (no other adapter speaks
-    # token=). Encrypt BEFORE any SQL (§3 F1 / T4); SecretKeyUnavailable → router 422.
+    # neither → keep what's stored, unless the address changes: the token is sent to that address, so
+    # it is asked for again. A type moving off arcgis force-clears (no other adapter speaks token=).
+    # Encrypt BEFORE any SQL (§3 F1 / T4); SecretKeyUnavailable → router 422.
     if body.token:
         token_set = "token_ciphertext = %s, token_hint = %s, "
         token_params: tuple = (encrypt_secret(body.token), body.token[-4:])
@@ -346,13 +352,15 @@ async def update_geocoder(
     async with conn.cursor() as cur:
         # The pre-edit mapping, to decide whether index work is needed at all (+ had_token for F6).
         await cur.execute(
-            "SELECT type, layer_id, address_fields, token_ciphertext IS NOT NULL, locality_fields "
-            "FROM platform.geocoders WHERE id = %s",
+            "SELECT type, layer_id, address_fields, token_ciphertext IS NOT NULL, locality_fields, url "
+            "FROM platform.geocoders WHERE id = %s FOR UPDATE",
             (gid,),
         )
         old = await cur.fetchone()
         if old is None:
             return None
+        if old[3] and not token_set and old[5] != body.url:
+            raise TokenNeeded("this changes the address the stored token is sent to, so the token must be entered again")
         await cur.execute(
             "UPDATE platform.geocoders SET "
             f"{token_set}"

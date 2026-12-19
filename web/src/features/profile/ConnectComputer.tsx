@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 
-import { apiOrigin, fetchOrgSettings } from '@/lib/api'
+import useAdvertisedBase from '@/components/useAdvertisedBase'
 import {
   buildProOgcFile,
   buildProWmtsFile,
@@ -74,20 +74,9 @@ function IconCrosshair() {
 }
 
 export default function ConnectComputerCard({ accessToken }: { accessToken: string }) {
-  const [advertised, setAdvertised] = useState<string | null>(null)
+  const { base, unset, notice } = useAdvertisedBase(accessToken)
   const [wcsUrlCopied, setWcsUrlCopied] = useState(false)
 
-  useEffect(() => {
-    let active = true
-    fetchOrgSettings(accessToken)
-      .then((s) => active && setAdvertised(s.advertisedBaseUrl))
-      .catch(() => active && setAdvertised(null))
-    return () => {
-      active = false
-    }
-  }, [accessToken])
-
-  const base = (advertised ?? apiOrigin()).replace(/\/+$/, '')
   const host = base.replace(/^https?:\/\//, '')
   // Windows-filename-safe host (Pro's own convention for its .ogc names: ':' → '_').
   const safeHost = host.replace(/[:/\\]/g, '_')
@@ -144,6 +133,7 @@ export default function ConnectComputerCard({ accessToken }: { accessToken: stri
 
   return (
     <>
+      {notice}
       <div className="connect-cards">
         <div className="connect-card">
           <div className="connect-card__head">
@@ -237,7 +227,7 @@ export default function ConnectComputerCard({ accessToken }: { accessToken: stri
         </span>
       </div>
 
-      {advertised === null && (
+      {unset && (
         <p className="connect-note" style={{ color: 'var(--text-subtle)' }}>
           <span className="connect-note__icon">
             <IconInfo />

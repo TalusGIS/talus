@@ -12,7 +12,6 @@ import {
   exportCustomFieldsCsv,
   exportCustomFieldsGpkg,
   getCustomDomain,
-  httpNote,
   importCustomFields,
   importEsriXmlFields,
   importGeopackageFields,
@@ -35,7 +34,10 @@ import type {
   SchemaImportResult,
   SchemaImportStatus,
 } from '@/lib/api'
+import ReadFailed from '@/components/ReadFailed'
 import { useIsPublisher } from '@/lib/auth/roles'
+import { LatestRead } from '@/lib/latestRead'
+import { readFault } from '@/lib/readFault'
 import { GNSS_BUNDLE, gnssBundleDrafts } from '@/lib/gnssBundle'
 import { inputTypeFor } from '@/features/map/slotFormModel'
 import FieldCalcEditor from '@/features/catalog/FieldCalcEditor'
@@ -417,6 +419,8 @@ function FieldContingencyEditor({
   field,
   siblings,
   accessToken,
+  attempt,
+  onRetry,
   onClose,
   onSaved,
 }: {
@@ -425,39 +429,44 @@ function FieldContingencyEditor({
   /** The layer's OTHER active coded fields — the parent candidates. */
   siblings: CustomField[]
   accessToken: string
+  /** Raised by Try again, here or above the fields: what failed is read again, all of it. */
+  attempt: number
+  onRetry: () => void
   onClose: () => void
   onSaved: () => void
 }) {
   const [parentKey, setParentKey] = useState<string>(field.parentFieldKey ?? '')
   const [mapping, setMapping] = useState<ContingentValues>(field.contingentValues ?? {})
-  const [parentValues, setParentValues] = useState<DomainValue[] | null>(null)
-  const [childValues, setChildValues] = useState<DomainValue[] | null>(null)
+  // The active values of both domains, and the parent's domain they were read for. Once read they stay
+  // when a later read fails, with the boxes ticked among them.
+  const [read, setRead] = useState<{ of: string; parent: DomainValue[]; child: DomainValue[] } | null>(null)
+  const [unread, setUnread] = useState<string | null>(null) // why the last read failed; cleared by the next good one
   const [impact, setImpact] = useState<ConstraintViolationCount | null>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
 
   const parent = siblings.find((s) => s.fieldKey === parentKey)
 
+  const parentDomain = parent?.domainId ?? null
   useEffect(() => {
-    if (!field.domainId) return
-    getCustomDomain(field.domainId, accessToken)
-      .then((d) => setChildValues(d.values.filter((v) => v.active)))
-      .catch(() => setChildValues([]))
-  }, [field.domainId, accessToken])
-
-  useEffect(() => {
-    setImpact(null)
-    if (!parent?.domainId) {
-      setParentValues(null)
-      return
+    if (!field.domainId || !parentDomain) return
+    let active = true
+    Promise.all([getCustomDomain(parentDomain, accessToken), getCustomDomain(field.domainId, accessToken)])
+      .then(([p, c]) => {
+        if (!active) return
+        setRead({ of: parentDomain, parent: p.values.filter((v) => v.active), child: c.values.filter((v) => v.active) })
+        setUnread(null)
+      })
+      .catch((e) => active && setUnread(readFault(e)))
+    return () => {
+      active = false
     }
-    getCustomDomain(parent.domainId, accessToken)
-      .then((d) => setParentValues(d.values.filter((v) => v.active)))
-      .catch(() => setParentValues([]))
-  }, [parent?.domainId, accessToken])
+  }, [field.domainId, parentDomain, accessToken, attempt])
+  const values = read !== null && read.of === parentDomain ? read : null
 
   function pickParent(key: string): void {
     setParentKey(key)
+    setUnread(null)
     // A mapping is keyed by the parent's codes — switching parents invalidates it (restore the stored
     // one when switching back).
     setMapping(key === (field.parentFieldKey ?? '') ? (field.contingentValues ?? {}) : {})
@@ -530,24 +539,27 @@ function FieldContingencyEditor({
         </select>
       </label>
 
-      {parent && parentValues !== null && childValues !== null && (
+      {parent && unread !== null && (
+        <ReadFailed what="The values to choose from" why={unread} stale={values !== null} onRetry={() => { setUnread(null); onRetry() }} />
+      )}
+      {parent && values !== null && (
         <>
           <p className="modal__muted">
             For each <strong>{parent.label}</strong> value, check the <strong>{field.label}</strong> values
             allowed under it. Leaving a row unchecked keeps it unrestricted.
           </p>
-          {parentValues.length === 0 && (
+          {values.parent.length === 0 && (
             <p className="modal__muted">That field’s domain has no active values.</p>
           )}
           <div className="cf-contingency__rows">
-            {parentValues.map((pv) => (
+            {values.parent.map((pv) => (
               <div key={pv.code} className="sign-form__field">
                 <span>
                   {pv.label} <code className="modal__muted">{pv.code}</code>
                   {(mapping[pv.code] ?? []).length === 0 && <span className="modal__muted"> — unrestricted</span>}
                 </span>
                 <div className="cf-contingency__codes">
-                  {childValues.map((cv) => (
+                  {values.child.map((cv) => (
                     <label key={cv.code} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', marginRight: '0.9rem' }}>
                       <input
                         type="checkbox"
@@ -1154,8 +1166,10 @@ export default function CustomFieldsSection({
   openImport?: boolean
 }) {
   const [fields, setFields] = useState<CustomField[] | null>(null)
-  const [domains, setDomains] = useState<CustomDomain[]>([])
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const [domains, setDomains] = useState<CustomDomain[] | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null) // why the last read failed; cleared by the next good one
+  const [domainsError, setDomainsError] = useState<string | null>(null) // the same, for the picklists' domains
+  const [attempt, setAttempt] = useState(0) // raised by Try again: everything read here is read again
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [editingRules, setEditingRules] = useState<string | null>(null) // field id with its rules editor open
@@ -1164,30 +1178,45 @@ export default function CustomFieldsSection({
   const [importing, setImporting] = useState(openImport) // the import panel is open (seeded by the create→import path)
   const [gnssNote, setGnssNote] = useState<string | null>(null) // GNSS bundle result line (added/skipped)
 
+  const [fieldReads] = useState(() => new LatestRead())
   function refresh(): void {
+    const counts = fieldReads.begin()
     listCustomFields(layer.id, accessToken)
-      .then((r) => setFields(r.fields))
-      .catch((e) =>
-        setLoadError(
-          e instanceof ApiError ? `Couldn’t load fields (${httpNote(e)})` : 'Couldn’t load fields',
-        ),
-      )
+      .then((r) => {
+        if (!counts()) return
+        setFields(r.fields)
+        setLoadError(null)
+      })
+      .catch((e) => {
+        if (counts()) setLoadError(readFault(e))
+      })
   }
-  function refreshDomains(): Promise<void> {
-    return listCustomDomains(accessToken)
-      .then((d) => setDomains(d))
-      .catch(() => {
-        /* the picker just stays empty; field CRUD still works */
+  const [domainReads] = useState(() => new LatestRead())
+  function refreshDomains(): void {
+    const counts = domainReads.begin()
+    listCustomDomains(accessToken)
+      .then((d) => {
+        if (!counts()) return
+        setDomains(d)
+        setDomainsError(null)
+      })
+      .catch((e) => {
+        if (counts()) setDomainsError(readFault(e)) // said above the fields, which can still be worked on
       })
   }
   useEffect(() => {
     refresh()
-    void refreshDomains()
+    refreshDomains()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layer.id, accessToken])
+  }, [layer.id, accessToken, attempt])
+  function retry(): void {
+    setLoadError(null)
+    setDomainsError(null)
+    setAttempt((n) => n + 1)
+  }
 
   const domainName = (id: string | null): string =>
-    domains.find((d) => d.id === id)?.name ?? '…'
+    domains?.find((d) => d.id === id)?.name ?? '…'
 
   const nextSortOrder = (fields ?? []).reduce((m, f) => Math.max(m, f.sortOrder), 0) + 10
 
@@ -1293,11 +1322,18 @@ export default function CustomFieldsSection({
     }
   }
 
-  if (loadError !== null) return <p className="sign-form__error">{loadError}</p>
-  if (fields === null) return <p className="modal__muted">Loading fields…</p>
+  // Fields already read stay: an editor or an import may be open among them when a later read fails.
+  const readFailed =
+    loadError !== null ? (
+      <ReadFailed what="The fields" why={loadError} stale={fields !== null} onRetry={retry} />
+    ) : domainsError !== null && fields !== null ? (
+      <ReadFailed what="The domains for picklists" why={domainsError} stale={domains !== null} onRetry={retry} />
+    ) : null
+  if (fields === null) return readFailed ?? <p className="modal__muted">Loading fields…</p>
 
   return (
     <>
+      {readFailed}
       <section className="modal__section">
         <details className="cf-moreinfo">
           <summary>More info</summary>
@@ -1456,6 +1492,8 @@ export default function CustomFieldsSection({
                     field={f}
                     siblings={fields.filter((s) => s.id !== f.id && s.active && s.dataType === 'coded')}
                     accessToken={accessToken}
+                    attempt={attempt}
+                    onRetry={retry}
                     onClose={() => setEditingContingency(null)}
                     onSaved={() => {
                       setEditingContingency(null)
@@ -1470,12 +1508,12 @@ export default function CustomFieldsSection({
       </section>
 
       <AddFieldForm
-        domains={domains}
+        domains={domains ?? []}
         accessToken={accessToken}
         busy={busy}
         submitLabel="+ Field"
         nextSortOrder={nextSortOrder}
-        onDomainsChanged={() => void refreshDomains()}
+        onDomainsChanged={refreshDomains}
         onSubmit={async (payload) => {
           await createCustomField(layer.id, payload, accessToken)
           refresh()

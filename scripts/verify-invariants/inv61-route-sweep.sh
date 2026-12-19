@@ -89,5 +89,6 @@ while IFS="$(printf '\t')" read -r word method listed filled sign_in role module
 done < "$ROUTES"
 
 sw_report inv61
-if [ "$SW_FAIL" -eq 0 ]; then echo "inv61: PASS"; exit 0; fi
+# nearly every route here refuses before its own code runs, so nearly every answer must be a refusal
+if [ "$SW_FAIL" -eq 0 ] && sw_enough inv61 90; then echo "inv61: PASS"; exit 0; fi
 echo "inv61: FAIL"; exit 1

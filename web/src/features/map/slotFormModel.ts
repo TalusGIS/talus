@@ -9,13 +9,12 @@
  */
 import { ApiError, fetchLayerForm, getCustomDomain, httpNote, listCustomFields } from '@/lib/api'
 import type { CustomField, DomainValue, FormCondition, FormConfig } from '@/lib/api'
-import { localInputToStored, storedToLocalInput } from '@/lib/localTime'
-import { applyCalculations, filledInOnSave, isAlwaysCalculated } from '@/features/map/calcModel'
+import { applyCalculations, isAlwaysCalculated } from '@/features/map/calcModel'
 import { assembleProps, seed, type Val } from './slotFormValues.ts'
 
-// What an input starts with and what a save sends (seed / coerce / seedValues / assembleProps) are in
-// slotFormValues.ts, which the unit tests can load on its own; importers still take them from here.
-export { assembleProps, coerce, fillWhereNoOneCan, seed, seedValues, todayISO, type Val } from './slotFormValues.ts'
+// What an input starts with, what stops a save and what a save sends are in slotFormValues.ts, and the rules a
+// value is held to in slotFormChecks.ts. The unit tests load both on their own; importers take them from here.
+export { assembleProps, blocksSave, coerce, fieldError, fillWhereNoOneCan, formatLeftToServer, seed, seedValues, todayISO, type Val } from './slotFormValues.ts'
 
 /** The HTML input a typed (non-coded, non-boolean) field is edited with. A date-and-time field uses the
  *  browser's own date-and-time picker, which works in the viewer's zone and to the minute. */
@@ -24,50 +23,6 @@ export function inputTypeFor(dataType: CustomField['dataType']): 'number' | 'dat
   if (dataType === 'date') return 'date'
   if (dataType === 'datetime') return 'datetime-local'
   return 'text'
-}
-
-/** Client-side constraint feedback (range/length/pattern). Mirrors layer_props.py + the V048 trigger;
- * the server stays authoritative. Returns a friendly message or null. Empty values defer to `required`. */
-export function fieldError(field: CustomField, v: Val): string | null {
-  if (field.dataType === 'boolean' || field.dataType === 'coded') return null
-  const s = (v as string) ?? ''
-  if (s === '') return null
-  const c = field.constraints
-  if (!c) return null
-  if (field.dataType === 'number') {
-    const n = Number(s)
-    if (Number.isNaN(n)) return null // a non-number is the server/type concern, not a range message
-    if (c.min !== undefined && n < Number(c.min)) return `Must be at least ${c.min}`
-    if (c.max !== undefined && n > Number(c.max)) return `Must be at most ${c.max}`
-  } else if (field.dataType === 'date') {
-    // ISO YYYY-MM-DD compares correctly as strings (zero-padded).
-    if (c.min !== undefined && s < String(c.min)) return `Must be on or after ${c.min}`
-    if (c.max !== undefined && s > String(c.max)) return `Must be on or before ${c.max}`
-  } else if (field.dataType === 'datetime') {
-    // Compared as instants: the stored spelling (UTC, fixed width) orders as time does. The message names
-    // the bound in the viewer's own wall time, as the input shows it.
-    const at = localInputToStored(s)
-    if (at === null) return null // not a time: the server's refusal names it
-    if (c.min !== undefined && at < String(c.min)) return `Must be at or after ${shownBound(c.min)}`
-    if (c.max !== undefined && at > String(c.max)) return `Must be at or before ${shownBound(c.max)}`
-  } else if (field.dataType === 'text') {
-    if (c.minLength !== undefined && s.length < c.minLength) return `Must be at least ${c.minLength} characters`
-    if (c.maxLength !== undefined && s.length > c.maxLength) return `Must be at most ${c.maxLength} characters`
-    if (c.pattern) {
-      try {
-        if (!new RegExp(c.pattern).test(s)) return 'Does not match the required format'
-      } catch {
-        /* a non-JS-compilable pattern still fails closed at the trigger */
-      }
-    }
-  }
-  return null
-}
-
-/** A stored bound as the viewer reads it, `YYYY-MM-DD HH:MM` in their zone. */
-function shownBound(v: unknown): string {
-  const local = storedToLocalInput(v)
-  return local ? local.replace('T', ' ') : String(v)
 }
 
 /** The layer's ACTIVE fields + each coded field's active domain values (deduped by domain), in one
@@ -189,32 +144,6 @@ export function applyFormRules(
   const rest = fields.filter((f) => !placed.has(f.fieldKey))
   if (rest.length) groups.push({ title: groups.length ? 'Other' : null, fields: rest, collapsed: false })
   return { groups, hidden, conditionallyRequired, readOnly }
-}
-
-/** Block save when a required (static, or conditional-and-firing), VISIBLE, non-boolean field is empty, or
- *  any visible value violates its constraints (the server also enforces all of it). Hidden fields are not
- *  judged: they are not sent (assembleProps), and the server's static `required` can never hide (the form
- *  door refuses that document). Nor is a field the server fills in as it saves (calcModel `filledInOnSave`). */
-export function blocksSave(
-  fields: CustomField[],
-  values: Record<string, Val>,
-  layout?: Pick<FormLayout, 'hidden' | 'conditionallyRequired'>,
-): boolean {
-  const hidden = layout?.hidden ?? new Set<string>()
-  const cond = layout?.conditionallyRequired ?? new Set<string>()
-  const onSave = filledInOnSave(fields)
-  const missingRequired = fields.some(
-    (f) =>
-      !hidden.has(f.fieldKey) &&
-      !onSave.has(f.fieldKey) &&
-      (f.required || cond.has(f.fieldKey)) &&
-      f.dataType !== 'boolean' &&
-      (values[f.fieldKey] ?? '') === '',
-  )
-  const hasConstraintError = fields.some(
-    (f) => !hidden.has(f.fieldKey) && fieldError(f, values[f.fieldKey] ?? '') !== null,
-  )
-  return missingRequired || hasConstraintError
 }
 
 /** The form's values with the calculated fields previewed, as the server will store them on this save (the

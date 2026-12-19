@@ -21,10 +21,15 @@
 #   FAIL        a 2xx (the caller got in); no answer at all; or, for a route whose refusal is a
 #               dependency, ANY other answer. A dependency refuses before the path and the body
 #               are validated, so "422, that is not a valid body" from such a route means the
-#               refusal did not come first.
+#               refusal did not come first. So does a server error: either the request got as far
+#               as the route's own code, or the check itself broke, and neither is a refusal.
 #   NOT PROVEN  the route answered before its gate could be seen, and that is allowed for it: a route
-#               that refuses inside its handler validates the request first. Listed by name, never
-#               counted as a refusal, never a failure.
+#               that refuses inside its handler validates the request first, and a server error from
+#               one says nothing about its gate; or the rate limiter outlasted every wait. Listed by
+#               name, never counted as a refusal, never a failure.
+#
+# A sweep passes only when no probe failed AND enough of them were refusals (sw_enough): a server
+# that answers nothing that can be read has proven nothing, and must not read as a pass.
 #
 # bash 3.2-safe (no declare -A / mapfile / ${var,,}); jq-free (python3); -sS curl.
 
@@ -137,7 +142,7 @@ sw_judge() {
   esac
   case "$2" in
     2??|000) echo FAIL; return ;;
-    429|5??) echo NOT_PROVEN; return ;;      # throttled to the end, or the server is in trouble
+    429) echo NOT_PROVEN; return ;;          # throttled to the end
   esac
   # A signed-in probe answered 401 means the token itself was rejected: nothing was proven about
   # the route, and something is wrong with the run.
@@ -164,7 +169,8 @@ sw_probe() {
 # For a Talus+ module that is installed and NOT licensed: every one of its routes must answer as if
 # it did not exist, to everyone. The module's licence check answers 404 with exactly {"detail":"Not
 # Found"}; a route that got past it and then failed to find a made-up id says something else, so the
-# body is read as well as the code.
+# body is read as well as the code. The check comes before the route's own code, so a server error is
+# no more the right answer here than anything else is.
 sw_probe_closed() {
   _who="$1"; _method="$2"; _listed="$3"; _filled="$4"; _authv="${5:-}"
   [ -z "$_authv" ] && sleep "$SW_ANON_PAUSE"
@@ -172,7 +178,7 @@ sw_probe_closed() {
   _verdict=FAIL
   case "$SW_CODE" in
     404) [ "$(tr -d ' \n' < "$SW_BODY" 2>/dev/null)" = '{"detail":"NotFound"}' ] && _verdict=PASS ;;
-    429|5??) _verdict=NOT_PROVEN ;;
+    429) _verdict=NOT_PROVEN ;;
   esac
   case "$_verdict" in
     PASS) SW_PASS=$((SW_PASS + 1)) ;;
@@ -192,4 +198,12 @@ sw_report() {
   fi
   [ -n "${SWEEP_RESULT:-}" ] && cp "$SW_LOG" "$SWEEP_RESULT"
   echo "$1: $SW_PASS refused as they must, $SW_FAIL FAILED, $SW_UNPROVEN not proven"
+}
+
+# sw_enough <name> <percent> — whether at least this share of the probes were refusals; says so when not.
+sw_enough() {
+  _sent=$((SW_PASS + SW_FAIL + SW_UNPROVEN))
+  [ "$_sent" -gt 0 ] && [ $((SW_PASS * 100)) -ge $(($2 * _sent)) ] && return 0
+  echo "$1: too little was proven: $SW_PASS of $_sent answers were refusals, and a pass needs at least $2 in 100"
+  return 1
 }

@@ -14,6 +14,9 @@ import {
   type ServiceAccount,
 } from '@/lib/api'
 import CloseButton from '@/components/CloseButton'
+import ReadFailed from '@/components/ReadFailed'
+import { LatestRead } from '@/lib/latestRead'
+import { readFault } from '@/lib/readFault'
 
 /**
  * Admin → Service accounts (Talus 19 c4). The thin in-portal flow for non-interactive API
@@ -30,6 +33,7 @@ export default function ServiceAccountsView() {
   const [accounts, setAccounts] = useState<ServiceAccount[] | null>(null)
   const [groups, setGroups] = useState<SaGroup[]>([])
   const [error, setError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null) // why the last read failed; cleared by the next good one
   const [showCreate, setShowCreate] = useState(false)
   const [actingOn, setActingOn] = useState<string | null>(null)
   // The one-time secret reveal (from create or rotate). Once dismissed it is gone forever.
@@ -37,21 +41,24 @@ export default function ServiceAccountsView() {
     null,
   )
 
+  const [reads] = useState(() => new LatestRead()) // a slower answer to an earlier read must not undo a change made here
   const reload = useCallback(async () => {
     if (!token) return
+    const counts = reads.begin()
     try {
       const [accts, grps] = await Promise.all([
         fetchServiceAccounts(token),
         fetchGroups(token),
       ])
+      if (!counts()) return
       setAccounts(accts)
       setGroups(grps)
       setError(null)
+      setLoadError(null)
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to load service accounts')
-      setAccounts([])
+      if (counts()) setLoadError(readFault(err)) // the list already read stays: "No service accounts yet" would be untrue
     }
-  }, [token])
+  }, [reads, token])
 
   useEffect(() => {
     void reload()
@@ -106,8 +113,12 @@ export default function ServiceAccountsView() {
 
       {error !== null && <p className="sa__error">{error}</p>}
 
+      {loadError !== null && (
+        <ReadFailed what="The service accounts" why={loadError} stale={accounts !== null} onRetry={() => { setLoadError(null); void reload() }} />
+      )}
+
       {accounts === null ? (
-        <p className="sa__muted">Loading…</p>
+        loadError === null && <p className="sa__muted">Loading…</p>
       ) : accounts.length === 0 ? (
         <p className="sa__muted">No service accounts yet. Create one to script against Talus.</p>
       ) : (

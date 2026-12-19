@@ -14,7 +14,13 @@
 #   [7] the departed-author shape: a disabled user whose map has been TRANSFERRED away but who remains the
 #       map's created_by -> 200 outcome="removed"; the row SURVIVES, `removed_at` is stamped, the
 #       DISPLAY NAME IS UNCHANGED (F4 — institutional memory over erasure), and the
-#       created_by reference still resolves to that name
+#       created_by reference still resolves to that name. The access token the person made before
+#       leaving (checked working first) is refused afterwards (401, token_revoked) AND is marked
+#       revoked in the token table: a removed row keeps its tokens, and unrevoked they would read as
+#       live credentials to anyone looking at the table
+#   [8] a REMOVED row refuses every user-admin action (409)
+#   [9] disabling is not removing: a disabled person's access token is refused (401, token_revoked)
+#       but NOT marked revoked, and after re-enable the same token works again
 #
 # [7] is the whole point of the slice. It is built through PRODUCT DOORS (publisher creates a map,
 # admin transfers it, admin deletes the user) so it exercises the real flow rather than a hand-made
@@ -50,6 +56,18 @@ row_name() { docker compose exec -T postgres psql -U "$TV_PGUSER" -d "$TV_PGDB" 
   -c "SELECT display_name FROM platform.users WHERE id='$1';" | tr -d '\r'; }
 map_owner() { docker compose exec -T postgres psql -U "$TV_PGUSER" -d "$TV_PGDB" -tA < /dev/null \
   -c "SELECT owner_id FROM platform.web_maps WHERE id='$1';" | tr -d '[:space:]'; }
+# Access tokens: a person mints one through the product door; it is tried, as the desktop sends it
+# (Basic), on a door any signed-in principal may read.
+mint_pat() { # <bearer> <label> -> prints the token
+  curl -sS -X POST -H "Authorization: Bearer $1" -H 'Content-Type: application/json' \
+    -d "{\"label\":\"$2\",\"scope\":\"read_only\"}" "$API/me/tokens" | jget "d.get('token','')"; }
+pat_code() { curl -sS -o /dev/null -w '%{http_code}' -u "talus:$1" "$API/spatial-refs?q=4326"; }
+pat_reason() { curl -sS -o /dev/null -D - -u "talus:$1" "$API/spatial-refs?q=4326" | tr -d '\r' \
+  | awk 'tolower($1)=="x-talus-auth-code:"{print $2; f=1} END{if(!f)print "-"}'; }
+tokens_unrevoked() { docker compose exec -T postgres psql -U "$TV_PGUSER" -d "$TV_PGDB" -tA < /dev/null \
+  -c "SELECT count(*) FROM platform.personal_access_tokens WHERE owner_id='$1' AND revoked_at IS NULL;" | tr -d '[:space:]'; }
+tokens_revoked() { docker compose exec -T postgres psql -U "$TV_PGUSER" -d "$TV_PGDB" -tA < /dev/null \
+  -c "SELECT count(*) FROM platform.personal_access_tokens WHERE owner_id='$1' AND revoked_at IS NOT NULL;" | tr -d '[:space:]'; }
 
 # The fixture creates a real web map through the product door; take it back out again. Declared
 # before the first mint so tv_on_exit runs it ahead of principal teardown (_principals.sh contract).
@@ -106,6 +124,12 @@ if [ -z "$MAPID" ]; then
   fail=1
 else
   echo "  fixture: publisher owns map $MAPID"
+  # The publisher's own access token, made while still at work. It must work now, or the refusal
+  # checked in [7] would prove nothing.
+  PUB_PAT="$(mint_pat "$TV_PUBLISHER_TOKEN" "inv28 leaver")"
+  rc="$(pat_code "$PUB_PAT")"
+  echo "  fixture: the publisher's access token reads -> $rc (expect 200)"
+  [ -n "$PUB_PAT" ] && [ "$rc" = "200" ] || { echo "      FAIL: could not mint a working access token for the publisher"; fail=1; }
   curl -sS -o /dev/null -X POST -H "$ADM" "$API/admin/users/$TV_PUBLISHER_ID/disable"
 
   # --- [4] disabled BUT still owns a map ---------------------------------------------
@@ -148,6 +172,15 @@ else
       rm_at=$(docker compose exec -T postgres psql -U "$TV_PGUSER" -d "$TV_PGDB" -tA < /dev/null \
         -c "SELECT count(*) FROM platform.users WHERE id='$TV_PUBLISHER_ID' AND removed_at IS NOT NULL;" | tr -d '[:space:]')
       [ "$rm_at" = "1" ] || { echo "      FAIL: removed_at was not stamped — the row stays on the roster"; fail=1; }
+      if [ -n "${PUB_PAT:-}" ]; then
+        rc="$(pat_code "$PUB_PAT")"; why="$(pat_reason "$PUB_PAT")"
+        echo "      the removed person's access token -> $rc $why (expect 401 token_revoked)"
+        [ "$rc" = "401" ] && [ "$why" = "token_revoked" ] || { echo "      FAIL: a removed person's access token was not refused as revoked"; fail=1; }
+        live="$(tokens_unrevoked "$TV_PUBLISHER_ID")"; dead="$(tokens_revoked "$TV_PUBLISHER_ID")"
+        echo "      their tokens in the table: $live unrevoked, $dead revoked (expect 0 unrevoked, at least 1 revoked)"
+        [ "$live" = "0" ] && [ "${dead:-0}" -ge 1 ] 2>/dev/null \
+          || { echo "      FAIL: the removal left the person's access tokens unrevoked in the token table"; fail=1; }
+      fi
     else
       echo "      FAIL: the row was HARD-deleted while created_by still referenced it"; fail=1
     fi
@@ -205,6 +238,30 @@ if [ -n "${TV_PUBLISHER_ID:-}" ]; then
     2*) echo "      FAIL: re-deleting a removed account succeeded"; fail=1 ;;
     *)  echo "      FAIL: expected 409, got $rc"; fail=1 ;;
   esac
+fi
+
+# --- [9] disabling is not removing ---------------------------------------------------------
+# A disable is often temporary, so it suspends a person's tokens without revoking them: refused
+# while disabled, working again after re-enable, and never marked revoked. Driven through the
+# admin doors, so a change that started revoking on disable would show here.
+VW_PAT="$(mint_pat "$TV_VIEWER_TOKEN" "inv28 on leave")"
+rc="$(pat_code "$VW_PAT")"
+echo "  [9] the viewer's access token while enabled -> $rc (expect 200)"
+if [ -z "$VW_PAT" ] || [ "$rc" != "200" ]; then
+  echo "      FAIL: could not mint a working access token for the viewer"; fail=1
+else
+  dc=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "$ADM" "$API/admin/users/$TV_VIEWER_ID/disable")
+  rc="$(pat_code "$VW_PAT")"; why="$(pat_reason "$VW_PAT")"
+  echo "  [9] disable -> $dc; the token while disabled -> $rc $why (expect 200; 401 token_revoked)"
+  [ "$dc" = "200" ] || { echo "      FAIL: expected the disable to answer 200, got $dc"; fail=1; }
+  [ "$rc" = "401" ] && [ "$why" = "token_revoked" ] || { echo "      FAIL: a disabled person's token was not refused"; fail=1; }
+  live="$(tokens_unrevoked "$TV_VIEWER_ID")"
+  [ "$live" = "1" ] || { echo "      FAIL: disabling marked the token revoked ($live unrevoked, expected 1)"; fail=1; }
+  ec=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "$ADM" "$API/admin/users/$TV_VIEWER_ID/enable")
+  rc="$(pat_code "$VW_PAT")"
+  echo "  [9] enable -> $ec; the same token after re-enable -> $rc (expect 200; 200)"
+  [ "$ec" = "200" ] || { echo "      FAIL: expected the enable to answer 200, got $ec"; fail=1; }
+  [ "$rc" = "200" ] || { echo "      FAIL: the token did not work again after re-enable"; fail=1; }
 fi
 
 rm -f /tmp/inv28.out

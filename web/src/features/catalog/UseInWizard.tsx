@@ -2,13 +2,11 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import {
-  apiOrigin,
   ApiError,
   downloadLayerExport,
   fetchLayerColumns,
   fetchLayerEditing,
   fetchMyTokens,
-  fetchOrgSettings,
   type MyLayer,
   type PatMinted,
   type PatSummary,
@@ -18,6 +16,7 @@ import { MintTokenModal } from '@/features/profile/AccessTokens'
 import { ProServerDialogNote } from '@/features/catalog/ProServerDialogNote'
 import { buildProOgcFile, buildQgisConnectionsXml, downloadTextFile } from '@/lib/connectionFiles'
 import CloseButton from '@/components/CloseButton'
+import useAdvertisedBase from '@/components/useAdvertisedBase'
 import Caret from '@/components/Caret'
 
 /**
@@ -334,7 +333,7 @@ export function UseInContent({
 }) {
   const [page, setPage] = useState<Page>('intro')
   const [goal, setGoal] = useState<Goal | null>(null)
-  const [advertised, setAdvertised] = useState<string | null>(null)
+  const { base, unset, notice } = useAdvertisedBase(accessToken)
   // Editing flag: readable only by owner/admin — best-effort, null = unknown (gate not shown).
   const [editingOn, setEditingOn] = useState<boolean | null>(null)
   // Attachments flag: view-gated via /columns (any viewer) — drives the QGIS attachments step
@@ -344,9 +343,6 @@ export function UseInContent({
 
   useEffect(() => {
     let active = true
-    fetchOrgSettings(accessToken)
-      .then((s) => active && setAdvertised(s.advertisedBaseUrl))
-      .catch(() => active && setAdvertised(null))
     fetchMyTokens(accessToken)
       .then((ts) => active && setMyTokens(ts.filter((t) => t.revoked_at === null)))
       .catch(() => active && setMyTokens([]))
@@ -363,7 +359,6 @@ export function UseInContent({
     }
   }, [layer.id, layer.canManage, accessToken])
 
-  const base = (advertised ?? apiOrigin()).replace(/\/+$/, '')
   const authDoor = `${base}/api/v1/ogc-auth`
   const publicDoor = `${base}/api/v1/ogc`
   // The GeoServices (Esri REST) sign-in door — the per-layer copy-link + editing dialect (I-3).
@@ -381,6 +376,7 @@ export function UseInContent({
 
   return (
     <>
+      {notice}
       {page === 'intro' && (
         <section className="modal__section">
           <p>
@@ -394,7 +390,7 @@ export function UseInContent({
             app, and layers shared to you later appear on their own. Click Next to pick what you
             want to do with “{layer.displayName ?? layer.id}”.
           </p>
-          {advertised === null && (
+          {unset && (
             <p className="modal__muted">
               Connection URLs currently use this portal’s API address. An administrator can set
               the organization’s advertised base URL under Admin → Connections so they always show an

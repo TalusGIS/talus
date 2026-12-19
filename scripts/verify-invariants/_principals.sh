@@ -19,9 +19,10 @@
 #                        `norow` = KC user + token ONLY (no role, no platform.users row) —
 #                        inv01's users-row-gate fixture.
 #   tv_cleanup           Deletes every minted principal and VERIFIES deletion (KC GET -> 404,
-#                        platform.users count -> 0) with a FRESH admin token (the old one may
-#                        have expired mid-leg — an unverified stale-token trap is a silent
-#                        no-op). Any failure prints RESIDUE: lines and sets TV_RESIDUE=1.
+#                        platform.users count -> 0, unrevoked access tokens -> 0) with a FRESH
+#                        admin token (the old one may have expired mid-leg — an unverified
+#                        stale-token trap is a silent no-op). Any failure prints RESIDUE: lines
+#                        and sets TV_RESIDUE=1.
 #
 # Trap contract: the first tv_mint installs `trap tv_on_exit EXIT` unless TV_NO_TRAP=1 is set
 # BEFORE the first mint (restore-drill.sh sets it and calls tv_cleanup from its own teardown).
@@ -147,16 +148,28 @@ tv_cleanup() { # delete + VERIFY every minted principal; loud RESIDUE on any sur
       # Users page forever. Measured 2026-08-25: 133 of 147 roster rows were tverify-* leftovers
       # from past suite runs — the suite had been slowly polluting the roster for months. Removal
       # (decision-user-lifecycle.md F4) is exactly the semantic this cleanup always wanted.
+      #
+      # Access tokens: a hard delete takes the throwaway's tokens with its row (the foreign key
+      # cascades). A removed row keeps them, and the api already refuses every one (a token whose
+      # owner is removed or disabled never signs in), but left as they are they read as live in the
+      # token table: unrevoked, many with no expiry, two or more from every run. So the removal and
+      # the revocation go in one string, which psql runs as one transaction: both, or neither.
       if ! docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U "$TV_PGUSER" -d "$TV_PGDB" -c \
           "DELETE FROM platform.users WHERE id='$kid' AND username='$nu'" >/dev/null 2>&1 < /dev/null; then
         docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U "$TV_PGUSER" -d "$TV_PGDB" -c \
           "UPDATE platform.users SET disabled_at = COALESCE(disabled_at, now()), removed_at = now()
-           WHERE id='$kid' AND username='$nu'" >/dev/null < /dev/null
-        echo "  note: $nu is audit-referenced — row removed from the roster, references kept resolvable"
+           WHERE id='$kid' AND username='$nu';
+           UPDATE platform.personal_access_tokens SET revoked_at = now()
+           WHERE owner_id='$kid' AND revoked_at IS NULL
+             AND owner_id IN (SELECT id FROM platform.users WHERE id='$kid' AND username='$nu')" >/dev/null < /dev/null
+        echo "  note: $nu is audit-referenced — row removed from the roster, references kept resolvable, its access tokens revoked"
       fi
       rows=$(docker compose exec -T postgres psql -U "$TV_PGUSER" -d "$TV_PGDB" -tA < /dev/null \
         -c "SELECT count(*) FROM platform.users WHERE username='$nu' AND removed_at IS NULL;" | tr -d '[:space:]')
       [ "$rows" = "0" ] || { echo "  RESIDUE: platform.users row for $nu still ON THE ROSTER ($rows)" >&2; TV_RESIDUE=1; }
+      toks=$(docker compose exec -T postgres psql -U "$TV_PGUSER" -d "$TV_PGDB" -tA < /dev/null \
+        -c "SELECT count(*) FROM platform.personal_access_tokens WHERE owner_id='$kid' AND revoked_at IS NULL;" | tr -d '[:space:]')
+      [ "$toks" = "0" ] || { echo "  RESIDUE: $nu still holds unrevoked access tokens ($toks)" >&2; TV_RESIDUE=1; }
     fi
   done
   TV_MINTED=""

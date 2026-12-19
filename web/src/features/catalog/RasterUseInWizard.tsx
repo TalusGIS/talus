@@ -1,10 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react'
 
 import {
-  apiOrigin,
   ApiError,
   exportRaster,
-  fetchOrgSettings,
   fetchRasterExportFormats,
   type RasterExportFormat,
   type RasterSummary,
@@ -20,6 +18,7 @@ import {
 } from '@/lib/connectionFiles'
 import type { PatMinted } from '@/lib/api'
 import CloseButton from '@/components/CloseButton'
+import useAdvertisedBase from '@/components/useAdvertisedBase'
 import Caret from '@/components/Caret'
 
 /**
@@ -66,19 +65,7 @@ export default function RasterUseInWizard({
 }) {
   const [page, setPage] = useState<Page>('intro')
   const [goal, setGoal] = useState<Goal | null>(null)
-  const [advertised, setAdvertised] = useState<string | null>(null)
-
-  useEffect(() => {
-    let active = true
-    fetchOrgSettings(accessToken)
-      .then((s) => active && setAdvertised(s.advertisedBaseUrl))
-      .catch(() => active && setAdvertised(null))
-    return () => {
-      active = false
-    }
-  }, [accessToken])
-
-  const base = (advertised ?? apiOrigin()).replace(/\/+$/, '')
+  const { base, unset, notice } = useAdvertisedBase(accessToken)
   const capsUrl = `${base}/api/v1/wmts-auth/1.0.0/WMTSCapabilities.xml`
   const wcsUrl = `${base}/api/v1/wcs-auth`
 
@@ -96,6 +83,8 @@ export default function RasterUseInWizard({
           <CloseButton onClick={onClose} />
         </div>
 
+        {notice}
+
         {page === 'intro' && (
           <section className="modal__section">
             <p>
@@ -108,7 +97,7 @@ export default function RasterUseInWizard({
               Every raster you can view is served as a WMTS layer — no publish step. Click Next to
               pick what you want to do with “{raster.title}”.
             </p>
-            {advertised === null && (
+            {unset && (
               <p className="modal__muted">
                 Connection URLs currently use this portal’s API address. An administrator can set
                 the advertised base URL under Admin → Connections so they show an address other

@@ -103,12 +103,13 @@ LIVE(){ docker compose "$@"; }   # default project = the live stack
 
 # ---- flags --------------------------------------------------------------------------------------
 BACKUP_ID=""; ENV_FILE="./.env"; ENV_FROM_BACKUP=0; AGE_KEY=""; KEEP=0; FRESH=1
+needs_value(){ [ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 2; }; }   # without one, `shift 2` shifts nothing and the loop never ends
 while [ $# -gt 0 ]; do
   case "$1" in
-    --backup-id) BACKUP_ID="${2:-}"; FRESH=0; shift 2;;
-    --env-file) ENV_FILE="${2:-}"; shift 2;;
+    --backup-id) needs_value "$@"; BACKUP_ID="$2"; FRESH=0; shift 2;;
+    --env-file) needs_value "$@"; ENV_FILE="$2"; shift 2;;
     --env-from-backup) ENV_FROM_BACKUP=1; shift;;
-    --age-key) AGE_KEY="${2:-}"; shift 2;;
+    --age-key) needs_value "$@"; AGE_KEY="$2"; shift 2;;
     --keep) KEEP=1; shift;;
     -h|--help) sed -n '2,40p' "$0"; exit 0;;
     *) echo "unknown arg: $1" >&2; exit 2;;

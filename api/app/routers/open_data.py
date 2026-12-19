@@ -6,8 +6,11 @@ Curating a layer into Open Data is ONE deliberate action that, in a single confi
      never on ordinary internal sharing.
   2. **Make public (T23)** — runs the governance gate (`assert_may_share_public`: the F6 deploy
      switch + the non-admin `nonadmin_can_share_public` policy) and writes the `public_shared` tuple
-     as an audited public transition (`set_object_public`).
+     as an audited public transition.
   3. **Curate** — adds the `shared_group -> group:open_data` tuple (preserving any existing shares).
+
+2 and 3 are one write to the permission service, so an item is never left public and not in the catalog
+by a publish that broke half way, and what changed is recorded straight after it (`_publish`).
 
 The public catalog (c2) = layers curated into `group:open_data`, filtered to what the caller may
 see (anon -> public_shared only). NO new authz: this reuses the generic member-scoped share gate
@@ -32,15 +35,18 @@ from pydantic import BaseModel
 from .. import admin_audit
 from ..auth import _validated_claims, get_current_user, get_optional_user
 from ..authz import (
+    _PUBLIC_USER,
+    AlreadyThere,
     _has_admin_role,
     _objects_shared_with_group,
     _openfga_check,
+    _openfga_read_object_tuples,
     _openfga_read_user_groups,
+    _openfga_write,
     assert_may_share_public,
     get_object_shares,
     get_object_shares_and_owner,
     manage_allowed,
-    set_object_public,
     set_object_shares,
 )
 from ..config import settings
@@ -123,6 +129,64 @@ async def _status(
     )
 
 
+async def _publish(conn: AsyncConnection, user: User, object_type: str, object_id: str) -> None:
+    """Make an item public and put it in the Open Data group, in one write: the service takes a write whole or not
+    at all. Only what is missing is written, because a write that names something already there is not made, and
+    the item's owner and other shares are left alone. The caller has asked every question about who may.
+
+    Somebody else may share the same item between the look and the write. The write is then refused whole, and what
+    is still missing is looked for and written again, so the record names only what this publish changed.
+
+    What changed is recorded before anything more is asked of another service. A write that was given no good
+    answer may have been made all the same, so the item is looked at again: if all of it is there, the publish
+    stands; if only a part is, or that cannot be asked either, it is recorded and the failure reported, so that
+    nothing becomes public without a record. Each of these records says "confirmed": false, because nobody can say
+    it was this write that did it."""
+    ref = f"{object_type}:{object_id}"
+    public = (_PUBLIC_USER, "public_shared", ref)
+    wanted = {public, (f"group:{_OPEN_DATA_GROUP}", "shared_group", ref)}
+    confirmed, failure = True, None
+    for _ in range(3):
+        missing = wanted - set(await _openfga_read_object_tuples(ref))
+        if not missing:
+            break
+        try:
+            await _openfga_write(sorted(missing), new_only=True)
+            break
+        except AlreadyThere:
+            continue
+        except HTTPException as exc:
+            confirmed = False
+            try:
+                there = missing & set(await _openfga_read_object_tuples(ref))
+            except HTTPException:
+                failure = exc
+            else:
+                if not there:
+                    raise exc   # refused: nothing has changed
+                if there != missing:
+                    failure = exc   # made and partly undone by somebody else, or theirs and not made
+            break
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Somebody else is changing who can see this item. Try again in a moment.",
+        )
+    detail: dict[str, Any] = {"publicChanged": public in missing}
+    if not confirmed:
+        detail["confirmed"] = False
+    if public in missing:
+        # Its own line in the log: what has once been public cannot be made unseen. The sharing doors write the
+        # same event, so one search finds every way an item became public.
+        log.info("object_public_changed", object=ref, actor=str(user.id), public=True, confirmed=confirmed)
+    log.info("open_data_curated", object=ref, actor=str(user.id), confirmed=confirmed)
+    await admin_audit.record(
+        conn, actor_id=user.id, action="open_data_curated", target_type=object_type, target_id=object_id, detail=detail,
+    )
+    if failure is not None:
+        raise failure
+
+
 @router.get(
     "/open-data/layers/{layer_id}/curation",
     summary="A layer's Open Data curation state + what it would take to curate it (owner/admin)",
@@ -186,29 +250,10 @@ async def curate_layer(
             detail={"error": "metadata_incomplete", "missing": missing},
         )
 
-    # 2) MAKE PUBLIC (T23) — the governance gate (F6 switch + non-admin policy) then the audited
-    # public transition. assert_may_share_public fails CLOSED; set_object_public is idempotent and
-    # reports whether the public state actually flipped (so we only audit a real transition).
+    # 2) MAKE PUBLIC (T23) — the governance gate (F6 switch + non-admin policy), which fails CLOSED — and
+    # 3) CURATE, in one write, recorded. A re-curate writes nothing.
     await assert_may_share_public(conn, claims)
-    public_changed = await set_object_public(f"layer:{layer_id}", public=True)
-
-    # 3) CURATE — add open_data to the layer's group set (union, preserving existing org/group
-    # shares; set_object_shares diffs so a re-curate is a no-op). Never touches owner/public_shared.
-    shares = await get_object_shares(f"layer:{layer_id}")
-    groups = sorted(set(shares["groups"]) | {_OPEN_DATA_GROUP})
-    await set_object_shares(
-        f"layer:{layer_id}", organization_only=shares["organizationOnly"], groups=groups
-    )
-
-    if public_changed:
-        # The loud, distinct audit line for the irreversible-exposure transition (decision §F3) —
-        # same event the share endpoints emit, so the audit trail is uniform across publish paths.
-        log.info("object_public_changed", object=f"layer:{layer_id}", actor=str(user.id), public=True)
-    log.info("open_data_curated", layer=layer_id, actor=str(user.id))
-    await admin_audit.record(
-        conn, actor_id=user.id, action="open_data_curated", target_type="layer", target_id=layer_id,
-        detail={"publicChanged": public_changed},
-    )
+    await _publish(conn, user, "layer", layer_id)
     return await _status(conn, claims, user, layer_id)
 
 
@@ -327,19 +372,7 @@ async def curate_raster(
             detail={"error": "metadata_incomplete", "missing": missing},
         )
     await assert_may_share_public(conn, claims)
-    public_changed = await set_object_public(f"raster:{raster_id}", public=True)
-    shares = await get_object_shares(f"raster:{raster_id}")
-    groups = sorted(set(shares["groups"]) | {_OPEN_DATA_GROUP})
-    await set_object_shares(
-        f"raster:{raster_id}", organization_only=shares["organizationOnly"], groups=groups
-    )
-    if public_changed:
-        log.info("object_public_changed", object=f"raster:{raster_id}", actor=str(user.id), public=True)
-    log.info("open_data_curated", raster=raster_id, actor=str(user.id))
-    await admin_audit.record(
-        conn, actor_id=user.id, action="open_data_curated", target_type="raster", target_id=raster_id,
-        detail={"publicChanged": public_changed},
-    )
+    await _publish(conn, user, "raster", raster_id)
     return await _raster_status(conn, claims, user, raster_id)
 
 

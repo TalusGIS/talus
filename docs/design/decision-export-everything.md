@@ -35,8 +35,10 @@ One zip file:
 | `rasters/` | Imagery, as stored. Only when it is asked for |
 | `README.txt`, `manifest.json` | What each part is; and every file with its size and SHA-256, every layer with its row count |
 
-Not in it: the history of edits, server logs, backups, the basemap, reports already produced, and a view's rows (a
-view is a saved filter over another layer, whose rows are there). And nothing secret, as Security below sets out.
+Not in it: how a layer looks and works in Talus (its colors and symbols, its form, its field rules and calculations,
+and its links to related tables); the history of edits; server logs; backups; the basemap; reports already produced; and
+a view's rows (a view shows another layer, whose rows are there; the list of items gives the view's columns and filter).
+The README in the archive has the full list. And nothing secret, as Security below sets out.
 
 ### How a layer is written
 

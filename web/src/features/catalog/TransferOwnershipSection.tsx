@@ -38,14 +38,17 @@ export default function TransferOwnershipSection({
   const [selected, setSelected] = useState<TransferTarget | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null) // why the last read failed; cleared by the next good one
 
   useEffect(() => {
     let active = true
     fetchTransferTargets(accessToken)
       .then((t) => {
-        if (active) setTargets(t.filter((u) => u.id !== currentOwnerId))
+        if (!active) return
+        setTargets(t.filter((u) => u.id !== currentOwnerId))
+        setLoadError(null)
       })
-      .catch((e) => active && setError(e instanceof ApiError ? e.message : String(e)))
+      .catch((e) => active && setLoadError(e instanceof ApiError ? e.message : String(e)))
     return () => {
       active = false
     }
@@ -92,7 +95,7 @@ export default function TransferOwnershipSection({
         Hand this {itemNoun} to another member — they become the owner and you’ll no longer manage
         it. An administrator can always transfer it back.
       </p>
-      {targets === null && error === null ? (
+      {targets === null && loadError === null ? (
         <p className="modal__muted">Loading…</p>
       ) : (
         <>
@@ -120,7 +123,7 @@ export default function TransferOwnershipSection({
           </div>
 
           {searching &&
-            (matches.length === 0 ? (
+            (targets === null ? null : matches.length === 0 ? (
               <p className="modal__muted">No members match “{query.trim()}”.</p>
             ) : (
               <ul className="member-picker__list">
@@ -147,7 +150,7 @@ export default function TransferOwnershipSection({
             ))}
         </>
       )}
-      {error && <p className="modal__field-error">{error}</p>}
+      {(error ?? loadError) && <p className="modal__field-error">{error ?? loadError}</p>}
       {confirmDialog}
     </section>
   )

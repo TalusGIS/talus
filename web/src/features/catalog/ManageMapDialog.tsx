@@ -25,8 +25,11 @@ import MakeFieldProjectSection from './MakeFieldProjectSection'
 import ManageTabs, { type ManageTab } from './ManageTabs'
 import MetadataSection from './MetadataSection'
 import SharingSection, { shareBadgeLevel } from './SharingSection'
+import { asShown, groupsOf, SHARING_MOVED, sharingMoved, tierOf, type StoredShares } from './sharesEdit'
 import TransferOwnershipSection from './TransferOwnershipSection'
 import CloseButton from '@/components/CloseButton'
+import ReadFailed from '@/components/ReadFailed'
+import { readFault } from '@/lib/readFault'
 
 /**
  * Talus 21 + 23 + 24 — the "Manage" dialog for a saved web map: Link · Sharing · Delete protection
@@ -51,6 +54,7 @@ export default function ManageMapDialog({
   accessToken,
   onProtectionChange,
   onSharesChange,
+  onItemPublic,
   onTransferred,
   onFieldProjectGenerated,
   onClose,
@@ -59,6 +63,8 @@ export default function ManageMapDialog({
   accessToken: string
   onProtectionChange?: (value: boolean) => void
   onSharesChange?: (level: ShareLevel) => void
+  /** A layer or raster of the map was made public from the review step, so its own row's badge can follow. */
+  onItemPublic?: (kind: 'layer' | 'raster', id: string) => void
   onTransferred?: () => void
   onFieldProjectGenerated?: () => void
   onClose: () => void
@@ -75,6 +81,9 @@ export default function ManageMapDialog({
   const [nonadminMayPublic, setNonadminMayPublic] = useState(false) // org policy
   const [nonadminMayTransfer, setNonadminMayTransfer] = useState(false) // org policy
   const [error, setError] = useState<string | null>(null)
+  const [shared, setShared] = useState<StoredShares | null>(null) // the sharing as it stood when this dialog read it
+  const [loadError, setLoadError] = useState<string | null>(null) // why that read failed; cleared by the next good one
+  const [attempt, setAttempt] = useState(0) // raised by Try again
   const [saving, setSaving] = useState(false)
 
   // Review phase (the make-public cascade). Rasters joined the review (raster-public slice);
@@ -99,6 +108,8 @@ export default function ManageMapDialog({
       .then(([shares, available, org]) => {
         if (!active) return
         loadedFor.current = map.id
+        setLoadError(null)
+        setShared(shares)
         // Broadest tier wins: public ⊃ organization ⊃ owner.
         setLevel(shares.publicAccess ? 'public' : shares.organizationOnly ? 'org' : 'owner')
         setSelected(new Set(shares.groups.map((g) => g.group_id)))
@@ -107,11 +118,11 @@ export default function ManageMapDialog({
         setNonadminMayPublic(org.nonadminCanSharePublic)
         setNonadminMayTransfer(org.nonadminCanTransferOwnership)
       })
-      .catch((e) => active && setError(e instanceof ApiError ? e.message : String(e)))
+      .catch((e) => active && setLoadError(readFault(e)))
     return () => {
       active = false
     }
-  }, [map.id, accessToken])
+  }, [map.id, accessToken, attempt])
 
   // Whether THIS caller may toggle Public Access (server re-enforces): admins always; a non-admin
   // owner only when org policy allows. The tier itself only appears when the deployment enables it.
@@ -150,24 +161,32 @@ export default function ManageMapDialog({
     })
   }
 
+  function showSharing(shares: StoredShares): void {
+    setShared(shares)
+    setLevel(tierOf(shares))
+    setSelected(groupsOf(shares))
+  }
+
   async function save(): Promise<void> {
+    if (shared === null) return
     setSaving(true)
     setError(null)
-    // The radio level maps onto the two independent backend tiers; Owner Only clears both.
-    const organizationOnly = level === 'org'
-    const publicAccess = level === 'public'
     try {
-      const updated = await setWebMapShares(
-        map.id,
-        { organizationOnly, groups: [...selected], publicAccess },
-        accessToken,
-      )
+      const now = await fetchWebMapShares(map.id, accessToken)
+      if (sharingMoved(shared, level, selected, now)) {
+        showSharing(now)
+        onSharesChange?.(shareBadgeLevel(now))
+        setError(SHARING_MOVED)
+        setSaving(false)
+        return
+      }
+      const updated = await setWebMapShares(map.id, asShown(level, selected), accessToken)
       // Patch the catalog row's badge live from the authoritative response — no reload (mirrors the
       // delete-protection padlock). Fires before the cascade branch, since the share IS saved here.
       onSharesChange?.(shareBadgeLevel(updated))
       // Cascade: a public map whose layers aren't public renders blank for the public. Always
       // prompt when public + any non-public layer (decision §F3b — surface the gap every time).
-      if (publicAccess) {
+      if (level === 'public') {
         try {
           const review = await fetchWebMapPublicLayerReview(map.id, accessToken)
           const nonPublic = review.layers.filter((l) => !l.isPublic)
@@ -197,16 +216,40 @@ export default function ManageMapDialog({
   async function updateLayerSharing(): Promise<void> {
     setPublishing(true)
     setError(null)
+    const done = new Set<string>()
     try {
       for (const key of reviewChecked) {
         if (key.startsWith('raster:')) {
-          await setRasterPublicShare(key.slice('raster:'.length), true, accessToken)
+          const id = key.slice('raster:'.length)
+          await setRasterPublicShare(id, true, accessToken)
+          onItemPublic?.('raster', id)
         } else {
           await setLayerPublicShare(key, true, accessToken)
+          onItemPublic?.('layer', key)
         }
+        done.add(key)
       }
       onClose()
     } catch (e) {
+      // The ones before it are public now, and so is the one that failed if only its answer was lost. Read which
+      // are, so that none of them stays listed as not. If that fails too, the ones before it are known all the same.
+      try {
+        const now = await fetchWebMapPublicLayerReview(map.id, accessToken)
+        for (const { layerId } of now.layers.filter((l) => l.isPublic)) {
+          onItemPublic?.('layer', layerId)
+          done.add(layerId)
+        }
+        for (const { rasterId } of now.rasters.filter((r) => r.isPublic)) {
+          onItemPublic?.('raster', rasterId)
+          done.add(`raster:${rasterId}`)
+        }
+      } catch {
+        /* the failure below is the one to tell */
+      }
+      if ([...reviewChecked].every((key) => done.has(key))) return onClose() // all of it is done
+      setReviewLayers((prev) => prev.filter((l) => !done.has(l.layerId)))
+      setReviewRasters((prev) => prev.filter((r) => !done.has(`raster:${r.rasterId}`)))
+      setReviewChecked((prev) => new Set([...prev].filter((key) => !done.has(key))))
       setError(e instanceof ApiError ? e.message : String(e))
       setPublishing(false)
     }
@@ -256,12 +299,26 @@ export default function ManageMapDialog({
                     </div>
                   </div>
 
-                  {groups === null && error === null ? (
-                    <p className="modal__muted">Loading sharing…</p>
+                  {/* No choices until the sharing has been read: shown without, they would be untrue. */}
+                  {groups === null ? (
+                    loadError !== null ? (
+                      <ReadFailed
+                        what="The sharing"
+                        why={loadError}
+                        onRetry={() => {
+                          setLoadError(null)
+                          setAttempt((n) => n + 1)
+                        }}
+                      />
+                    ) : (
+                      <p className="modal__muted">Loading sharing…</p>
+                    )
                   ) : (
                     <SharingSection
                       itemNoun="map"
-                      groups={groups ?? []}
+                      groups={groups}
+                      sharedWith={shared?.groups}
+                      busy={saving}
                       level={level}
                       onLevelChange={setLevel}
                       selected={selected}

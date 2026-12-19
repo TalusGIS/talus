@@ -50,6 +50,7 @@ log = structlog.get_logger(__name__)
 router = APIRouter(tags=["export"])
 
 _NOT_FOUND = "export not found"
+_ARCHIVE_GONE = "the archive is no longer on the server; start a new export"
 # Declared last on each route, so a caller who is not an administrator is refused before anything
 # is said about an id.
 export_job_id = path_id("job_id", _NOT_FOUND)
@@ -202,6 +203,10 @@ async def export_download_link(
     ticket = await svc.mint_ticket(conn, job_id, actor=admin.id)
     if ticket is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND)
+    # Said here, where the page can show it. The link is opened by the browser itself, and a refusal
+    # there would replace the page. A server restored from a backup has the job and not its archive.
+    if not svc.archive_path(job_id).is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_ARCHIVE_GONE)
     return {"path": f"/export-download/{ticket}", "expiresInSeconds": svc.TICKET_SECONDS}
 
 

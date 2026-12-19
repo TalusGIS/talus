@@ -51,6 +51,15 @@ export function buildWebSchedule(form: ScheduleForm, timezone: string): WebSourc
     : null
 }
 
+/** The time zone a source's schedule is set in. A source keeps the one it has, so changing the hour does
+ *  not also move it to wherever this browser happens to be. A paused source is being set up afresh, by
+ *  its new owner or one who has come back, so it is put on this person's clock, unless the source's own
+ *  times are read in its zone: then another zone would move every one of them at the next refresh. */
+export function scheduleZone(source: Pick<WebSource, 'paused' | 'timesReadInZone' | 'schedule'>, browserZone: string): string {
+  if (source.paused && !source.timesReadInZone) return browserZone
+  return source.schedule.timezone ?? browserZone
+}
+
 export function webScheduleLabel(s: WebSourceSchedule): string {
   if (s.kind === 'nightly') {
     const at = `nightly at ${String(s.hour ?? 2).padStart(2, '0')}:00`

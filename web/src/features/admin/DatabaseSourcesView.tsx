@@ -94,6 +94,14 @@ function formFromRow(r: SqlConnection): ConnForm {
   }
 }
 
+/** Would a save give the stored password to another server, or under other security? Then the server asks for it again. */
+function goesElsewhere(r: SqlConnection, f: ConnForm): boolean {
+  return (
+    r.dialect !== f.dialect || r.host !== f.host.trim().toLowerCase().replace(/\.+$/, '') || String(r.port) !== f.port.trim() ||
+    r.tlsMode !== f.tlsMode || f.caPem.trim() !== '' || (f.clearCaBundle && r.hasCaBundle)
+  )
+}
+
 type PullStep = { step: 'table' } | { step: 'columns'; table: SqlCatalogTable } | { step: 'done'; pull: SqlPull }
 
 interface ColumnPick {
@@ -505,7 +513,7 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
           </label>
           <div className="sign-form__field">
             <span>Password</span>
-            {editingRow?.hasPassword && !form.clearPassword && !form.replacingPassword ? (
+            {editingRow?.hasPassword && !form.clearPassword && !form.replacingPassword && !form.password && !goesElsewhere(editingRow, form) ? (
               <p>
                 <span className="sa-badge sa-badge--on">Password set</span>{' '}
                 {editingRow.passwordUnavailable && (
@@ -522,7 +530,15 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
                 <button type="button" className="btn btn--sm" onClick={() => setForm({ ...form, clearPassword: false })}>Undo</button>
               </p>
             ) : (
-              <input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} autoComplete="new-password" />
+              <>
+                <input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} autoComplete="new-password" />
+                {editingRow?.hasPassword && goesElsewhere(editingRow, form) && (
+                  <p className="sa__muted">
+                    Enter the password again, or remove it: you changed where this connection goes, or how it is secured.{' '}
+                    <button type="button" className="btn btn--sm btn--danger" onClick={() => setForm({ ...form, clearPassword: true, password: '' })}>Clear</button>
+                  </p>
+                )}
+              </>
             )}
           </div>
           <label className="sign-form__field">

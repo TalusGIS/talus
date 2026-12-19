@@ -13,10 +13,12 @@
  *    rows' own behavior); the row label comes from the shared fieldLabel prettifier.
  *  - Booleans render Yes/No; empty/null renders '—' (the popupRows conventions).
  */
+import { esriDateToIso } from '@/features/map/esriDates'
 import { fieldLabel } from '@/features/map/fields'
 import { isSlotId } from '@/features/map/layers'
 import type { LayerConfig } from '@/features/map/types'
-import type { CustomField, DomainValue, WebMapPopupConfig } from '@/lib/api'
+import type { CustomField, DomainValue, LayerColumn, WebMapPopupConfig } from '@/lib/api'
+import { temporalText } from '@/lib/formatTemporal'
 
 /** What the popup reads off one field definition. Narrow on purpose: a signed-out viewer's
  *  definitions come from the public columns door, which carries exactly this much. */
@@ -37,6 +39,14 @@ function display(v: unknown): string {
 
 function asRecord(v: unknown): Record<string, unknown> {
   return v && typeof v === 'object' ? (v as Record<string, unknown>) : {}
+}
+
+/** A reference layer's properties as a person reads them. Its server sends a date as a bare number of
+ *  milliseconds; every other value is shown as it came. `columns` is the server's own list of fields. */
+function datesShown(props: unknown, columns: LayerColumn[]): Record<string, unknown> {
+  const out = { ...asRecord(props) }
+  for (const c of columns) if (c.type.startsWith('timestamp') && c.name in out) out[c.name] = esriDateToIso(out[c.name])
+  return out
 }
 
 /** Resolve one field name to its display value off the fetched props (rules above). */
@@ -65,14 +75,15 @@ function valueOf(
   return display(flat[name])
 }
 
-/** Row label for a configured field: the owner-defined label when the slot defines one, else prettified. */
-function labelOf(name: string, slot: boolean, defs: SlotFieldDefs | null): string {
+/** Row label for a configured field: the owner-defined label when the slot defines one, or the display name
+ *  a reference layer's server gives it, else prettified. */
+function labelOf(name: string, slot: boolean, defs: SlotFieldDefs | null, columns: LayerColumn[] | null): string {
   if (slot) {
     const def = defs?.fields.find((f) => f.fieldKey === name)
     if (def) return def.label
     if (name === 'notes') return 'Notes'
   }
-  return fieldLabel(name)
+  return columns?.find((c) => c.name === name)?.label ?? fieldLabel(name)
 }
 
 /** The slot DEFAULT rows (fork §4.1 — the deferred auto-fields): Notes + every ACTIVE owner-defined
@@ -95,19 +106,23 @@ function slotAutoRows(props: unknown, defs: SlotFieldDefs | null): Array<[string
 }
 
 /** The popup rows for a page: configured list when present (order = array order), else the defaults —
- * built-ins/views keep their curated/auto popupRows; slots get the auto-fields default. */
+ * built-ins/views keep their curated/auto popupRows; slots get the auto-fields default. `columns` is given
+ * for a reference layer alone. */
 export function popupRowsFor(
   config: LayerConfig<unknown>,
   props: unknown,
   cfg: WebMapPopupConfig | undefined,
   defs: SlotFieldDefs | null,
+  columns: LayerColumn[] | null = null,
 ): Array<[string, string]> {
   const slot = isSlotId(config.id)
+  const shown = columns ? datesShown(props, columns) : props
   if (cfg?.fields != null) {
-    return cfg.fields.map((f) => [labelOf(f.name, slot, defs), valueOf(f.name, props, slot, defs)])
+    return cfg.fields.map((f) => [labelOf(f.name, slot, defs, columns), valueOf(f.name, shown, slot, defs)])
   }
   if (slot) return slotAutoRows(props, defs)
-  return config.popupRows(props)
+  const rows = config.popupRows(shown)
+  return columns ? rows.map(([name, v]) => [columns.find((c) => c.name === name)?.label ?? name, v]) : rows
 }
 
 /** The popup page title + eyebrow (fork §4.2): the title FIELD's value names the page, with the layer label
@@ -120,11 +135,12 @@ export function popupTitleFor(
   props: unknown,
   cfg: WebMapPopupConfig | undefined,
   defs: SlotFieldDefs | null,
+  columns: LayerColumn[] | null = null,
 ): { title: string; eyebrow?: string } {
   const field = cfg?.titleField ?? config.popupTitleField
   if (field) {
-    const v = valueOf(field, props, isSlotId(config.id), defs)
-    if (v !== '—') return { title: v, eyebrow: config.label }
+    const v = valueOf(field, columns ? datesShown(props, columns) : props, isSlotId(config.id), defs)
+    if (v !== '—') return { title: (columns && temporalText(v)) || v, eyebrow: config.label }
   }
   return { title: config.label }
 }

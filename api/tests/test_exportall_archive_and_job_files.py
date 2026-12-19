@@ -402,8 +402,11 @@ class _Pool:
         yield _GoneConn()
 
 
-def _drive(monkeypatch, tmp_path, ready, *, still_ready=None, export_layer=None):
-    """Run one job to its end and return (job id, how it was finished, the warnings it carried)."""
+def _drive(monkeypatch, tmp_path, ready, *, still_ready=None, export_layer=None, asked_to_stop=lambda: False,
+           older=None):
+    """Run one job to its end and return (job id, how it was finished, the warnings it carried).
+    `asked_to_stop` answers for the job's row when a finished export is recorded; `older` collects the
+    jobs whose completion was used to remove an older archive."""
     monkeypatch.setattr(settings, "storage_root", str(tmp_path))
     monkeypatch.setattr(svc, "volume_space", lambda: (10**12, 10**12))
     ended: list[dict] = []
@@ -415,7 +418,10 @@ def _drive(monkeypatch, tmp_path, ready, *, still_ready=None, export_layer=None)
         return False
 
     async def finish(_c, _job_id, **k):
+        if k["status"] == "completed" and asked_to_stop():
+            return False  # as the database's own statement answers
         ended.append(k)
+        return True
 
     async def ready_layers(_conn):
         return ready, []
@@ -423,7 +429,9 @@ def _drive(monkeypatch, tmp_path, ready, *, still_ready=None, export_layer=None)
     async def no_lists(_conn, _archive, _warn):
         return None
 
-    async def none_older(_c, _job_id):
+    async def none_older(_c, job_id):
+        if older is not None:
+            older.append(job_id)
         return []
 
     monkeypatch.setattr(svc, "update_progress", nothing)
@@ -474,6 +482,114 @@ def test_a_layer_that_is_still_there_and_cannot_be_exported_fails_the_export_and
     assert end["error"] == ("The layer tal_aaaaaaaa could not be exported: it is not a hosted layer or table "
                             "that is ready.")
     assert not svc.job_dir(job_id).exists()
+
+
+def test_a_stop_asked_for_while_the_archive_is_checksummed_is_kept_and_the_older_archive_too(monkeypatch, tmp_path):
+    asked, older = [], []
+    real = runner.file_sha256
+
+    def checksum(path):
+        asked.append(path)  # the administrator presses Cancel here, after the last look at the request
+        return real(path)
+    monkeypatch.setattr(runner, "file_sha256", checksum)
+    job_id, end = _drive(monkeypatch, tmp_path, [], asked_to_stop=lambda: bool(asked), older=older)
+    assert (end["status"], end["error"]) == ("canceled", None)
+    assert older == []                              # no older archive was removed for it
+    assert not svc.job_dir(job_id).exists()         # and nothing of this one is left
+
+    older.clear()
+    monkeypatch.setattr(runner, "file_sha256", real)
+    job_id, end = _drive(monkeypatch, tmp_path, [], older=older)
+    assert end["status"] == "completed" and older == [job_id] and svc.archive_path(job_id).is_file()
+
+
+def test_a_missing_attachment_is_named_and_the_warnings_name_the_real_columns(monkeypatch, tmp_path):
+    from app.exportall.gpkg_writer import WriteStats
+    from app.exportall.layer_export import LayerResult
+    from datetime import datetime, timezone
+    stats = WriteStats(rows=1, not_as_typed={"fid": 2}, text_columns={"fid": "fid___as_stored"},
+                       other_values=1, other_values_column="talus_other_values_")
+
+    class _Writer:
+        def close(self):
+            return stats
+
+        def write_attachments(self, _rows):
+            pass
+
+        def abort(self):
+            pass
+
+    async def one_layer(_conn, layer_id, dest, *, should_stop, on_progress, in_snapshot):
+        open(dest, "wb").close()
+        await in_snapshot(_Attachments(), _Writer(), ["id", "objectid"])
+        return LayerResult(layer_id=layer_id, display_name="Hydrants", table="hydrants", rows=1,
+                           snapshot_at=datetime(2026, 12, 18, tzinfo=timezone.utc), stats=stats, spatial=True), _Writer()
+
+    def stored(key):
+        if key == "gone":
+            raise runner.MediaObjectMissing(key)
+        return iter([b"photo"])
+    monkeypatch.setattr(runner, "export_layer", one_layer)
+    monkeypatch.setattr(runner, "iter_object", stored)
+    job_id, end = _drive(monkeypatch, tmp_path, [_HYDRANTS])
+    assert end["status"] == "completed", end
+    import json
+    with zipfile.ZipFile(svc.archive_path(job_id)) as z:
+        layer = json.loads(z.read("manifest.json"))["layers"][0]
+        names = set(z.namelist())
+        readme = z.read("README.txt").decode()
+    feature = "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+    there, gone = (f"attachments/hydrants__tal_aaaaaaaa/{feature}/{n}" for n in ("001_a.jpg", "002_b.jpg"))
+    assert (layer["attachments"], layer["attachments_missing"]) == (1, 1)
+    assert layer["attachments_missing_files"] == [gone]
+    assert there in names and gone not in names
+    said = " ".join(end["warnings"])
+    assert "attachments_missing_files" in said
+    assert "in the column fid___as_stored." in said and "in the column talus_other_values_." in said
+    assert "in the column fid___as_stored." in readme
+
+
+class _Attachments:
+    """Two attachments of one feature; the first answer is the rows, the last is the count of orphans."""
+    def __init__(self):
+        self._rows = [
+            {"feature_id": "3f2504e0-4f89-11d3-9a0c-0305e82c3301", "feature_fid": 1, "object_key": key,
+             "filename": name, "content_type": "image/jpeg", "byte_size": 5, "created_at": None,
+             "captured_at": None, "added_by": None}
+            for key, name in (("there", "a.jpg"), ("gone", "b.jpg"))]
+
+    def cursor(self, **_k):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_a):
+        return False
+
+    async def execute(self, *_a, **_k):
+        pass
+
+    async def fetchmany(self, _n):
+        rows, self._rows = self._rows, []
+        return rows
+
+    async def fetchone(self):
+        return (0,)
+
+
+def test_the_readme_names_every_part_of_the_archive_and_what_is_left_out():
+    from datetime import datetime, timezone
+    text = " ".join(runner._readme(datetime(2026, 12, 18, tzinfo=timezone.utc), [], False, []).split())
+    for part in ("layers/", "attachments/", "web-maps/", "story-maps/", "dashboards/", "reports/", "metadata/",
+                 "lists/", "rasters/", "manifest.json"):
+        assert part in text, part
+    left_out = text[text.index("WHAT IS NOT HERE"):]
+    for thing in ("colours and symbols", "its form", "rules, defaults and calculations", "links to related tables",
+                  "schedules", "field packs", "field project files", "history of edits", "basemap", "backups",
+                  "view's columns, its filter and any table joined to it"):
+        assert thing in left_out, thing
 
 
 def test_the_refusal_of_a_layer_names_it():

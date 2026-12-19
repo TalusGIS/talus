@@ -142,7 +142,8 @@ map's other layers, so check those yourself.
 
 - **No Story map in New, no Stories tab:** the deployment has no valid license that includes
   story maps. An administrator checks Admin → Talus+ → **License** (`talus-plus-runbook.md`).
-- ***Stories aren’t available here.*** The list could not load. Sign in again and reload.
+- ***Stories aren’t available here.*** Story maps are not licensed on this deployment, or you are not signed in.
+- ***The stories could not be loaded.*** The list could not be read just now. Choose **Try again**.
 - ***This editor isn’t available.*** Your account is not a publisher or administrator, or the story
   could not be opened.
 - **An error saying a step *names a layer not on this story's map*:** a layer was removed from the

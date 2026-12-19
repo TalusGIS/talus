@@ -781,5 +781,8 @@ echo "  [control] every fixture is still there, read by its owner"
 
 [ "$NOFIX" -gt 0 ] && echo "  not probed: $NOFIX routes on a kind of item this script does not make (a job), or could not make on this server"
 sw_report inv63
-if [ "$SW_FAIL" -eq 0 ]; then echo "inv63: PASS"; exit 0; fi
+# A healthy server gives about 97 in 100. These routes refuse inside their own code, so where the server's
+# description of its API could not be read (above) about one in five answers before its gate is reached.
+ENOUGH=90; [ -s "$SCHEMA" ] || ENOUGH=70
+if [ "$SW_FAIL" -eq 0 ] && sw_enough inv63 "$ENOUGH"; then echo "inv63: PASS"; exit 0; fi
 echo "inv63: FAIL"; exit 1

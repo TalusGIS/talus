@@ -10,6 +10,7 @@ saving, sharing and embedding a map. Creating layers and importing data are in `
 |---|---|
 | Open a new map, add layers, try labels, filters and pop-ups | Any signed-in user (kept only if the map is saved) |
 | Save a new map | Publishers and administrators |
+| Import an ArcGIS web map | Publishers and administrators |
 | Change and re-save a saved map, its bookmarks and layer names | The map's owner or an administrator |
 | Change a layer's style | People who can manage that layer |
 | Add, move, reshape or delete features | Editors, publishers and administrators with edit permission on the layer |
@@ -24,6 +25,57 @@ saving, sharing and embedding a map. Creating layers and importing data are in `
 
 A visitor who is not signed in sees the **New map** link, but it leads to sign-in: only signed-in users
 can build a map.
+
+## Import a map from ArcGIS
+
+A publisher can bring a public ArcGIS web map into Talus. Talus reads the map in your browser, makes a
+Talus map with the same layers in the same order, and gives you a report of what came across and what
+did not.
+
+1. In **Catalog**, choose **+ Import an ArcGIS web map**.
+2. Paste the map's address (its item page or its Map Viewer link) and choose **Read the map**. Or choose
+   the map's JSON file, if you have saved one.
+3. Talus lists the servers the map's layers are on. Check the list, then choose **Continue: ask these
+   servers**. No server is asked anything before this.
+4. Read the report. For each layer it says what the layer becomes, what came across, what changed and
+   what was left out, with the reason.
+5. To copy a layer into Talus, tick **Copy into Talus instead** under it. Talus shows how many features
+   the copy would hold.
+6. Change the **Name** if you want, then choose **Create the map**, or **Copy … and create the map** when
+   layers are ticked. Then choose **Open the map**.
+
+**What a layer becomes.** Each layer starts as a reference: it stays on its own server and is drawn live
+from there, in one color, like a layer added with **Add from URL**. Feature layers, map and image
+services, tiled services and GeoJSON layers come across this way. A layer you copy becomes a new Talus
+layer that you own. The copy keeps a single-symbol, unique-value or number-range style, and the pop-up
+and labels the map gave it. Its fields go by their own names, not by the display names ArcGIS gives them, and
+it does not keep heights, measures, attachments or features with no shape.
+
+**What comes across:** layer order and names, which layers are switched on, scale ranges (as zooms), a
+layer's filter, the pop-up's title field and field list, labels that show one field, the starting view,
+bookmarks, the map's summary, and the credits of the map and its layers. The basemap becomes the nearest Talus basemap.
+
+**What does not:** Arcade expressions, charts and custom text in pop-ups; layer groups (their layers
+come across ungrouped); tables; vector tile, WMS and KML layers; map notes; smooth color ramps, symbols
+sized by a number, heat maps, clustering and picture symbols; the words for a field's codes (Talus shows
+each code as it is stored); a layer's transparency; transparent markers and lines (they are drawn solid). A layer that needs an
+ArcGIS sign-in is left out. The report names each one.
+
+Good to know:
+
+- The map must be shared with everyone in ArcGIS. For one that is not, save its JSON and import the
+  file; its layers that need a sign-in are still left out.
+- Talus does not keep the report. Save it with **Save the report (text)**.
+- If Talus does not answer when the map is created, look for the map in the **Catalog** before you try again: it may
+  have been made.
+- A copy is put together in your browser. The map uses a copy only if it is whole. If Talus refuses some
+  of its features, the map keeps the ArcGIS layer, and the report says how many were refused and why. The
+  features that were accepted stay in the **Catalog** as a layer of your own, which you can keep or delete.
+- Import a very large layer from a file instead, with **Import data** (see `guide-layers.md`).
+- A copied date keeps its day, read in UTC, so an evening time can show the next day. The time of day is
+  not kept. Attachments are not copied.
+- Your browser does the reading. The Talus server fetches nothing, and Talus never stores an ArcGIS
+  sign-in token.
 
 ## Add layers
 
@@ -298,7 +350,7 @@ Choose **Export** in the header bar.
    **Copy** copies the map's link.
 
 Leaving with unsaved changes asks "Leave this map?". Changes kept on your device from an earlier visit
-are offered back with **Restore** or **Discard**.
+are offered back to you, and to nobody else, with **Restore** or **Discard**.
 
 Sharing a map does not share its layers. A viewer who cannot see a layer gets the rest of the map and a
 notice such as "1 layer in this map is unavailable to you and was skipped." Making a map public opens

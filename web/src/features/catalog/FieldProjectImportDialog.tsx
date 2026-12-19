@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 
-import { ApiError, apiOrigin, downloadFieldProject, fetchOrgSettings } from '@/lib/api'
+import { ApiError, downloadFieldProject } from '@/lib/api'
 import type { FieldProjectSummary, PatMinted } from '@/lib/api'
 import { MintTokenModal } from '@/features/profile/AccessTokens'
 
 import ImportQr from './ImportQr'
 import CloseButton from '@/components/CloseButton'
+import useAdvertisedBase from '@/components/useAdvertisedBase'
 
 /**
  * The Field-project OPEN affordance (decision-field-projects.md F7): clicking a field project
@@ -107,7 +108,6 @@ export default function FieldProjectImportDialog({
   accessToken: string
   onClose: () => void
 }) {
-  const [advertised, setAdvertised] = useState<string | null>(null)
   const [downloading, setDownloading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   // Crew-token flow: the composed credentialed URL exists ONLY in
@@ -120,17 +120,7 @@ export default function FieldProjectImportDialog({
   const [minted, setMinted] = useState<PatMinted | null>(null)
   const [pastedToken, setPastedToken] = useState('')
 
-  useEffect(() => {
-    let active = true
-    fetchOrgSettings(accessToken)
-      .then((s) => active && setAdvertised(s.advertisedBaseUrl))
-      .catch(() => active && setAdvertised(null))
-    return () => {
-      active = false
-    }
-  }, [accessToken])
-
-  const base = (advertised ?? apiOrigin()).replace(/\/+$/, '')
+  const { base, unset, notice } = useAdvertisedBase(accessToken)
   const archiveUrl = `${base}/api/v1/field-projects/${project.id}/archive`
   // The server's own PAT shape (ratelimit.PAT_SHAPE_RE) — a paste that doesn't match is
   // ignored, so a crafted string can never steer the composed URL's authority.
@@ -177,6 +167,8 @@ export default function FieldProjectImportDialog({
           <h2 className="modal__title">“{project.title}” on a phone</h2>
           <CloseButton onClick={onClose} />
         </div>
+
+        {notice}
 
         <section className="modal__section">
           <p className="modal__muted">
@@ -269,7 +261,7 @@ export default function FieldProjectImportDialog({
             legend shows <code>log_*</code> tables and no camera button, the project was opened
             the wrong way — delete it and import again.
           </p>
-          {advertised === null && (
+          {unset && (
             <p className="modal__muted">
               This URL currently uses the portal’s API address. An administrator can set the
               organization’s advertised base URL under Admin → Connections so it always shows an

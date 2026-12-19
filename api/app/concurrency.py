@@ -5,8 +5,11 @@ client read — the row's durable `row_version` (bigint, V035; stamped from
 `pg_current_xact_id()`), surfaced on reads as an opaque `version` (ETag) string.
 The guarded write adds `... AND row_version = %(expected)s::bigint`; a stale write
 touches 0 rows and we answer **409** with the CURRENT server row so the UI can show
-"changed by X" and refresh/merge. A write that omits the token is rejected **428** —
-there is no silent last-write-wins path left.
+"changed by X" and refresh/merge. A write that omits the token is rejected **428**, so
+the native API has no silent last-write-wins path. The one exception is the Esri
+FeatureServer door (routers/geoservices.py): applyEdits carries no version token, so
+desktop saves there are last-write-wins by design. They still bump row_version through
+the trigger, so a portal or Talus Field write holding an older version is still refused.
 
 `row_version` is chosen over `xmin` (32-bit, wraps, VACUUM FREEZE rewrites it — unfit
 for a token a field device holds offline) and `updated_at` (not universal; timestamp

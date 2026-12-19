@@ -348,7 +348,8 @@ class Settings(BaseSettings):
     # background for an administrator. Its files sit in their own subtree of the storage root, apart
     # from the media and raster subtrees, so a backup does not copy an archive and the sweep of
     # orphaned media never looks at one.
-    #   - retention_days: how long a finished archive is kept before housekeeping removes it.
+    #   - retention_days: how long a finished archive is kept. The export worker removes it then, whether
+    #     or not housekeeping is switched on; housekeeping does so too where no export worker runs.
     #   - reserve: an export is refused unless the volume would still have this much free once the
     #     archive is written: the larger of a share of the volume and a fixed floor.
     export_bucket: str = "talus-exports"

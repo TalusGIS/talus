@@ -57,7 +57,7 @@ publishers, as **Add from file** is, was turned down, because adding from a file
 ### §3.3 Large services
 
 A feature layer is fetched for the area in view only, up to 2,000 features, and fetched again when the map moves.
-When more are in view, the map says "Showing the first 2,000 features in view" and asks the reader to zoom in.
+When more are in view than are shown, the map says so and asks the reader to zoom in.
 Fetching the whole service up front was turned down, because a parcel service can hold hundreds of thousands of
 rows.
 
@@ -123,7 +123,8 @@ in Talus.
 
 - Services that need a sign-in.
 - WMS, WFS, and reading a WMTS capabilities document. A tile address covers the common tile case.
-- ArcGIS portal item pages and web maps. Layers only.
+- ArcGIS portal item pages. This feature adds one layer at a time; a whole web map is brought in by its own
+  import, added later (see [`decision-web-map-import.md`](decision-web-map-import.md)).
 - Relaying through the Talus server (§3.4), editing, and pop-ups on the picture kinds.
 
 Three things were added later by their own decisions. A publisher can save a reference to the catalog so that others
