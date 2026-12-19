@@ -3,6 +3,107 @@
 All notable changes to Talus GIS are documented here. Versions follow semantic
 versioning; entries describe the product surface, not internal development history.
 
+## v1.5.0 (2026-12-20)
+
+Import an ArcGIS web map, a faster layer list, and fixes to sharing, sign-in and working without a signal. **A new
+api image and one database migration.** No record is changed by it.
+
+### ★ Read before upgrading
+
+- **Check the sharing of anything you meant to keep private.** Faults in earlier releases could leave an item public
+  after you made it private. See Security, below.
+- **Save your maps before the upgrade.** Unsaved changes to a map that an earlier release kept in a browser are not
+  offered back.
+- **After the upgrade, reload the portal twice in every browser.** The first reload can still run the old one, which
+  can show old copies. People who use Talus Field then open it once while they have a signal.
+- **Upgrade with the command or by the standard procedure,** both in `docs/upgrade-runbook.md`, from 1.4.0, any 1.3
+  release, 1.2.0 or any 1.1 release. Coming from before 1.3.0, read the 1.3.0 entry below as well.
+- **This release has one database migration, so back up first.** It lets a username be used again after its person
+  was removed, and changes no record.
+- **Talus+ needs the 1.5.0 bundle.** Keep it outside the install folder.
+
+### Added
+
+- **Import an ArcGIS web map.** A publisher can import a public ArcGIS web map from the Catalog. Its layers arrive
+  in order as references to the services they already use, with filters, pop-ups, labels, bookmarks and the starting
+  view, and a report lists everything that did not come across. Any feature layer can be copied into Talus instead,
+  keeping its single-symbol, unique-value or number-range colors. The Talus server fetches nothing: your browser
+  does the reading.
+
+### Security
+
+- **Sharing is saved as it is shown.** Two faults could leave an item public after you made it private: the portal
+  could show an old copy of the sharing when the server was slow, and the Talus+ sharing dialog could put back the
+  earlier choice when your sign-in renewed. Save now sends exactly what is on the screen, says so when it fails, and
+  tells you if somebody else changed the sharing meanwhile.
+- **A publish to Open Data is made whole or not at all.** One that broke half way left the item public, said that it
+  had failed, and was missing from the activity report.
+- **Admin no longer says that public sharing is off when it may be on.** If the server's answer was lost while the
+  switch was turned on, the page went on saying that nothing was served publicly.
+- **The portal no longer keeps copies of lists and records in the browser.** On a shared computer, the next person
+  to sign in could be shown some that the person before had opened. Unsaved changes to a map are now offered only to
+  the person who made them.
+- **Sign out no longer stops at a question.** The sign-in service could ask "Do you want to log out?" and stay
+  signed in until somebody answered. On a shared computer, close the portal's other tabs too: one left open can go
+  on for a few minutes.
+- **A saved password or token is never sent to an address it was not entered for.** If you change the address of a
+  database connection, a locator or the mail server, Talus asks for the password or token again.
+- **Export everything cuts keys and passwords out of more places:** addresses in descriptions, metadata and group
+  summaries, and a key inside an address that is part of another one.
+- **The Helper sends diagnostics only while their preview is on the screen** (Talus+). Ctrl+Enter could send them
+  before the preview was shown.
+
+### Fixed
+
+**Without a signal**
+
+- **Talus Field starts without a signal after the portal was opened in the same browser.** Opening the portal, or
+  signing out of it, removed the files Field needs to start; packs and unsent work were not touched. If a browser
+  has lost them, Field fetches them again the next time it starts with a signal.
+
+**Work that was lost or refused**
+
+- **When the server or the sign-in service does not answer for a moment, the page and what you typed stay,** and
+  most pages say what could not be refreshed.
+- **A form no longer refuses a value that Talus would accept, or freezes while it checks a custom pattern.** Names
+  with accents were refused under some patterns. A long whole number that a browser would round is refused in words;
+  use a text field for it.
+- **A person is added whole or not at all.** When the sign-in or permission service failed in the middle, the person
+  could sign in but saw nothing that was shared with the organization.
+- **A username can be used again after its person was removed.** Adding them was refused with "already exists".
+- **Large batch geocoding, and an import that fails during a backup, no longer hold up other people's requests.**
+
+**Wrong results**
+
+- **A layer refreshed from an ArcGIS service no longer misses a feature** when the service changes while it is read.
+- **A dashboard fits the window.** In one narrower than about 1,340 pixels the right side was cut off, so boards
+  look different there than before. At any width, figures, dates, pie names and gauge scales that were cut off or
+  written over each other are now whole, smaller or shortened with dots. A phone still scrolls sideways.
+- **Gauges and charts are drawn again** after a filter that matched nothing is taken off.
+- **The Tasks page shows the tasks of the person and layer you chose,** also when answers arrive out of order.
+- **The two sides of a story's Before/After swipe stay at the same view** when a reader moves the map.
+- **A saved map's notes are always drawn,** and an ArcGIS layer shows its fields' display names and real dates in
+  pop-ups and tables.
+
+**Upgrades and recovery**
+
+- **An upgrade works on a server whose `admin` account was removed, and does not make the account again.** It
+  stopped at that point before. `docs/install-runbook.md` says how to make an administrator on purpose.
+- **The upgrade command is safer:** two cannot run on one server at once, the server is checked again after you
+  answer its question, the safety copy is written to the disk before anything is changed, and a copy that is not
+  whole is never put back.
+- **The commands that the upgrade and the doctor print work as printed.** The doctor names an upgrade that did not
+  finish, and says to run it with `sudo` instead of calling the install broken.
+
+### Changed
+
+- **The list of layers, and maps of ordinary layers, open faster.** The server was doing needless work before every
+  permission check and every map tile.
+- **The map sends your sign-in only with requests for this server's own tiles and rasters.**
+- **Documentation:** the README and FAQ say that when two people save the same feature from ArcGIS Pro, QGIS or
+  QField, the later save wins. They said every second save was stopped, which is true in the web app and Talus
+  Field.
+
 ## v1.4.0 (2026-12-17)
 
 Color a layer by number range, a layer's own colors in ArcGIS Pro and QGIS, and QGIS's OGC connection working on
@@ -207,9 +308,9 @@ one command to upgrade. **A new api image and seven database migrations.**
   Pause, Complete and Decline, and related records added on the phone.
 - **A date-and-time field**, stored as one instant and shown in each viewer's own time zone, in the portal, Talus
   Field, QField projects and the import doors.
-- **A layer kept up to date from a web address.** Give the server a public ArcGIS feature layer or GeoJSON file; it
-  refreshes a read-only layer by hand, nightly, or every so many hours. An address inside your network works only
-  once an administrator approves its host.
+- **A layer kept up to date from a web address.** Give Talus the address of a public ArcGIS feature layer or GeoJSON
+  file; it refreshes a read-only layer by hand, nightly, or every so many hours. An address inside your network works
+  only once an administrator approves its host.
 - **Export everything.** Admin → Export everything writes every layer as a GeoPackage, with photos and lists of
   maps, people and sharing, into one archive that opens without Talus.
 - **One command to upgrade.** `scripts/talus-upgrade.sh` takes a safety copy, upgrades, and goes back by itself if
