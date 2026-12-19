@@ -149,7 +149,7 @@ Bulk import creates local accounts only.
 
 1. Click **Disable** and confirm. They are signed out and cannot sign in. Their content and attribution are kept, and their scheduled database pulls stop. **Re-enable** reverses this.
 2. To remove them for good, click **Transfer…**, choose a **Successor** (another active user) and click **Transfer**. All their maps and layers move, keeping sharing and creator attribution. If an item fails, run it again. **Transfer…** moves maps and layers only. A raster or a field project stays with the departed account until you transfer it yourself, in the item's **Manage** dialog under **Transfer ownership** (`guide-portal.md`). On Talus+, a dashboard, a story or a report cannot be given a new owner in this release: it stays under the departed person's name, and their reports stop running once the account is disabled (`guide-reports.md`).
-3. Click **Delete** (shown only on disabled accounts). It cannot be undone. If they edited data, their name stays on that history. Their database connections are removed.
+3. Click **Delete** (shown only on disabled accounts). It cannot be undone. If they edited data, their name stays on that history. Their database connections are removed. Their username can be given to somebody new afterwards; that person then sees the removed person's open tasks in their own task list, so reassign those first.
 
 **Last-administrator guard:** the last enabled Administrator cannot be disabled, demoted or deleted.
 

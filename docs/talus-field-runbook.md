@@ -161,6 +161,14 @@ still sent, and **Discard** on its line puts the feature back. If someone
 edited the same feature in the portal meanwhile, the phone asks — **Keep mine** or **Keep theirs** —
 and never overwrites silently.
 
+A field can say **Format checked when synced**: the phone cannot judge that pattern by itself, so the server does when the
+edit is sent. If the server refuses it, the edit stays on the waiting list with the server's words. Open the feature, correct the
+value, and tap **Sync now**.
+
+**If the app does not open without a signal,** the browser has lost the app's own files; the packs and the edits waiting on
+the phone are still there. Open the app once with a signal: it fetches its files again in the background. Then close it, and
+try it once in airplane mode before the crew leaves.
+
 **N changes · Refresh** on the banner means the server has newer rows than the pack; tap it to pull
 them in without rebuilding the pack. Queued edits are never overwritten by a refresh.
 

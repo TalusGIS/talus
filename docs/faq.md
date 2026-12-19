@@ -154,7 +154,8 @@ learn.
 **Will an upgrade break our maps or dashboards?** An upgrade happens when you run it, never on its
 own. The upgrade runbook (`docs/upgrade-runbook.md`) starts with a backup that must visibly
 complete, each release is rehearsed on a test server before it is published, and the restore from
-that backup is rehearsed too.
+that backup is rehearsed too. One command, `scripts/talus-upgrade.sh`, does the upgrade: it takes a
+safety copy first, and puts the old release back by itself if the new one fails its checks.
 
 ## Common capability questions
 
