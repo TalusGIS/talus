@@ -3,6 +3,46 @@
 All notable changes to Talus GIS are documented here. Versions follow semantic
 versioning; entries describe the product surface, not internal development history.
 
+## v1.5.1 (2026-12-21)
+
+Sign out in Talus Field, and backups that say so when they fail. **A new api image. No database migration.**
+
+### ★ Read before upgrading
+
+- **Upgrade with the command or by the standard procedure,** both in `docs/upgrade-runbook.md`, from 1.5.0, 1.4.0,
+  any 1.3 release, 1.2.0 or any 1.1 release. Coming from before 1.5.0, read the 1.5.0 entry below as well: that
+  release has a database migration.
+- **Talus+ needs the 1.5.1 bundle.** Keep it outside the install folder.
+- **Talus Field updates itself.** After the upgrade, open it once with a signal, close it fully and open it again.
+
+### Changed
+
+- **Talus Field: Sign out is always in Settings,** with or without a signal. It asks first, and says what happens
+  to the packs and to edits that have not synced. A signed-out phone opens no pack until its person signs in again;
+  the edits wait and sync then.
+- **Talus Field: on a shared phone, nobody's unsynced edits are removed without a question.** When a different
+  person signs in, the app says whose edits are waiting and how many, and offers to keep them.
+- **Talus Field: Remove says how many unsynced edits go with the pack.**
+
+### Fixed
+
+**Backups**
+
+- **Failed backups no longer pile up.** A backup that failed was tried again every hour, and each try could leave
+  another copy of the databases, by default on the server's own disk. Now an incomplete copy is removed at once,
+  and a complete one is kept only until a later run has stored a newer one. Files that earlier releases left are
+  not removed.
+- **`scripts/talus-doctor.sh` goes by the last backup that succeeded,** and warns when the newest one failed. It
+  counted a failed one as a backup.
+- **A backup that breaks off,** on a full disk for example, no longer leaves a database connection open.
+
+**Talus Field**
+
+- **You are told when a photo did not upload.** After a save, the message closed together with the form, and nobody
+  saw it.
+- **The storage probe and "Opening map…" have a way back.** In the installed app, the only way out was to close it.
+- **The screens fill the phone from edge to edge.** A thin border showed around the list of maps and Settings.
+
 ## v1.5.0 (2026-12-20)
 
 Import an ArcGIS web map, a faster layer list, and fixes to sharing, sign-in and working without a signal. **A new
