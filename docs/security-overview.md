@@ -118,7 +118,7 @@ banner is not a surprise.
   portal's sign-in client, and re-pointing that client whenever the portal's address changes. The installer
   does not yet replace the account with a permanent one; that step is the operator's.
 - **What to do about it.** Nothing is required. The account is protected by a 192-bit random password that is
-  kept in the deployment's `.env` file, readable only by the server's root account and the API; no default
+  kept in the deployment's `.env` file, which other accounts on the server cannot read; no default
   password ships. One rule: **do not enrol a second factor on this account**, or on whichever account
   `KEYCLOAK_ADMIN_USER` names. The installer's realm-maintenance steps sign in as it with the user name and
   password alone, on every upgrade and every change of the portal's address. With a second factor on the account
@@ -223,7 +223,7 @@ banner is not a surprise.
 - **No secret ships as a default on the production install path.** The installer generates every deployment
   secret, with OpenSSL's cryptographic random generator, at install time rather than
   baking them into an image — so there is no well-known default credential to forget to change. The resulting
-  `.env` file is readable only by the server's root account and the API.
+  `.env` file cannot be read by other accounts on the server.
 - **Third-party credentials the platform stores are encrypted at rest.** Keys for external services an
   administrator configures (a commercial geocoder, for example) are held in the database as ciphertext under a
   per-deployment encryption key kept in `.env`, so a database dump or a query log never contains them in the
