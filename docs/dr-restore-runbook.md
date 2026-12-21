@@ -130,12 +130,15 @@ tuples by construction). On a server that still runs, download it from the backu
 `env/.env-<stamp>.age` from the backup target. Then decrypt it with the **same off-host private key**:
 
 ```
-age -d -i /path/to/key.txt -o .env .env-<stamp>.age      # -> the exact .env from that snapshot
+( umask 077; age -d -i /path/to/key.txt -o .env .env-<stamp>.age )   # -> the exact .env from that snapshot
+chmod 600 .env                                                      # it holds every password
 ```
 
-On a **new host**, put this `.env` in the install directory before you start Scenario B. The installer writes
-the address settings for the new location; you do not edit them by hand — see *"New-host reconfiguration"*
-below. To rehearse a restore that uses the backup's own `.env` in place of your current one, run
+On a **new host**, put this `.env` in the install directory before you start Scenario B. The installer sets its
+final mode and writes the address settings for the new location; you do not edit them by hand — see *"New-host
+reconfiguration"* below. On a **server that is already installed**, no installer follows. Once the file is in the
+install directory, run `sudo chown root:root .env && sudo chmod 640 .env`, so that root and the API can read it and
+nobody else can. To rehearse a restore that uses the backup's own `.env` in place of your current one, run
 `./scripts/restore-drill.sh --env-from-backup --age-key key.txt`.
 
 ---
@@ -276,7 +279,8 @@ was taken, your `.env`, the backup set, and — if your backups are encrypted �
 
 1. **Unpack the release and put your `.env` in it.** Unpack as in `install-runbook.md` §2, then copy your
    `.env` into that folder: the copy you kept, or the backup's own (`env/.env-<stamp>.age` in the backup target,
-   decrypted with your private key). **Do not run `scripts/talus-setup.sh` yet.** Without your `.env` in place it
+   decrypted with your private key). Run `chmod 600 .env` there at once: it holds every password, and the installer
+   sets its final mode. **Do not run `scripts/talus-setup.sh` yet.** Without your `.env` in place it
    would begin a new install, with new secrets that match nothing in your backup.
    *Talus+ servers:* open `.env` and delete the line that begins `COMPOSE_FILE=`. It names a file that is not on
    this machine yet, and every `docker compose` command stops until the line is gone. Step 7 writes it back.

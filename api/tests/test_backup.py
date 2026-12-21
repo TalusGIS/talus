@@ -306,7 +306,7 @@ def test_backup_env_file_returns_none_when_unreadable(tmp_path, monkeypatch):
         store = backup.FilesystemStorage(tmp_path / "bk")
         return await _backup_env_file(store,
                                       ["age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"],
-                                      "20260101-000000")
+                                      "20260101-000000", [])
 
     assert asyncio.run(case()) is None
 

@@ -64,9 +64,9 @@ post() { # <auth-header-or-empty> <json-body> -> prints http_code, sets BODY
 
 # A token minted from a username+password — the "does this password still work?" oracle.
 mint_with() { # <username> <password>
-  curl -sS -X POST "$TV_KC/realms/$TV_REALM/protocol/openid-connect/token" \
-    -d grant_type=password -d client_id="$TV_CLIENT" -d "client_secret=$TV_SECRET" \
-    -d username="$1" -d "password=$2" | tv_acc
+  printf '%s' "$TV_SECRET" | curl -sS -X POST "$TV_KC/realms/$TV_REALM/protocol/openid-connect/token" \
+    -d grant_type=password -d client_id="$TV_CLIENT" --data-urlencode client_secret@- \
+    -d username="$1" --data-urlencode password@<(printf '%s' "$2") | tv_acc
 }
 
 tv_mint viewer || { echo "inv27: FAIL — no viewer principal"; exit 1; }

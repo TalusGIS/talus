@@ -25,9 +25,9 @@ KC="${KEYCLOAK_URL:-http://localhost:$KP}"
 SECRET="$(env_val TALUS_PROVISIONER_CLIENT_SECRET)"
 [ -n "$SECRET" ] || { echo "inv23: FAIL — TALUS_PROVISIONER_CLIENT_SECRET missing from ./.env (provisioner never provisioned = the D5 class)"; exit 1; }
 
-# [1] the provisioner's own credential mints
-PT=$(curl -sS -X POST "$KC/realms/$REALM/protocol/openid-connect/token" \
-  -d grant_type=client_credentials -d client_id=talus-provisioner -d "client_secret=$SECRET" \
+# [1] the provisioner's own credential mints (secret and token stay out of every argument list: _principals.sh)
+PT=$(printf '%s' "$SECRET" | curl -sS -X POST "$KC/realms/$REALM/protocol/openid-connect/token" \
+  -d grant_type=client_credentials -d client_id=talus-provisioner --data-urlencode client_secret@- \
   | python3 -c "import sys,json;print(json.load(sys.stdin).get('access_token',''))" 2>/dev/null)
 if [ -n "$PT" ]; then
   echo "  [1] talus-provisioner client-credentials mint -> ok"
@@ -38,7 +38,7 @@ fi
 
 # [2] the grants bite: the same Admin-API read the portal's Admin -> Users flow depends on
 c=$(curl -sS -o /dev/null -w '%{http_code}' \
-  "$KC/admin/realms/$REALM/users?max=1&briefRepresentation=true" -H "Authorization: Bearer $PT")
+  "$KC/admin/realms/$REALM/users?max=1&briefRepresentation=true" -H @<(printf 'Authorization: Bearer %s\n' "$PT"))
 echo "  [2] provisioner Admin-API user list -> $c (expect 200; 403 = role grants missing)"
 case "$c" in
   200) : ;;

@@ -33,11 +33,16 @@ documented operator runbook (docs/dr-restore-runbook.md), NOT a button — there
 
 Fail-safe by construction (inherited from the seam): a job that throws is rolled back, recorded `error` in
 `maintenance_runs`, and retried next tick. `run_backup` additionally records an `error` row in
-`platform.backups` (a visible alarm) before re-raising, and always unlinks its temp dump.
+`platform.backups` (a visible alarm) before re-raising, and always unlinks its temp dump. What it had already stored
+is in no catalog row, so retention would never find it, and a job that fails is tried again at every tick. So:
+  - a PART of a set (dumps, `.env` copy) goes at once;
+  - a set stored WHOLE, by a run that failed afterwards (in the media copy, or at the catalog row), may be the newest
+    copy of the databases there is. It stays until a later run has stored one whole, so there is one at most.
 """
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import mimetypes
 import os
@@ -69,6 +74,7 @@ _DB_PREFIX = "db/"         # backup-target prefix the pg_dump artifacts live und
 _ENV_PREFIX = "env/"       # backup-target prefix the `.env` lifeboat artifact lives under (Talus 45)
 _CHUNK = 1 << 20           # 1 MiB streaming chunk for the dump
 _AGE_SUFFIX = ".age"       # appended to artifact keys when client-side encryption is on (Talus 40.1)
+_CLEANUP_SECONDS = 30      # how long a failed run may take to remove its own artifacts, all of them together
 
 
 # ---- Backup target (V090 DB override, else BACKUP_S3_* env; default: the local subtree) ----------
@@ -135,7 +141,8 @@ def _stat_backup_size(store: StorageBackend, key: str) -> int:
 
 def _remove_backup_object(store: StorageBackend, key: str) -> None:
     """Delete one artifact from the backup target (BLOCKING). Used ONLY by retention, on a DB-dump key beyond
-    the floor and past the age cutoff (HARD FENCE — old backups only)."""
+    the floor and past the age cutoff (HARD FENCE — old backups only), and on artifacts of failed runs, by
+    the exact keys those runs made (_remove_failed_run)."""
     store.delete(key)
 
 
@@ -268,21 +275,30 @@ async def _pg_dump_to_tempfile(dsn: str) -> str:
     argv, env = _pg_dump_argv_env(dsn)
     fd, path = tempfile.mkstemp(prefix="talus-backup-", suffix=".dump")
     os.close(fd)
-    proc = await asyncio.create_subprocess_exec(
-        *argv, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-    )
-    assert proc.stdout is not None and proc.stderr is not None
-    with open(path, "wb") as f:
-        while True:
-            chunk = await proc.stdout.read(_CHUNK)
-            if not chunk:
-                break
-            f.write(chunk)
-    stderr = (await proc.stderr.read()).decode("utf-8", "replace")
-    rc = await proc.wait()
-    if rc != 0:
-        os.unlink(path)
-        raise RuntimeError(f"pg_dump exited {rc}: {stderr.strip()[:500]}")
+    proc: asyncio.subprocess.Process | None = None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *argv, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        assert proc.stdout is not None and proc.stderr is not None
+        with open(path, "wb") as f:
+            while True:
+                chunk = await proc.stdout.read(_CHUNK)
+                if not chunk:
+                    break
+                f.write(chunk)
+        stderr = (await proc.stderr.read()).decode("utf-8", "replace")
+        rc = await proc.wait()
+        if rc != 0:
+            raise RuntimeError(f"pg_dump exited {rc}: {stderr.strip()[:500]}")
+    except BaseException:
+        if proc is not None and proc.returncode is None:
+            # Nobody takes its output any more: left alone it would wait for ever, with its connection and its locks.
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+        with contextlib.suppress(OSError):  # the first error is the one to report
+            os.unlink(path)  # above all when the disk ran full: the part written holds the last of its room
+        raise
     return path
 
 
@@ -401,8 +417,60 @@ class _ArtifactMeta:
     sha256: str
 
 
+async def _store_artifact(store: StorageBackend, key: str, path: str, made: list[str]) -> None:
+    """Upload one finished artifact, and note its key in `made`: what may be taken away again if this run fails.
+    Noted BEFORE the upload, because one that reports a fault can still have left the object behind. A key that
+    is there already is another run's (two that start in the same second have the same stamp), so it is never
+    noted; nor is one the target cannot tell us about."""
+    await run_in_threadpool(_ensure_backup_bucket, store)
+    try:
+        ours = key not in await run_in_threadpool(_list_backup_keys, store, key)
+    except Exception:  # noqa: BLE001 — not a reason to fail the backup
+        log.warning("backup_target_not_listed", key=key, exc_info=True)
+        ours = False
+    if ours:
+        made.append(key)
+    await run_in_threadpool(_put_backup_file, store, key, path)
+
+
+async def _remove_failed_run(store: StorageBackend, keys: list[str]) -> None:
+    """Remove artifacts a failed run had stored, by the exact keys it made. Best effort: never raises, so it
+    can neither hide why a run failed nor turn one that worked into a failure, and a target that no longer
+    answers holds it up for _CLEANUP_SECONDS at most. The media copy is never among the keys: that archive only
+    grows, and the next run counts on it."""
+    left = list(keys)
+    try:
+        async with asyncio.timeout(_CLEANUP_SECONDS):
+            for key in keys:
+                try:
+                    await run_in_threadpool(_remove_backup_object, store, key)
+                    left.remove(key)
+                except Exception:  # noqa: BLE001
+                    log.warning("backup_failed_run_remove_failed", key=key, exc_info=True)
+    except TimeoutError:
+        log.warning("backup_failed_run_remove_timed_out", keys=left)
+
+
+# The set a failed run had stored whole, by destination (endpoint, bucket): the keys to remove once a later run has
+# stored a whole set THERE. A destination that was left is not touched, as retention does not touch it either. Kept in
+# memory only: after a restart of the api nobody knows of such a set, and it stays until a person removes it.
+_kept: dict[tuple[str, str], list[str]] = {}
+
+
+async def _whole_set_stored(store: StorageBackend, where: tuple[str, str], stored: list[str],
+                            made: list[str] | None) -> None:
+    """A run has stored a whole set (`stored`, all its keys) and is over: the one a failed run had left can go.
+    `made` is what this run noted, if it failed: its set is then the one that is kept. None once the catalog
+    names the set, or may name it: then it is retention's, and never removed from here. A key of the older set
+    that this run has written over (the same stamp) is this run's now."""
+    older = _kept.pop(where, [])
+    if made is not None:
+        _kept[where] = made + [k for k in older if k in stored]
+    await _remove_failed_run(store, [k for k in older if k not in stored])
+
+
 async def _dump_one(store: StorageBackend, name: str, dsn: str, stamp: str,
-                    recipients: list[str]) -> _ArtifactMeta | None:
+                    recipients: list[str], made: list[str]) -> _ArtifactMeta | None:
     """Dump ONE database to the backup target: pg_dump -> verify the plaintext archive -> (encrypt) ->
     digest -> upload. Returns the stored-artifact metadata, or **None** when the DSN is empty (that database
     is deliberately not backed up — e.g. a deployment running identity/authz externally). Each call owns and
@@ -420,12 +488,11 @@ async def _dump_one(store: StorageBackend, name: str, dsn: str, stamp: str,
         await _verify_archive(path)  # the integrity gate runs on PLAINTEXT (can't list ciphertext)
         upload_path = path
         if encrypted:
+            tmp_paths.append(path + _AGE_SUFFIX)  # before the call: one that breaks off leaves a part of it
             upload_path = await _age_encrypt_file(path, recipients)
-            tmp_paths.append(upload_path)
         size, sha = await run_in_threadpool(_file_digest, upload_path)  # digest the STORED bytes
         key = f"{_DB_PREFIX}{name}-{stamp}.dump{suffix}"
-        await run_in_threadpool(_ensure_backup_bucket, store)
-        await run_in_threadpool(_put_backup_file, store, key, upload_path)
+        await _store_artifact(store, key, upload_path, made)
         return _ArtifactMeta(key, size, sha)
     finally:
         for p in tmp_paths:
@@ -450,8 +517,16 @@ def env_file_readable() -> bool:
         return False
 
 
+def _env_unreadable() -> RuntimeError:
+    """The one loud error for a `.env` that is to be in the backup and cannot be read."""
+    return RuntimeError(
+        f"include_env is on but the .env file at {settings.backup_env_path} is unreadable — "
+        "mount it read-only (./.env:/secrets/.env:ro) or clear the include-env toggle"
+    )
+
+
 async def _backup_env_file(store: StorageBackend, recipients: list[str],
-                           stamp: str) -> _ArtifactMeta | None:
+                           stamp: str, made: list[str]) -> _ArtifactMeta | None:
     """Capture the literal `.env` as an `age`-encrypted lifeboat artifact: copy the mounted file to a temp
     path -> encrypt to ALL recipients -> digest the CIPHERTEXT -> upload under `env/.env-<stamp>.age`. Returns
     the stored-artifact metadata, or **None** when the file is unreadable (the caller turns that into a loud
@@ -473,12 +548,11 @@ async def _backup_env_file(store: StorageBackend, recipients: list[str],
         except OSError:
             log.warning("backup_env_unreadable", path=src)  # path only — never the .env bytes
             return None
+        tmp_paths.append(plain + _AGE_SUFFIX)
         cipher = await _age_encrypt_file(plain, recipients)  # encrypt-only: <plain>.age
-        tmp_paths.append(cipher)
         size, sha = await run_in_threadpool(_file_digest, cipher)  # digest the STORED ciphertext
         key = f"{_ENV_PREFIX}.env-{stamp}.age"
-        await run_in_threadpool(_ensure_backup_bucket, store)
-        await run_in_threadpool(_put_backup_file, store, key, cipher)
+        await _store_artifact(store, key, cipher, made)
         return _ArtifactMeta(key, size, sha)
     finally:
         for p in tmp_paths:
@@ -519,7 +593,8 @@ async def run_backup(
     'manual' ("Back up now"). The job runs on the scheduler's lock-holding connection; we rollback before the
     long dumps so no snapshot is held across them (the session advisory lock survives — the T39 orphan-job
     pattern). A configured secondary DB that fails to dump raises (an incomplete set is never recorded 'ok');
-    an unconfigured (empty DSN) secondary is an honest skip.
+    an unconfigured (empty DSN) secondary is an honest skip. A run that fails removes the part of a set it had
+    stored; a whole set stays until a later run has stored one. The media it copied stays either way.
 
     Talus 43: encryption recipients are the EFFECTIVE list (override-or-env). The scheduler passes the `eff`
     it resolved for this tick; the manual path passes None, so we resolve it here on the same conn (manual
@@ -534,12 +609,18 @@ async def run_backup(
     # The destination label for the error row when the failure IS the resolution (decrypt error /
     # partial config) — replaced by the real label the moment the destination resolves.
     label = "(destination unresolved)"
+    store: StorageBackend | None = None
+    where = ("", "")
+    made: list[str] = []   # the keys that are this run's own, as it stores them
+    whole: list[str] = []  # every key of the set, once all of it is stored
+    listed = False         # the catalog names the set, or may name it
     try:
         # Resolve the destination for THIS run (with the secret — decrypt failure raises here and
         # becomes the visible error row, per the secrets.py read-path rule) and build the backend
         # once; every helper below uses it, so a mid-run settings change can't split a set.
         dest = await get_effective_backup_destination(conn, with_secret=True)
         label = dest.label
+        where = (dest.endpoint, dest.bucket)
         store = _store_for(dest)
 
         async with conn.cursor() as cur:
@@ -548,25 +629,28 @@ async def run_backup(
             pg_version = row[0] if row else None
         await conn.rollback()  # don't hold a read snapshot across the dumps/uploads
 
+        # 0) If the `.env` is to go along (see 1b), find out that it can be read before anything is dumped.
+        include_env = encrypted and eff.include_env
+        if include_env and not await run_in_threadpool(env_file_readable):
+            raise _env_unreadable()
+
         # 1) Dump all three databases. talusgis is required; keycloak/openfga skip on an empty DSN.
-        db = await _dump_one(store, "talusgis", _primary_dump_dsn(), stamp, recipients)
+        db = await _dump_one(store, "talusgis", _primary_dump_dsn(), stamp, recipients, made)
         if db is None:  # the primary DSN is always set — defensive
             raise RuntimeError("talusgis DSN is empty — cannot back up the primary database")
-        kc = await _dump_one(store, "keycloak", settings.backup_keycloak_db_url, stamp, recipients)
-        of = await _dump_one(store, "openfga", settings.backup_openfga_db_url, stamp, recipients)
+        kc = await _dump_one(store, "keycloak", settings.backup_keycloak_db_url, stamp, recipients, made)
+        of = await _dump_one(store, "openfga", settings.backup_openfga_db_url, stamp, recipients, made)
 
         # 1b) The `.env` lifeboat (Talus 45) — the fail-closed AND: included ONLY when encryption is on
         #     (`encrypted`) AND the include_env toggle is on. No recipients ⇒ `.env` is never read or written,
         #     regardless of the toggle. Encrypt-only; an unreadable file here RAISES (a loud error row), never
         #     a silent partial. The PUT-time readable check catches the common misconfig earlier.
         env = None
-        if encrypted and eff.include_env:
-            env = await _backup_env_file(store, recipients, stamp)
+        if include_env:
+            env = await _backup_env_file(store, recipients, stamp, made)
             if env is None:
-                raise RuntimeError(
-                    f"include_env is on but the .env file at {settings.backup_env_path} is unreadable — "
-                    "mount it read-only (./.env:/secrets/.env:ro) or clear the include-env toggle"
-                )
+                raise _env_unreadable()
+        whole = [a.object_key for a in (db, kc, of, env) if a]
 
         # 2) Incremental append-only copy of the live source buckets (attachments now, raster later). Dest
         #    keys carry the same suffix, so the existing-key diff matches what we store (encrypted or not).
@@ -618,9 +702,18 @@ async def run_backup(
                     copied, bytes_copied, label, pg_version, detail,
                 ),
             )
+        # A commit that reports a fault may have gone through all the same, and a backup the catalog lists must
+        # have its files: from here on this set is not removed, now or later.
+        listed = True
         await conn.commit()
+        await _whole_set_stored(store, where, whole, None)
         return MaintenanceResult(items_affected=1, bytes_freed=0, detail=detail)
     except Exception as exc:  # noqa: BLE001 — record a visible alarm, then re-raise so the harness retries
+        # The files first: where a part of a set had filled the disk, the alarm row itself needs the room.
+        if store is not None and whole:
+            await _whole_set_stored(store, where, whole, None if listed else made)
+        elif store is not None and made:
+            await _remove_failed_run(store, made)
         await _record_backup_error(conn, kind, started_at, str(exc), label)
         raise
 

@@ -99,11 +99,16 @@ gen_password() {
   return 1
 }
 
-# A request to the sign-in service that the install cannot go on without. A service that takes a request and never
-# answers it would hold an install or an upgrade for ever, so each has an end. Five minutes, because it must be far
-# beyond any answer that is only slow: the service is on this machine. Then the run stops, and can be run again.
+# No password, secret or token as an argument: on standard input, and the token through a pipe for curl's header.
+TOKEN=""
+bearer() { printf 'Authorization: Bearer %s\n' "$TOKEN"; }
+
+# A request to the sign-in service, with the token once there is one. A service that takes a request and never answers
+# it would hold an install or an upgrade for ever, so each has an end: five minutes, far beyond any answer that is
+# only slow, because the service is on this machine. Then the run stops, and can be run again.
 kc() {
-  kc_rc=0; curl -m 300 "$@" || kc_rc=$?
+  kc_rc=0
+  if [ -n "$TOKEN" ]; then curl -m 300 -H @<(bearer) "$@" || kc_rc=$?; else curl -m 300 "$@" || kc_rc=$?; fi
   if [ "$kc_rc" -eq 28 ]; then
     echo "FAIL: the sign-in service did not answer a request within 5 minutes. Its log: sudo docker compose logs keycloak" >&2
     exit 1
@@ -112,19 +117,17 @@ kc() {
 }
 
 echo "==> Obtaining Keycloak admin token..."
-TOKEN="$(kc -sf -X POST "$KC/realms/master/protocol/openid-connect/token" \
+TOKEN="$(printf '%s' "${KEYCLOAK_ADMIN_PASSWORD}" | kc -sf -X POST "$KC/realms/master/protocol/openid-connect/token" \
   -d grant_type=password -d client_id=admin-cli \
-  -d "username=${KEYCLOAK_ADMIN_USER:-admin}" \
-  -d "password=${KEYCLOAK_ADMIN_PASSWORD}" | jq -r .access_token)"
+  --data-urlencode "username=${KEYCLOAK_ADMIN_USER:-admin}" --data-urlencode password@- | jq -r .access_token)" || TOKEN=""
 [ -n "$TOKEN" ] && [ "$TOKEN" != "null" ] || { echo "FAIL: could not get admin token (check KEYCLOAK_ADMIN_* in .env; is keycloak up?)"; exit 1; }
-AUTH=(-H "Authorization: Bearer $TOKEN")
 
 echo "==> Ensuring the four talus-* realm roles (the clean path has no other creator)..."
 for r in talus-viewer talus-data-editor talus-publisher talus-admin; do
-  if kc -sf -o /dev/null "${AUTH[@]}" "$KC/admin/realms/$REALM/roles/$r"; then
+  if kc -sf -o /dev/null "$KC/admin/realms/$REALM/roles/$r"; then
     echo "    role $r — exists"
   else
-    kc -sf -X POST "${AUTH[@]}" -H 'content-type: application/json' \
+    kc -sf -X POST -H 'content-type: application/json' \
       "$KC/admin/realms/$REALM/roles" -d "{\"name\":\"$r\",\"description\":\"Talus role\"}"
     echo "    role $r — created"
   fi
@@ -132,7 +135,7 @@ done
 
 user_id() {
   # -G + --data-urlencode: a sign-in name that is an email carries '@' and may carry '+'.
-  kc -sf -G "${AUTH[@]}" "$KC/admin/realms/$REALM/users" \
+  kc -sf -G "$KC/admin/realms/$REALM/users" \
     --data-urlencode "username=${ADMIN_USERNAME}" --data-urlencode "exact=true" | jq -r '.[0].id // empty'
 }
 
@@ -190,7 +193,7 @@ else
     '{username:$u, email:$e, firstName:$f, lastName:$l, enabled:true, emailVerified:true,
       credentials:[{type:"password", value:env.TALUS_PW, temporary:false}]}')"
   # -sS (not -f): keep the body on a 4xx so a policy rejection is visible, not silent.
-  out="$(printf '%s' "$body_json" | kc -sS -X POST "${AUTH[@]}" -H 'content-type: application/json' \
+  out="$(printf '%s' "$body_json" | kc -sS -X POST -H 'content-type: application/json' \
     "$KC/admin/realms/$REALM/users" -w $'\n%{http_code}' -d @-)"
   body_json=""
   code="${out##*$'\n'}"; body="${out%$'\n'*}"
@@ -210,9 +213,9 @@ else
 fi
 
 map_admin_role() {   # re-POST is a no-op if already mapped
-  roleobj="$(kc -sf "${AUTH[@]}" "$KC/admin/realms/$REALM/roles/talus-admin")"
+  roleobj="$(kc -sf "$KC/admin/realms/$REALM/roles/talus-admin")"
   rid="$(printf '%s' "$roleobj" | jq -r .id)"
-  kc -sf -X POST "${AUTH[@]}" -H 'content-type: application/json' \
+  kc -sf -X POST -H 'content-type: application/json' \
     "$KC/admin/realms/$REALM/users/$ID/role-mappings/realm" \
     -d "[{\"id\":\"$rid\",\"name\":\"talus-admin\"}]"
 }
@@ -227,7 +230,7 @@ ON CONFLICT (id) DO NOTHING;
 SQL
   echo "    platform.users <- ${ADMIN_USERNAME} ($ID)"
 elif [ "$ROW" = "active" ] || [ "$ROW" = "disabled" ]; then
-  has_admin="$(kc -sf "${AUTH[@]}" "$KC/admin/realms/$REALM/users/$ID/role-mappings/realm" \
+  has_admin="$(kc -sf "$KC/admin/realms/$REALM/users/$ID/role-mappings/realm" \
     | jq -r '[.[] | select(.name == "talus-admin")] | length')"
   if [ "${has_admin:-0}" != "0" ]; then
     echo "    role talus-admin — already held (unchanged)"
@@ -245,7 +248,7 @@ fi
 # server's list and not disabled there. A question that gets no answer fails nothing; it is said that it got none.
 # So it waits 30 seconds and no longer: a late answer costs a sentence here, not the install.
 ADMINS=""
-if ids="$(curl -sf -m 30 -G "${AUTH[@]}" "$KC/admin/realms/$REALM/roles/talus-admin/users" --data-urlencode "max=1000" \
+if ids="$(curl -sf -m 30 -G -H @<(bearer) "$KC/admin/realms/$REALM/roles/talus-admin/users" --data-urlencode "max=1000" \
     | jq -r '[.[] | select(.enabled != false) | .id] | join(" ")')"; then
   ADMINS="$(sql -v ids="$ids" <<'SQL'
 SELECT count(*) FROM platform.users

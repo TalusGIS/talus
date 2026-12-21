@@ -55,6 +55,7 @@ What each release added, and where it is described. `CHANGELOG.md`, beside the r
 
 | New | Since | Read |
 |---|---|---|
+| Talus Field (Talus+): Sign out in Settings with or without a signal, and a question before anybody's unsynced edits are removed | 1.5.1 | `talus-field-runbook.md`, "Settings" |
 | Import a public ArcGIS web map, with a report of what did not come across; copy its feature layers into Talus | 1.5.0 | `guide-maps.md`, "Import a map from ArcGIS" |
 | Color a layer by number range | 1.4.0 | `guide-maps.md` |
 | A layer opened in ArcGIS Pro, QGIS or ArcGIS Online arrives in its Talus colors | 1.4.0 | `connect-desktop.md` |

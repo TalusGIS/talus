@@ -102,8 +102,8 @@ FIX_NAME="-"
 residue(){ echo "  RESIDUE: $1" >&2; TV_RESIDUE=1; }
 fresh_admin(){ # the administrator's first sign-in may have run out by the time the clean-up runs
   [ -n "${TV_ADMIN_USER:-}" ] || return 1
-  t="$(curl -sS -X POST "$TV_KC/realms/$TV_REALM/protocol/openid-connect/token" -d grant_type=password \
-    -d client_id="$TV_CLIENT" -d "client_secret=$TV_SECRET" -d username="$TV_ADMIN_USER" -d "password=$TV_ADMIN_PW" | tv_acc)"
+  t="$(printf '%s' "$TV_SECRET" | curl -sS -X POST "$TV_KC/realms/$TV_REALM/protocol/openid-connect/token" -d grant_type=password \
+    -d client_id="$TV_CLIENT" --data-urlencode client_secret@- -d username="$TV_ADMIN_USER" --data-urlencode password@<(printf '%s' "$TV_ADMIN_PW") | tv_acc)"
   [ -n "$t" ] && ADM="$t"
 }
 

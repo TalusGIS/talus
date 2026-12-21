@@ -121,8 +121,10 @@ services:
 
   api:
     logging: *default-logging
-    image: ghcr.io/talusgis/talus-api@sha256:dd47eb256c1b7d21eb597a75d8d8a3660f143ba2dfd0b2bf5a48beadd6a6c2a8
+    image: ghcr.io/talusgis/talus-api:v1.5.1
     container_name: talusgis-api
+    # The api's user with GROUP 0, whichever image is named above (security suite: inv72).
+    user: "10001:0"
     depends_on:
       postgres:
         condition: service_healthy
@@ -493,6 +495,8 @@ services:
   openfga-migrate:
     image: openfga/openfga@sha256:b852071314f1fda1194d341a6ebac0a4f619b3cd87a6626d2ccc7048af4ec671 # v1.22.1
     container_name: talusgis-openfga-migrate
+    # The image's own user with GROUP 0 (security suite: inv72).
+    user: "65532:0"
     depends_on:
       openfga-postgres:
         condition: service_healthy
@@ -510,6 +514,8 @@ services:
     logging: *default-logging
     image: openfga/openfga@sha256:b852071314f1fda1194d341a6ebac0a4f619b3cd87a6626d2ccc7048af4ec671 # v1.22.1
     container_name: talusgis-openfga
+    # The image's own user with GROUP 0 (security suite: inv72).
+    user: "65532:0"
     depends_on:
       openfga-migrate:
         condition: service_completed_successfully

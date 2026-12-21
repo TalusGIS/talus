@@ -372,28 +372,20 @@ say "OpenFGA store + model load (captures IDs into .env)"
 # ran right after generate-secrets, and load-openfga-model.sh below it rewrote .env and silently
 # undid both the mode and the owner. A permissions fix has to be the last word, not the first.
 #
-# WHY at all: the api runs as NON-ROOT uid 10001 (api/Dockerfile), .env is mounted read-only at
-# /secrets/.env, and backup.py reads it for the Talus 45 lifeboat artifact — so that uid needs read
-# access. And the file must NOT be world-readable: it holds the postgres superuser password, the
-# Keycloak admin password, the provisioner client secret (Admin API — can reset any password) and
-# TALUS_ENCRYPTION_KEY (decrypts stored geocoder tokens and field-project PATs).
+# WHY at all: .env is mounted read-only at /secrets/.env, and backup.py reads it for the Talus 45
+# lifeboat artifact, so the api needs read access. And no one else may read it: it holds the postgres
+# superuser password, the Keycloak admin password, the provisioner client secret (Admin API — can
+# reset any password) and TALUS_ENCRYPTION_KEY (decrypts stored geocoder tokens and field-project PATs).
+#
+# So: owner root, group root, mode 640, on every run; the api reads it through group 0 (api/Dockerfile).
+# Mode 600 first, then the owner, then 640: the file is never readable by a group it was not meant for.
 chmod 600 .env 2>/dev/null || true
-# ★ Never hand the deployment master key to an EXISTING host principal. uid 10001 sits inside the
-# canonical Samba/winbind `idmap config * : range = 10000-20000`, so on an AD-joined municipal
-# server it can be a real interactive domain user — who would then OWN this file and could make it
-# writable at will. If the uid is taken, refuse the chown and say why.
-if id 10001 >/dev/null 2>&1; then
-  echo "  ⚠ uid 10001 already exists on this host — NOT changing .env ownership." >&2
-  echo "    That uid is the api container's user; giving it to an existing host account would" >&2
-  echo "    hand that account every deployment secret. .env stays root-owned, mode 600." >&2
-  echo "    Consequence: the OPTIONAL include-.env backup artifact cannot be produced (it is" >&2
-  echo "    off by default). Nothing else is affected." >&2
-elif chown 10001:10001 .env 2>/dev/null; then
-  echo "  .env -> mode 600, owner uid 10001 (the api's non-root user)"
+if chown 0:0 .env 2>/dev/null && chmod 640 .env 2>/dev/null; then
+  echo "  .env -> owner root, group root, mode 640 (read by root and the api only)"
 else
-  echo "  ⚠ could not chown .env to uid 10001 (needs root); .env stays mode 600." >&2
+  echo "  ⚠ could not give .env to root (needs root); .env stays mode 600." >&2
   echo "    Everything works EXCEPT the optional include-.env backup artifact, which is off by" >&2
-  echo "    default. To enable it later:  sudo chown 10001:10001 .env" >&2
+  echo "    default. To enable it later:  sudo chown root:root .env && sudo chmod 640 .env" >&2
 fi
 
 # --- api: RECREATE so it reads the captured IDs (ordering rule #2) -----------------

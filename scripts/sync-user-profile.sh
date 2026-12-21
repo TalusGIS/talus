@@ -71,9 +71,12 @@ fi
 TOKEN="$(body_of "$out" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("access_token",""))' 2>/dev/null || true)"
 [ -n "$TOKEN" ] || { echo "FAIL: Keycloak answered the token request without a token" >&2; exit 1; }
 
+# Nor is the token in an argument list: curl reads the header from a pipe.
+ask() { $CURL -H @<(printf 'Authorization: Bearer %s\n' "$TOKEN") "$@"; }
+
 URL="$KC/admin/realms/$REALM/users/profile"
 get_profile() { # -> the profile JSON on stdout; a refusal's body on stderr
-  o="$($CURL -H "Authorization: Bearer $TOKEN" "$URL" -w $'\n%{http_code}' 2>&1)" || true
+  o="$(ask "$URL" -w $'\n%{http_code}' 2>&1)" || true
   if ! ok "$o"; then
     echo "FAIL: could not read the realm's user profile ($URL) -> HTTP $(code_of "$o")" >&2
     echo "  body: $(body_of "$o" | head -c 400)" >&2
@@ -120,7 +123,7 @@ if [ "$rc" -eq 10 ]; then
 fi
 [ "$rc" -eq 0 ] || { echo "FAIL: the realm's user profile is not in a shape this script recognises — nothing was written" >&2; exit 1; }
 
-out="$(printf '%s' "$AFTER" | $CURL -X PUT "$URL" -H "Authorization: Bearer $TOKEN" \
+out="$(printf '%s' "$AFTER" | ask -X PUT "$URL" \
   -H 'content-type: application/json' -d @- -w $'\n%{http_code}' 2>&1)" || true
 if ! ok "$out"; then
   echo "FAIL: writing the user profile -> HTTP $(code_of "$out")" >&2

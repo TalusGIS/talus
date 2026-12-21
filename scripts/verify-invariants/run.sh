@@ -78,11 +78,12 @@ if [ "$res_fail" -eq 0 ] && [ -f ./.env ]; then
   REALM="${KEYCLOAK_REALM:-talus}"
   AU="$(_rv KEYCLOAK_ADMIN_USER)"; AU="${AU:-admin}"
   AP="$(_rv KEYCLOAK_ADMIN_PASSWORD)"
-  AT=$(curl -sS -X POST "$KC/realms/master/protocol/openid-connect/token" \
-    -d grant_type=password -d client_id=admin-cli -d username="$AU" -d "password=$AP" \
+  # The password and the token stay out of every argument list.
+  AT=$(printf '%s' "$AP" | curl -sS -X POST "$KC/realms/master/protocol/openid-connect/token" \
+    -d grant_type=password -d client_id=admin-cli --data-urlencode "username=$AU" --data-urlencode password@- \
     | python3 -c "import sys,json;print(json.load(sys.stdin).get('access_token',''))" 2>/dev/null)
   if [ -n "$AT" ]; then
-    kc_res=$(curl -sS "$KC/admin/realms/$REALM/users?username=tverify-&max=100" -H "Authorization: Bearer $AT" \
+    kc_res=$(curl -sS "$KC/admin/realms/$REALM/users?username=tverify-&max=100" -H @<(printf 'Authorization: Bearer %s\n' "$AT") \
       | python3 -c "import sys,json;u=json.load(sys.stdin);print('\n'.join(x['username'] for x in u))" 2>/dev/null)
     if [ -n "$kc_res" ]; then
       echo "   RESIDUE: surviving tverify-* Keycloak users (credentials still live!):"

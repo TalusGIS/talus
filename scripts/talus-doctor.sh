@@ -7,7 +7,7 @@
 # see, read in one pass and printed in words, with the runbook's next step on every FAIL line.
 #
 # It changes nothing: no restart, no write, nothing sent anywhere. Every fact comes from docker,
-# df/free/timedatectl, openssl and curl against this machine itself, two read-only SELECTs through
+# df/free/timedatectl, openssl and curl against this machine itself, a few read-only SELECTs through
 # `docker compose exec postgres psql`, and the local resolver for this box's own name.
 #
 # THE REPORT IS MEANT TO BE PASTED (a support request, the Helper's question box), so every line is
@@ -109,7 +109,36 @@ if [ -f .env ]; then
   # appended the real mode to that block, so every Linux box warned ".env is mode   File: ..."
   # whatever the mode was (found on a Linux rehearsal; macOS never showed it).
   mode=$(stat -c '%a' .env 2>/dev/null || stat -f '%Lp' .env 2>/dev/null)
-  if [ "$mode" = "600" ]; then ok ".env present, mode 600"; else warn ".env is mode ${mode:-?} — should be 600 (sudo chmod 600 .env)"; fi
+  own=$(stat -c '%u:%g' .env 2>/dev/null || stat -f '%u:%g' .env 2>/dev/null)
+  # What the installer leaves: root's, group root, mode 640 (the api reads it through group 0). An
+  # install not run as root leaves the installing account's file at 600, which is also private. Root's
+  # at 600 is closed to the api too, which reads it for one thing: a backup that includes it.
+  if [ "$mode" = "640" ] && [ "$own" = "0:0" ]; then ok ".env present, root's, mode 640"
+  elif [ "$mode" = "600" ] && [ "${own%%:*}" = "10001" ]; then
+    # With the flags this server was installed with, which install.sh records: without them it leaves the portal out.
+    case "$(envval TALUS_INSTALL_MODE)" in
+      clean)                   again="sudo ./install.sh puts it right" ;;
+      clean,edge)              again="sudo ./install.sh --edge puts it right" ;;
+      clean,edge,tls-internal) again="sudo ./install.sh --edge --tls-internal puts it right" ;;
+      *)                       again="run the installer again with the same flags as at installation; it puts that right (docs/upgrade-runbook.md)" ;;
+    esac
+    warn ".env belongs to the api's user id, as an earlier release left it — $again"
+  elif [ "$mode" = "600" ] && [ "${own%%:*}" = "0" ]; then
+    mend="sudo chmod 640 .env"; [ "$own" = "0:0" ] || mend="sudo chown root:root .env && $mend"
+    warn ".env is root's at mode 600, so the api cannot read it and a backup set to include .env fails — $mend"
+  elif [ "$mode" = "600" ]; then ok ".env present, mode 600"
+  else warn ".env is mode ${mode:-?}, owner:group ${own:-?} — should be root's, mode 640 (sudo chown root:root .env && sudo chmod 640 .env)"; fi
+  # Group root is for root only. People only (ids from UID_MIN up): some systems give it to a few system accounts.
+  if [ "$(uname -s)" = "Linux" ] && command -v getent >/dev/null 2>&1; then
+    umin="$(awk '$1 == "UID_MIN" {print $2}' /etc/login.defs 2>/dev/null)"; case "$umin" in ''|*[!0-9]*) umin=1000 ;; esac
+    g0=""
+    for n in $( { getent passwd | awk -F: '$4 == 0 {print $1}'; getent group 0 | cut -d: -f4 | tr ',' '\n'; } | sort -u); do
+      u="$(id -u "$n" 2>/dev/null)"
+      [ -n "$u" ] && [ "$u" -ge "$umin" ] && g0="$g0 $n"
+    done
+    if [ -z "$g0" ]; then ok "no person is in group root"
+    else warn "in group root:$g0 — group root is for root only; take them out of it"; fi
+  fi
   # The keys scripts/generate-secrets.sh's manifest marks `warn` (a secret with a stateful counterpart
   # — nothing can mint it later) plus the two OpenFGA ids load-openfga-model.sh writes. Names only.
   missing=""
@@ -282,7 +311,7 @@ except Exception: print("")' "$host")
 fi
 
 # ---- 8. database reads (read-only) ------------------------------------------------------------
-head_ "database (two read-only queries)"
+head_ "database (read-only queries)"
 pguser=$(envval POSTGRES_USER); pgdb=$(envval POSTGRES_DB)
 psql_ro() { docker compose exec -T postgres psql -U "${pguser:-talus}" -d "${pgdb:-talusgis}" -tAX -v ON_ERROR_STOP=1 -c "$1" 2>/dev/null; }
 if docker compose exec -T postgres pg_isready -q 2>/dev/null; then
@@ -294,12 +323,17 @@ if docker compose exec -T postgres pg_isready -q 2>/dev/null; then
     if [ "$skew" -ge 60 ]; then fail "host and database clocks are ${skew}s apart — sign-in tokens fail past about a minute; fix the host clock"
     else ok "host and database clocks agree (${skew}s)"; fi
   fi
-  last=$(psql_ro "SELECT to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI')||'|'||coalesce(target,'?')||'|'||extract(epoch from now()-created_at)::bigint FROM platform.backups ORDER BY created_at DESC LIMIT 1")
-  if [ -z "$last" ]; then warn "no backup has ever been recorded — Admin → System → Backups, or the upgrade runbook's first step"
+  # The last backup that succeeded, and whether the newest one failed: a run that fails is recorded too.
+  last=$(psql_ro "SELECT to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI')||'|'||coalesce(target,'?')||'|'||extract(epoch from now()-created_at)::bigint FROM platform.backups WHERE status = 'ok' ORDER BY created_at DESC LIMIT 1")
+  newest=$(psql_ro "SELECT status||'|'||to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') FROM platform.backups ORDER BY created_at DESC LIMIT 1")
+  failed=""; case "$newest" in "error|"*) failed="${newest#*|} UTC" ;; esac
+  if [ -z "$last" ] && [ -n "$failed" ]; then warn "no backup has ever succeeded; the newest failed ($failed) — Admin → Backups & recovery says why"
+  elif [ -z "$last" ]; then warn "no backup has ever been recorded — Admin → Backups & recovery, or the upgrade runbook's first step"
   else
     when=${last%%|*}; r=${last#*|}; target=${r%%|*}; age=${r##*|}; days=$(( age / 86400 ))
-    if [ "$days" -ge 7 ]; then warn "last backup ${days} days ago ($when UTC, to $target) — check Admin → System"
-    else ok "last backup $when UTC, to $target"; fi
+    if [ "$days" -ge 7 ]; then warn "last good backup ${days} days ago ($when UTC, to $target) — check Admin → Backups & recovery"
+    else ok "last good backup $when UTC, to $target"; fi
+    [ -z "$failed" ] || warn "the newest backup failed ($failed) — Admin → Backups & recovery says why"
   fi
 else
   fail "postgres is not accepting connections — sudo docker compose ps postgres; sudo docker compose logs postgres (a full disk is the usual cause)"

@@ -127,9 +127,10 @@ RUN set -eux; \
 COPY app/ ./app/
 
 # S-3 prod-profile hardening (decision-s3-prod-profile.md): the api runs as a NON-ROOT user.
-# ★ uid/gid 10001 is a SHARED CONSTANT with install.sh, which chowns the bind-mounted ./.env to
-# it (the file keeps mode 600 — only its owner changes, and root, which the install paths run as,
-# reads it regardless). Two places holding the same number is a drift risk, so both name this doc.
+# ★ uid 10001 is a SHARED CONSTANT with install.sh, which adopts /storage to it on upgrade. Two
+# places holding the same number is a drift risk, so each names the other.
+#
+# ★ Runs with GROUP 0, not the user's own group (security suite: inv72); ./.env is read through it.
 #
 # ★ /storage is created HERE, owned by talus, on purpose: Docker seeds an EMPTY named volume from
 # the image's content AND OWNERSHIP at the mount path, so a fresh `storagedata` comes out
@@ -139,11 +140,15 @@ COPY app/ ./app/
 #
 # /app stays root-owned and is only READ by the app (PYTHONDONTWRITEBYTECODE=1, no runtime writes),
 # so a non-root process cannot modify its own code — a small bonus of the same change.
+# Root's group gets exactly everyone's rights; only files where the two differ are changed.
 RUN set -eux; \
     groupadd --gid 10001 talus; \
     useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin talus; \
-    install -d -o talus -g talus /storage
-USER talus
+    install -d -o talus -g talus /storage; \
+    find / -xdev -group 0 ! -type l \( -perm -g+r ! -perm -o+r -o ! -perm -g+r -perm -o+r \
+         -o -perm -g+w ! -perm -o+w -o ! -perm -g+w -perm -o+w \
+         -o -perm -g+x ! -perm -o+x -o ! -perm -g+x -perm -o+x \) -exec chmod g=o {} +
+USER 10001:0
 
 EXPOSE 8000
 

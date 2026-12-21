@@ -60,10 +60,16 @@ tv_init() { # resolve endpoints/creds once; returns 1 (loudly) if the box lacks 
   return 0
 }
 
+# This deployment's own secrets, a token got with them, and a throwaway administrator's password are never an argument
+# here: they go in on standard input, and the token through a pipe that curl reads its header from.
 tv_kc_admin_token() { # fresh master-realm admin-cli token (short-lived — never cache across a leg)
-  curl -sS -X POST "$TV_KC/realms/master/protocol/openid-connect/token" \
+  printf '%s' "$TV_ADMIN_CLI_PW" | curl -sS -X POST "$TV_KC/realms/master/protocol/openid-connect/token" \
     -d grant_type=password -d client_id=admin-cli \
-    -d username="$TV_ADMIN_CLI_USER" -d "password=$TV_ADMIN_CLI_PW" | tv_acc
+    --data-urlencode "username=$TV_ADMIN_CLI_USER" --data-urlencode password@- | tv_acc
+}
+
+tv_as_kc_admin() { # <curl's own arguments> — a request to the sign-in service, with the administrator's token in $at
+  curl -sS -H @<(printf 'Authorization: Bearer %s\n' "$at") "$@"
 }
 
 tv_role_for() { # shape -> realm role ('' for norow)
@@ -88,23 +94,23 @@ tv_mint() { # <shape> — exports TV_<SHAPE>_USER/_PW/_ID/_TOKEN; registers prin
   at="$(tv_kc_admin_token)"
   [ -n "$at" ] || { echo "  _principals: FAIL — could not get a KC admin token (KEYCLOAK_ADMIN_* in ./.env; is Keycloak up at $TV_KC?)"; return 1; }
 
-  cc=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$TV_KC/admin/realms/$TV_REALM/users" \
-    -H "Authorization: Bearer $at" -H 'Content-Type: application/json' \
-    -d "{\"username\":\"$nu\",\"enabled\":true,\"emailVerified\":true,\"firstName\":\"Talus Verify\",\"lastName\":\"Throwaway\",\"email\":\"$nu@talus.invalid\",\"requiredActions\":[],\"credentials\":[{\"type\":\"password\",\"value\":\"$npw\",\"temporary\":false}]}")
+  cc=$(printf '%s' "{\"username\":\"$nu\",\"enabled\":true,\"emailVerified\":true,\"firstName\":\"Talus Verify\",\"lastName\":\"Throwaway\",\"email\":\"$nu@talus.invalid\",\"requiredActions\":[],\"credentials\":[{\"type\":\"password\",\"value\":\"$npw\",\"temporary\":false}]}" \
+    | tv_as_kc_admin -o /dev/null -w '%{http_code}' -X POST "$TV_KC/admin/realms/$TV_REALM/users" \
+    -H 'Content-Type: application/json' -d @-)
   [ "$cc" = "201" ] || { echo "  _principals: FAIL — KC create $nu -> $cc (expect 201)"; return 1; }
 
-  kid=$(curl -sS "$TV_KC/admin/realms/$TV_REALM/users?username=$nu&exact=true" -H "Authorization: Bearer $at" \
+  kid=$(tv_as_kc_admin "$TV_KC/admin/realms/$TV_REALM/users?username=$nu&exact=true" \
     | python3 -c "import sys,json;u=json.load(sys.stdin);print(u[0]['id'] if u else '')" 2>/dev/null)
   [ -n "$kid" ] || { echo "  _principals: FAIL — created $nu but could not read its id back"; return 1; }
   TV_MINTED="$TV_MINTED $shape:$nu:$kid"
   if [ -z "${TV_NO_TRAP:-}" ] && [ -z "${TV_TRAP_SET:-}" ]; then TV_TRAP_SET=1; trap tv_on_exit EXIT; fi
 
   if [ "$shape" != "norow" ]; then
-    rjson=$(curl -sS "$TV_KC/admin/realms/$TV_REALM/roles/$role" -H "Authorization: Bearer $at")
+    rjson=$(tv_as_kc_admin "$TV_KC/admin/realms/$TV_REALM/roles/$role")
     rrid=$(printf '%s' "$rjson" | python3 -c "import sys,json;print(json.load(sys.stdin).get('id',''))" 2>/dev/null)
     [ -n "$rrid" ] || { echo "  _principals: FAIL — realm role $role not found (clean install should have created it)"; return 1; }
-    rc=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$TV_KC/admin/realms/$TV_REALM/users/$kid/role-mappings/realm" \
-      -H "Authorization: Bearer $at" -H 'Content-Type: application/json' \
+    rc=$(tv_as_kc_admin -o /dev/null -w '%{http_code}' -X POST "$TV_KC/admin/realms/$TV_REALM/users/$kid/role-mappings/realm" \
+      -H 'Content-Type: application/json' \
       -d "[{\"id\":\"$rrid\",\"name\":\"$role\"}]")
     case "$rc" in 2*) : ;; *) echo "  _principals: FAIL — map $role onto $nu -> $rc"; return 1 ;; esac
     docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U "$TV_PGUSER" -d "$TV_PGDB" -c \
@@ -113,9 +119,9 @@ tv_mint() { # <shape> — exports TV_<SHAPE>_USER/_PW/_ID/_TOKEN; registers prin
       || { echo "  _principals: FAIL — platform.users insert for $nu"; return 1; }
   fi
 
-  tok=$(curl -sS -X POST "$TV_KC/realms/$TV_REALM/protocol/openid-connect/token" \
-    -d grant_type=password -d client_id="$TV_CLIENT" -d "client_secret=$TV_SECRET" \
-    -d username="$nu" -d "password=$npw" | tv_acc)
+  tok=$(printf '%s' "$TV_SECRET" | curl -sS -X POST "$TV_KC/realms/$TV_REALM/protocol/openid-connect/token" \
+    -d grant_type=password -d client_id="$TV_CLIENT" --data-urlencode client_secret@- \
+    -d username="$nu" --data-urlencode password@<(printf '%s' "$npw") | tv_acc)
   [ -n "$tok" ] || { echo "  _principals: FAIL — could not mint $nu's token via $TV_CLIENT"; return 1; }
 
   up=$(printf '%s' "$shape" | tr '[:lower:]' '[:upper:]')
@@ -134,8 +140,8 @@ tv_cleanup() { # delete + VERIFY every minted principal; loud RESIDUE on any sur
   fi
   for ent in $TV_MINTED; do
     shape="${ent%%:*}"; rest="${ent#*:}"; nu="${rest%%:*}"; kid="${rest#*:}"
-    curl -sS -o /dev/null -X DELETE "$TV_KC/admin/realms/$TV_REALM/users/$kid" -H "Authorization: Bearer $at"
-    gc=$(curl -sS -o /dev/null -w '%{http_code}' "$TV_KC/admin/realms/$TV_REALM/users/$kid" -H "Authorization: Bearer $at")
+    tv_as_kc_admin -o /dev/null -X DELETE "$TV_KC/admin/realms/$TV_REALM/users/$kid"
+    gc=$(tv_as_kc_admin -o /dev/null -w '%{http_code}' "$TV_KC/admin/realms/$TV_REALM/users/$kid")
     [ "$gc" = "404" ] || { echo "  RESIDUE: KC user $nu ($kid) still present (GET -> $gc)" >&2; TV_RESIDUE=1; }
     if [ "$shape" != "norow" ]; then
       # Hard-delete first: principals with no audited writes vanish entirely. An actor the audit

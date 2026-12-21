@@ -18,7 +18,8 @@
 # Roles are cluster-global (a per-DB pg_dump does not carry them), which is why creation
 # lives here and not in a Flyway migration. Privileges are granted later by V070 (they
 # need the tables). Passwords come from the environment, generated per deployment by the
-# installer (Principle 11); passed via psql -v so they are safely quoted.
+# installer (Principle 11). psql reads them from its own environment (\getenv) and quotes them
+# itself; never as an argument.
 #
 # POSIX sh. No pipes (no pipefail wanted); -e halts on the first real failure.
 
@@ -32,10 +33,10 @@ export PGPASSWORD="$POSTGRES_PASSWORD"
 
 psql -v ON_ERROR_STOP=1 \
      -h postgres -p 5432 \
-     -v app_pw="$TALUS_APP_PASSWORD" \
-     -v tiles_pw="$TALUS_TILES_PASSWORD" \
      -v dbn="$POSTGRES_DB" \
      --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-'SQL'
+	\getenv app_pw TALUS_APP_PASSWORD
+	\getenv tiles_pw TALUS_TILES_PASSWORD
 	-- Idempotent: CREATE ROLE has no IF NOT EXISTS, so guard via pg_roles. A password is
 	-- set only at creation — an existing role's password is never silently rotated here.
 	-- Login roles, deliberately weak: not superuser, cannot create roles/DBs, cannot bypass RLS.

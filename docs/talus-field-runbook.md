@@ -99,7 +99,10 @@ datum: [talus-field-devices.md](talus-field-devices.md) §5.
 The name at the top right of the maps list opens **Settings** — the same page a Field Maps crew knows as
 its profile. Everything on it is per phone and works without a connection:
 
-- **Account** — who is signed in, which server, **Sign out**.
+- **Account** — whose phone this is and which server, **Sign in** when the phone is not signed in, and **Sign out**.
+  Sign out asks first and says what it will do: your packs stay on the phone but do not open until you sign in again,
+  edits that have not synced wait with them, and the phone's own credential for each pack is ended. With no connection
+  you can still sign out, but you cannot sign in again, or open your packs, until the phone reaches the server.
 - **Collection ▸ Required accuracy** — off, or a distance (3 ft to 100 ft, 1 m to 30 m). With one set,
   the GPS strip on the map reads *"GPS accuracy 26 ft · 20 ft required"* and turns red when the fix is
   worse than the requirement. The crew can still add the point (a blocked crew under a tree canopy writes
@@ -113,7 +116,7 @@ its profile. Everything on it is per phone and works without a connection:
 - **Directions** — which maps app opens from a feature's **Directions** (ask each time, Apple Maps,
   Google Maps, Waze).
 - **Troubleshooting ▸ Storage probe** — what the phone holds and whether it can download and open a
-  pack; for the crew lead.
+  pack; for the crew lead. **‹ Settings** at the top goes back.
 
 ## 6. The day
 
@@ -179,6 +182,10 @@ credential they hold stops working the next time it is used. The next time any o
 Talus Field with a connection, its packs — **including any edits that had not yet synced** — are wiped
 and the phone says so. Their name stays on the edits they made.
 
+One exception: a phone the person had already signed out of. It holds no credential to ask the server with, so
+its packs are not wiped; they stay on it, shut, until someone else signs in on that phone, or until a week after they
+expire. A pack with edits that never synced does not go by expiry.
+
 Before disabling someone whose phone may hold unsynced work, ask them to open the app with a
 connection once: the pill shows what is waiting, and it lands in seconds.
 
@@ -201,8 +208,10 @@ wipe through your MDM, or the platform's Find My / Find My Device), not Talus �
 
 ## 9. Shared phones
 
-Two crew members can share a phone. Each sees only their own packs; signing in as a different person
-removes the previous person's packs from that phone. Sync a shared phone before handing it over.
+Two crew members can share a phone. Each sees only their own packs. Before handing the phone over, let your
+edits sync, then sign out (**Settings ▸ Account**): from then on your packs do not open until you sign in again.
+When a different person signs in, the previous person's packs are removed from the phone. If those packs still
+hold edits that never synced, the phone says how many and asks before it removes them.
 
 ---
 

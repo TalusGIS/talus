@@ -48,7 +48,7 @@ To use your own build, put it at that name. You do not need to rebuild the image
        install -m 0755 /tmp/new/libgeos.so.3.14.1 "$L/$G"; \
        install -m 0755 /tmp/new/libgeos_c.so.1.20.5 "$L/$GC"; \
        rm -rf /tmp/new; pip uninstall -y patchelf
-   USER talus
+   USER 10001:0
    ```
 
    `patchelf` makes your `libgeos_c` look for `libgeos` under the bundled name. For a library that loads no other

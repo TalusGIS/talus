@@ -74,7 +74,7 @@ done
 
 # shellcheck disable=SC1091
 . ./.env
-LIVE_API="${API_URL:-http://localhost:8000}"
+LIVE_API="${API_URL:-http://localhost:${API_PORT:-8000}}"
 PGUSER="${POSTGRES_USER:-talus}"; PGDB="${POSTGRES_DB:-talusgis}"
 KCUSER="${KEYCLOAK_DB_USER:-keycloak}"
 OFUSER="${OPENFGA_DB_USER:-openfga}"; OFDB="${OPENFGA_DB_NAME:-openfga}"
@@ -134,8 +134,9 @@ TV_NO_TRAP=1   # this script has its own EXIT trap; cleanup() calls tv_cleanup i
 # shellcheck disable=SC1091
 . scripts/verify-invariants/_principals.sh
 tv_mint admin || die "could not provision the throwaway verification admin (KEYCLOAK_ADMIN_* in ./.env)"
-AUTH="Authorization: Bearer $TV_ADMIN_TOKEN"
-ROW="$(curl -sS -H "$AUTH" "$LIVE_API/admin/backups" | ID="$BACKUP_ID" python3 -c 'import os,sys,json
+# An administrator's token: through a pipe, never an argument.
+live_api() { curl -sS -H @<(printf 'Authorization: Bearer %s\n' "$TV_ADMIN_TOKEN") "$@"; }
+ROW="$(live_api "$LIVE_API/admin/backups" | ID="$BACKUP_ID" python3 -c 'import os,sys,json
 b=json.load(sys.stdin)["backups"]; i=int(os.environ["ID"]); r=next((x for x in b if x["id"]==i), None)
 print("%s %s %s"%(r["status"], 1 if r["encrypted"] else 0, r["openfgaSizeBytes"]) if r else "")' 2>/dev/null)"
 [ -n "$ROW" ] || die "backup #$BACKUP_ID not found in the live catalog"
@@ -148,7 +149,7 @@ echo "  recovering item '$ITEM' from backup #$BACKUP_ID (encrypted=$ENC); mode: 
 # ---- 1. stage + restore the two dumps into scratch DBs (live DBs only READ) ----------------------
 say "1. Restore backup #$BACKUP_ID into scratch DBs (isolated; live DBs only read)"
 maybe_decrypt(){ if head -c 30 "$1" | grep -q 'age-encryption.org'; then age -d -i "$AGE_KEY" -o "$1.p" "$1" || die "age decrypt failed: $1"; mv "$1.p" "$1"; fi; }
-dl(){ code="$(curl -sS -H "$AUTH" -o "$2" -w '%{http_code}' "$LIVE_API/admin/backups/$BACKUP_ID/download?artifact=$1")"; [ "$code" = 200 ] || die "download $1 -> HTTP $code: $(head -c 200 "$2")"; maybe_decrypt "$2"; }
+dl(){ code="$(live_api -o "$2" -w '%{http_code}' "$LIVE_API/admin/backups/$BACKUP_ID/download?artifact=$1")"; [ "$code" = 200 ] || die "download $1 -> HTTP $code: $(head -c 200 "$2")"; maybe_decrypt "$2"; }
 dl db "$SCRATCH/talusgis.dump"; dl openfga "$SCRATCH/openfga.dump"
 PG -d postgres -c "DROP DATABASE IF EXISTS $REC_DB" >/dev/null 2>&1; PG -d postgres -c "CREATE DATABASE $REC_DB" >/dev/null 2>&1 || die "create $REC_DB failed"
 docker compose cp "$SCRATCH/talusgis.dump" postgres:/tmp/t47_tg.dump >/dev/null 2>&1

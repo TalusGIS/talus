@@ -73,8 +73,9 @@ if [ -z "$API_SECRET" ]; then
 elif curl -sf -o /dev/null --max-time 5 "$KC/realms/talus" 2>/dev/null; then
   for cred in "both-editor:both-editor-pw" "validate-phase1:dev-validate-phase1-pw"; do
     u="${cred%%:*}"; p="${cred##*:}"
-    body="$(curl -s --max-time 10 -X POST "$KC/realms/talus/protocol/openid-connect/token" \
-      -d grant_type=password -d client_id=talus-api -d "client_secret=$API_SECRET" \
+    # The secret on standard input, never an argument.
+    body="$(printf '%s' "$API_SECRET" | curl -s --max-time 10 -X POST "$KC/realms/talus/protocol/openid-connect/token" \
+      -d grant_type=password -d client_id=talus-api --data-urlencode client_secret@- \
       -d "username=$u" -d "password=$p" 2>/dev/null)"
     if printf '%s' "$body" | grep -q '"access_token"'; then
       fail "dev login SUCCEEDED for $u (formula password accepted)"

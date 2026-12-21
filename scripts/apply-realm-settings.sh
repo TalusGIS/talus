@@ -44,17 +44,33 @@ EXPORT="keycloak/realm-export.template.json"
 [ -f "$EXPORT" ] || { echo "FATAL: $EXPORT not found"; exit 1; }
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 
-echo "== Apply realm settings to '$REALM' via Admin REST (users untouched) =="
-ATOK="$(curl -sS -X POST "$KC/realms/master/protocol/openid-connect/token" \
-  -d grant_type=password -d client_id=admin-cli -d username="$KCU" -d password="$KCP" \
-  | python3 -c 'import sys,json;print(json.load(sys.stdin).get("access_token",""))' 2>/dev/null)"
-[ -n "$ATOK" ] || { echo "FATAL: master-realm admin token failed (KEYCLOAK_ADMIN_USER/_PASSWORD)"; exit 1; }
-AUTH="Authorization: Bearer $ATOK"
+# No password, secret or token as an argument: on standard input, and the token through a pipe for curl's header.
+TOKEN=""
+bearer() { printf 'Authorization: Bearer %s\n' "$TOKEN"; }
 
-BEFORE="$(curl -sS -H "$AUTH" "$KC/admin/realms/$REALM/users/count")"
+# A request to the sign-in service, with the token once there is one. A service that takes a request and never answers
+# it would hold an install or an upgrade for ever, so each has an end: five minutes, far beyond any answer that is
+# only slow, because the service is on this machine. Then the run stops, and can be run again.
+kc() {
+  kc_rc=0
+  if [ -n "$TOKEN" ]; then curl -m 300 -H @<(bearer) "$@" || kc_rc=$?; else curl -m 300 "$@" || kc_rc=$?; fi
+  if [ "$kc_rc" -eq 28 ]; then
+    echo "FAIL: the sign-in service did not answer a request within 5 minutes. Its log: sudo docker compose logs keycloak" >&2
+    exit 1
+  fi
+  return "$kc_rc"
+}
+
+echo "== Apply realm settings to '$REALM' via Admin REST (users untouched) =="
+TOKEN="$(printf '%s' "$KCP" | kc -sS -X POST "$KC/realms/master/protocol/openid-connect/token" \
+  -d grant_type=password -d client_id=admin-cli --data-urlencode "username=$KCU" --data-urlencode password@- \
+  | python3 -c 'import sys,json;print(json.load(sys.stdin).get("access_token",""))' 2>/dev/null)" || TOKEN=""
+[ -n "$TOKEN" ] || { echo "FATAL: master-realm admin token failed (check KEYCLOAK_ADMIN_* in .env; is keycloak up?)"; exit 1; }
+
+BEFORE="$(kc -sS "$KC/admin/realms/$REALM/users/count")"
 echo "  users before: $BEFORE"
 
-curl -sS -H "$AUTH" "$KC/admin/realms/$REALM" > "$TMP/realm.json"
+kc -sS "$KC/admin/realms/$REALM" > "$TMP/realm.json"
 python3 - "$EXPORT" "$TMP/realm.json" > "$TMP/patched.json" <<'PY'
 import json, sys
 exp = json.load(open(sys.argv[1]))
@@ -79,40 +95,45 @@ rep.update({k: exp[k] for k in keys if k in exp})
 json.dump(rep, sys.stdout)
 PY
 
-PUT="$(curl -sS -o /dev/null -w '%{http_code}' -X PUT -H "$AUTH" -H 'Content-Type: application/json' \
+PUT="$(kc -sS -o /dev/null -w '%{http_code}' -X PUT -H 'Content-Type: application/json' \
   --data @"$TMP/patched.json" "$KC/admin/realms/$REALM")"
 [ "$PUT" = "204" ] || { echo "FATAL: realm PUT returned $PUT (expected 204)"; exit 1; }
 
-curl -sS -H "$AUTH" "$KC/admin/realms/$REALM" | python3 -c \
+kc -sS "$KC/admin/realms/$REALM" | python3 -c \
   "import sys,json;d=json.load(sys.stdin);print('  applied: loginTheme=%s bruteForce=%s passwordPolicy=%s ssoIdle=%ss ssoMax=%ss' % (d.get('loginTheme'), d.get('bruteForceProtected'), bool(d.get('passwordPolicy')), d.get('ssoSessionIdleTimeout'), d.get('ssoSessionMaxLifespan')))"
-curl -sS -H "$AUTH" "$KC/admin/realms/$REALM" | python3 -c \
+kc -sS "$KC/admin/realms/$REALM" | python3 -c \
   "import sys,json;d=json.load(sys.stdin);print('  applied: offlineMax=%s (%ss) events=%s (%ss) adminEvents=%s details=%s' % (d.get('offlineSessionMaxLifespanEnabled'), d.get('offlineSessionMaxLifespan'), d.get('eventsEnabled'), d.get('eventsExpiration'), d.get('adminEventsEnabled'), d.get('adminEventsDetailsEnabled')))"
 
 # E5: offline_access detached wherever Talus's realm offers it. A link that is already absent is fine.
-OA_ID="$(curl -sS -H "$AUTH" "$KC/admin/realms/$REALM/client-scopes" \
-  | python3 -c 'import sys,json;print(next((c["id"] for c in json.load(sys.stdin) if c.get("name")=="offline_access"),""))' 2>/dev/null)"
+OA_ID="$(kc -sS "$KC/admin/realms/$REALM/client-scopes" \
+  | python3 -c 'import sys,json;print(next((c["id"] for c in json.load(sys.stdin) if c.get("name")=="offline_access"),""))' 2>/dev/null)" || OA_ID="?"
 # Keycloak answers 204 to a DELETE of a link that is not there, so what is linked is READ first:
 # the report says what changed, and a second run says "unchanged".
+# A question that gets no proper answer ends the run and says so: "not offered" would be a guess.
+unread() { echo "FATAL: could not read $1 from the sign-in service. Run this script again: it goes on from where it stopped."; exit 1; }
 has_scope() {  # $1 = URL of a scope list; prints 1 if offline_access is in it
-  curl -sS -H "$AUTH" "$1" | python3 -c 'import sys,json;print(1 if any(c.get("name")=="offline_access" for c in json.load(sys.stdin)) else 0)' 2>/dev/null
+  kc -sS "$1" | python3 -c 'import sys,json;print(1 if any(c.get("name")=="offline_access" for c in json.load(sys.stdin)) else 0)' 2>/dev/null
 }
+[ "$OA_ID" != "?" ] || unread "the realm's client scopes"
 if [ -n "$OA_ID" ]; then
   for cid in talus-portal talus-api talus-provisioner; do
-    CUUID="$(curl -sS -G -H "$AUTH" "$KC/admin/realms/$REALM/clients" --data-urlencode "clientId=$cid" \
-      | python3 -c 'import sys,json;l=json.load(sys.stdin);print(l[0]["id"] if l else "")' 2>/dev/null)"
+    CUUID="$(kc -sS -G "$KC/admin/realms/$REALM/clients" --data-urlencode "clientId=$cid" \
+      | python3 -c 'import sys,json;l=json.load(sys.stdin);print(l[0]["id"] if l else "")' 2>/dev/null)" || unread "the client $cid"
     [ -n "$CUUID" ] || { echo "  offline_access: client $cid not found (skipped)"; continue; }
     LIST="$KC/admin/realms/$REALM/clients/$CUUID/optional-client-scopes"
-    if [ "$(has_scope "$LIST")" != "1" ]; then echo "  offline_access: not offered to $cid (unchanged)"; continue; fi
-    code="$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE -H "$AUTH" "$LIST/$OA_ID")"
+    offered="$(has_scope "$LIST")" || unread "the scopes that $cid offers"
+    if [ "$offered" != "1" ]; then echo "  offline_access: not offered to $cid (unchanged)"; continue; fi
+    code="$(kc -sS -o /dev/null -w '%{http_code}' -X DELETE "$LIST/$OA_ID")"
     { [ "$code" = "204" ] && [ "$(has_scope "$LIST")" = "0" ]; } \
       || { echo "FATAL: detaching offline_access from $cid returned $code, or it is still offered"; exit 1; }
     echo "  offline_access: detached from $cid"
   done
   LIST="$KC/admin/realms/$REALM/default-optional-client-scopes"
-  if [ "$(has_scope "$LIST")" != "1" ]; then
+  offered="$(has_scope "$LIST")" || unread "the realm's default optional scopes"
+  if [ "$offered" != "1" ]; then
     echo "  offline_access: not a realm default optional scope (unchanged)"
   else
-    code="$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE -H "$AUTH" "$LIST/$OA_ID")"
+    code="$(kc -sS -o /dev/null -w '%{http_code}' -X DELETE "$LIST/$OA_ID")"
     { [ "$code" = "204" ] && [ "$(has_scope "$LIST")" = "0" ]; } \
       || { echo "FATAL: removing offline_access from the realm defaults returned $code, or it is still there"; exit 1; }
     echo "  offline_access: removed from the realm's default optional scopes"
@@ -121,7 +142,7 @@ fi
 
 # E6: the master realm — brute-force protection (temporary lockout only) and events, from the
 # template's own values. Only these fields; the rest of the master realm is preserved verbatim.
-curl -sS -H "$AUTH" "$KC/admin/realms/master" > "$TMP/master.json"
+kc -sS "$KC/admin/realms/master" > "$TMP/master.json"
 python3 - "$EXPORT" "$TMP/master.json" > "$TMP/master-patched.json" <<'PY'
 import json, sys
 exp = json.load(open(sys.argv[1]))
@@ -133,13 +154,13 @@ rep.update({k: exp[k] for k in keys if k in exp})
 rep["permanentLockout"] = False
 json.dump(rep, sys.stdout)
 PY
-PUT="$(curl -sS -o /dev/null -w '%{http_code}' -X PUT -H "$AUTH" -H 'Content-Type: application/json' \
+PUT="$(kc -sS -o /dev/null -w '%{http_code}' -X PUT -H 'Content-Type: application/json' \
   --data @"$TMP/master-patched.json" "$KC/admin/realms/master")"
 [ "$PUT" = "204" ] || { echo "FATAL: master realm PUT returned $PUT (expected 204)"; exit 1; }
-curl -sS -H "$AUTH" "$KC/admin/realms/master" | python3 -c \
+kc -sS "$KC/admin/realms/master" | python3 -c \
   "import sys,json;d=json.load(sys.stdin);print('  master: bruteForce=%s permanentLockout=%s events=%s adminEvents=%s' % (d.get('bruteForceProtected'), d.get('permanentLockout'), d.get('eventsEnabled'), d.get('adminEventsEnabled')))"
 
-AFTER="$(curl -sS -H "$AUTH" "$KC/admin/realms/$REALM/users/count")"
+AFTER="$(kc -sS "$KC/admin/realms/$REALM/users/count")"
 echo "  users after:  $AFTER"
 [ "$BEFORE" = "$AFTER" ] || { echo "  ✗ USER COUNT CHANGED ($BEFORE→$AFTER) — investigate immediately"; exit 1; }
 echo "  ✓ users unchanged ($AFTER)"

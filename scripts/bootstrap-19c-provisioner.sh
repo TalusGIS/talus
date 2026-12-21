@@ -34,7 +34,7 @@ cd "$(dirname "$0")/.."
 command -v jq   >/dev/null || { echo "FAIL: jq not found on host"; exit 1; }
 command -v curl >/dev/null || { echo "FAIL: curl not found on host"; exit 1; }
 
-KC="${KC_ADMIN_URL:-http://localhost:8080}"
+KC="${KC_ADMIN_URL:-http://localhost:${KEYCLOAK_PORT:-8080}}"
 REALM="talus"
 CLIENT_ID="talus-provisioner"
 SECRET="${TALUS_PROVISIONER_CLIENT_SECRET:?missing from .env}"
@@ -86,16 +86,31 @@ read -r -d '' SCOPE_JSON <<JSON || true
 }
 JSON
 
+# No password, secret or token as an argument: on standard input, and the token through a pipe for curl's header.
+TOKEN=""
+bearer() { printf 'Authorization: Bearer %s\n' "$TOKEN"; }
+
+# A request to the sign-in service, with the token once there is one. A service that takes a request and never answers
+# it would hold an install or an upgrade for ever, so each has an end: five minutes, far beyond any answer that is
+# only slow, because the service is on this machine. Then the run stops, and can be run again.
+kc() {
+  kc_rc=0
+  if [ -n "$TOKEN" ]; then curl -m 300 -H @<(bearer) "$@" || kc_rc=$?; else curl -m 300 "$@" || kc_rc=$?; fi
+  if [ "$kc_rc" -eq 28 ]; then
+    echo "FAIL: the sign-in service did not answer a request within 5 minutes. Its log: sudo docker compose logs keycloak" >&2
+    exit 1
+  fi
+  return "$kc_rc"
+}
+
 echo "==> Obtaining admin token from ${KC} (realm master, admin-cli)..."
-TOKEN="$(curl -sf -X POST "$KC/realms/master/protocol/openid-connect/token" \
+TOKEN="$(printf '%s' "${KEYCLOAK_ADMIN_PASSWORD}" | kc -sf -X POST "$KC/realms/master/protocol/openid-connect/token" \
   -d grant_type=password -d client_id=admin-cli \
-  -d "username=${KEYCLOAK_ADMIN_USER:-admin}" \
-  -d "password=${KEYCLOAK_ADMIN_PASSWORD}" | jq -r .access_token)"
+  --data-urlencode "username=${KEYCLOAK_ADMIN_USER:-admin}" --data-urlencode password@- | jq -r .access_token)" || TOKEN=""
 [[ -n "$TOKEN" && "$TOKEN" != "null" ]] || { echo "FAIL: could not get admin token (check KEYCLOAK_ADMIN_* in .env and that keycloak is up)"; exit 1; }
-AUTH=(-H "Authorization: Bearer $TOKEN")
 
 client_uuid() {
-  curl -sf "${AUTH[@]}" "$KC/admin/realms/$REALM/clients?clientId=$CLIENT_ID" | jq -r '.[0].id // empty'
+  kc -sf "$KC/admin/realms/$REALM/clients?clientId=$CLIENT_ID" | jq -r '.[0].id // empty'
 }
 
 # --- 1. provisioner client -----------------------------------------------------
@@ -103,25 +118,26 @@ echo "==> Ensuring client ${CLIENT_ID} (serviceAccountsEnabled, confidential)...
 ID="$(client_uuid)"
 if [[ -z "$ID" ]]; then
   # -sS (not -f): keep the body on a 4xx so the failure is visible.
-  out="$(curl -sS -X POST "${AUTH[@]}" -H 'content-type: application/json' \
-    "$KC/admin/realms/$REALM/clients" -w $'\n%{http_code}' -d "$CLIENT_JSON")"
+  # The record holds the client's secret: on standard input too.
+  out="$(printf '%s' "$CLIENT_JSON" | kc -sS -X POST -H 'content-type: application/json' \
+    "$KC/admin/realms/$REALM/clients" -w $'\n%{http_code}' --data-binary @-)"
   code="${out##*$'\n'}"; body="${out%$'\n'*}"
   [[ "$code" == 2* ]] || { echo "FAIL: create $CLIENT_ID -> HTTP $code"; echo "  body: $body"; exit 1; }
   ID="$(client_uuid)"
   [[ -n "$ID" ]] || { echo "FAIL: created $CLIENT_ID but could not read its id back"; exit 1; }
   echo "    client $CLIENT_ID — created ($ID)"
 else
-  curl -sf -X PUT "${AUTH[@]}" -H 'content-type: application/json' \
-    "$KC/admin/realms/$REALM/clients/$ID" -d "$CLIENT_JSON"
+  printf '%s' "$CLIENT_JSON" | kc -sf -X PUT -H 'content-type: application/json' \
+    "$KC/admin/realms/$REALM/clients/$ID" --data-binary @-
   echo "    client $CLIENT_ID — exists ($ID), config ensured"
 fi
 
 # --- 2. shared audience client scope -------------------------------------------
 echo "==> Ensuring client scope ${SCOPE_NAME} (oidc-audience-mapper aud=talus-api)..."
-SCOPE_ID="$(curl -sf "${AUTH[@]}" "$KC/admin/realms/$REALM/client-scopes" \
+SCOPE_ID="$(kc -sf "$KC/admin/realms/$REALM/client-scopes" \
   | jq -r --arg n "$SCOPE_NAME" '.[] | select(.name==$n) | .id' | head -1)"
 if [[ -z "$SCOPE_ID" ]]; then
-  out="$(curl -sS -X POST "${AUTH[@]}" -H 'content-type: application/json' \
+  out="$(kc -sS -X POST -H 'content-type: application/json' \
     "$KC/admin/realms/$REALM/client-scopes" -w $'\n%{http_code}' -d "$SCOPE_JSON")"
   code="${out##*$'\n'}"; body="${out%$'\n'*}"
   [[ "$code" == 2* ]] || { echo "FAIL: create scope $SCOPE_NAME -> HTTP $code"; echo "  body: $body"; exit 1; }
@@ -132,19 +148,19 @@ fi
 
 # --- 3. least-privilege realm-management roles on the service account ----------
 echo "==> Reading provisioner service-account user + realm-management client..."
-PROV_SUB="$(curl -sf "${AUTH[@]}" "$KC/admin/realms/$REALM/clients/$ID/service-account-user" | jq -r '.id // empty')"
+PROV_SUB="$(kc -sf "$KC/admin/realms/$REALM/clients/$ID/service-account-user" | jq -r '.id // empty')"
 [[ -n "$PROV_SUB" ]] || { echo "FAIL: could not read service-account user id for $CLIENT_ID"; exit 1; }
-RM_ID="$(curl -sf "${AUTH[@]}" "$KC/admin/realms/$REALM/clients?clientId=realm-management" | jq -r '.[0].id // empty')"
+RM_ID="$(kc -sf "$KC/admin/realms/$REALM/clients?clientId=realm-management" | jq -r '.[0].id // empty')"
 [[ -n "$RM_ID" ]] || { echo "FAIL: could not find the realm-management client"; exit 1; }
 
 echo "==> Granting least-privilege roles to ${CLIENT_ID} service account: ${RM_ROLES}"
 ROLES_JSON="$(for r in $RM_ROLES; do
-  curl -sf "${AUTH[@]}" "$KC/admin/realms/$REALM/clients/$RM_ID/roles/$r"
+  kc -sf "$KC/admin/realms/$REALM/clients/$RM_ID/roles/$r"
 done | jq -s '[ .[] | {id, name} ]')"
 got="$(printf '%s' "$ROLES_JSON" | jq 'length')"
 [[ "$got" == "3" ]] || { echo "FAIL: expected 3 realm-management roles, resolved $got (need: $RM_ROLES)"; exit 1; }
 # POST is idempotent — re-mapping an already-assigned role is a no-op.
-curl -sf -X POST "${AUTH[@]}" -H 'content-type: application/json' \
+kc -sf -X POST -H 'content-type: application/json' \
   "$KC/admin/realms/$REALM/users/$PROV_SUB/role-mappings/clients/$RM_ID" -d "$ROLES_JSON"
 echo "    roles [$RM_ROLES] -> service-account user $PROV_SUB"
 
@@ -155,11 +171,11 @@ echo "    roles [$RM_ROLES] -> service-account user $PROV_SUB"
 # administration call the portal makes fails. It adds no role: the three above still decide what the
 # token may do. On an older Keycloak the scope does not exist and there is nothing to assign.
 echo "==> Ensuring the Admin API client scope on ${CLIENT_ID}..."
-ADMIN_SCOPE_ID="$(curl -sf "${AUTH[@]}" "$KC/admin/realms/$REALM/client-scopes" \
+ADMIN_SCOPE_ID="$(kc -sf "$KC/admin/realms/$REALM/client-scopes" \
   | jq -r '.[] | select(.name=="kc-admin-api") | .id' | head -1)"
 if [[ -n "$ADMIN_SCOPE_ID" ]]; then
   # PUT is idempotent — assigning a scope the client already has is a no-op (204).
-  out="$(curl -sS -X PUT "${AUTH[@]}" -w $'\n%{http_code}' \
+  out="$(kc -sS -X PUT -w $'\n%{http_code}' \
     "$KC/admin/realms/$REALM/clients/$ID/default-client-scopes/$ADMIN_SCOPE_ID")"
   code="${out##*$'\n'}"; body="${out%$'\n'*}"
   [[ "$code" == 2* ]] || { echo "FAIL: assign kc-admin-api to $CLIENT_ID -> HTTP $code"; echo "  body: $body"; exit 1; }

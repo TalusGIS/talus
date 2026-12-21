@@ -23,16 +23,33 @@ files. Clearing the site's data in the browser's settings removes all of it.
 | On the phone | What it is | Until |
 |---|---|---|
 | **Packs** | The basemap tiles and the map's features for one work area, as built in the portal | Removed from the phone, revoked, or a week after the pack expires; **a pack with edits not yet synced stays until they sync** |
-| **The device credential** | One per pack: a personal access token the app minted for itself after the crew member's one sign-in. It **reads what the person can read**, and **creates and edits only on the layers in that pack**; it can never delete, never administer, never read a layer the person cannot see. Deleting from the phone does not use it: a delete is sent with the person's own sign-in, so it needs them to be signed in (the runbook, §6) | 30 days. Renewed in its last week when the app is open online **and the person is signed in**; the credential it replaces stops working within a day. Dies at once with a revoke or a disable |
+| **The device credential** | One per pack: a personal access token the app minted for itself after the crew member's one sign-in. It **reads what the person can read**, and **creates and edits only on the layers in that pack**; it can never delete, never administer, never read a layer the person cannot see. Deleting from the phone does not use it: a delete is sent with the person's own sign-in, so it needs them to be signed in (the runbook, §6) | 30 days. Renewed in its last week when the app is open online **and the person is signed in**; the credential it replaces stops working within a day. Dies at once with a revoke or a disable. **Sign out** ends it: on the server when the phone can reach it, and on the phone always (a new one is made when the person signs in again) |
 | **Queued edits and photos** | Edits made without a connection, in the order they were made, with the photos they carry | Landed on the server, or wiped with the pack |
 | **Local changes** | Rows the phone knows are newer than its pack (its own landed edits, refreshes) | With the pack |
-| **The last person who signed in** | Their user id — so the app opens *their* packs with no connection | Until a different person signs in |
+| **The last person who signed in** | Their user id, name and username — so the app opens *their* packs with no connection, and Settings can say whose phone it is | Until a different person signs in. After **Sign out** the packs stay but do not open until that person signs in again |
 | **Settings** | The GNSS receiver in use (§5), the units, the required accuracy, Auto-sync, the directions app, and per map which layers are switched off and which basemap draws | Until changed |
 | **Recent searches** | The last eight things typed into the map's search box (browser storage, not the app's) | Until cleared from the search box |
 
 **Two people, one phone:** each person's packs live under their own identity on the device; signing in
-as a different person removes the previous person's packs. The app opens without a connection only
-the packs of the person who signed in last.
+as a different person removes the previous person's packs, and asks first if they hold edits that never
+synced. Until that is answered, the phone is still the previous person's. The app opens without a connection
+only the packs of the person who signed in last, and none at all once that person has signed out.
+
+**Sign out with no connection.** The phone signs out on its own side only: the sign-in service cannot be told,
+and still holds its session for that person. Until somebody next presses **Sign in** with the server in reach, the
+phone keeps the ID token of that sign-in (the person's id, name and email, signed by the sign-in service). The next
+sign-in from that phone shows the token to the service first, which ends that session, and then asks for a password.
+The token opens nothing on the server, and is deleted once it has been sent.
+
+**Sign out and other windows.** Another window or tab with Talus Field open (a second tab on a laptop, or a Chrome
+tab beside the installed app on Android) stays open and goes on showing the packs until it is closed. Close the
+other windows when you sign out.
+
+**A signed-out phone and Disable or Revoke.** A phone that was signed out holds no credential to ask the server
+with, so a Disable or Revoke that it had not heard of by then does not remove its packs. They stay on the phone, shut,
+until another person signs in on it, or until they expire and are removed a week later. A pack holding edits that never
+synced is not removed by expiry: it stays until another person signs in and chooses to remove it. After a Revoke alone,
+the person can still sign in on that phone, and the packs then open again. To keep them shut, **Disable** the person.
 
 ## 3. Revoke, disable, wipe — and the honest limit
 
@@ -46,7 +63,7 @@ Two levers, both in the portal, both immediate on the server:
 The phone reacts the next time the app opens with a connection: it asks the server about each pack's
 credential, and a revoked one **wipes that pack from the phone — data, credential, queued edits and
 photos** — and tells the person. Nothing on the server is touched; the person's edits that had already
-landed keep their name.
+landed keep their name. (The exception is a phone the person had already signed out of: §2.)
 
 **The honest limit.** A phone that never comes back online never hears the revoke. What happens then:
 

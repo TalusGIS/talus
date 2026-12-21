@@ -120,8 +120,8 @@ done
 . ./.env                                    # live values (mint token to take the backup, read live counts)
 REALM="${KEYCLOAK_REALM:-talus}"
 CLIENT="${TALUS_API_CLIENT_ID:-talus-api}"
-LIVE_API="${API_URL:-http://localhost:8000}"
-LIVE_KC="${KEYCLOAK_URL:-http://localhost:8080}"
+LIVE_API="${API_URL:-http://localhost:${API_PORT:-8000}}"
+LIVE_KC="${KEYCLOAK_URL:-http://localhost:${KEYCLOAK_PORT:-8080}}"
 PGUSER="${POSTGRES_USER:-talus}";       PGDB="${POSTGRES_DB:-talusgis}"
 KCUSER="${KEYCLOAK_DB_USER:-keycloak}"; KCDB="${KEYCLOAK_DB_NAME:-keycloak}"
 OFUSER="${OPENFGA_DB_USER:-openfga}";   OFDB="${OPENFGA_DB_NAME:-openfga}"
@@ -137,9 +137,10 @@ read_env_var(){ # <file> <VARNAME> — value with surrounding quotes stripped (b
   v="${v%\"}"; v="${v#\"}"; v="${v%\'}"; v="${v#\'}"; printf '%s' "$v"
 }
 mint(){ # <kc_base> <client_secret> <username> <password> — explicit password, no formula (D3)
-  curl -sS -X POST "$1/realms/$REALM/protocol/openid-connect/token" \
-    -d grant_type=password -d client_id="$CLIENT" -d client_secret="$2" \
-    -d username="$3" -d "password=$4" \
+  # Neither secret is an argument.
+  printf '%s' "$2" | curl -sS -X POST "$1/realms/$REALM/protocol/openid-connect/token" \
+    -d grant_type=password -d client_id="$CLIENT" --data-urlencode client_secret@- \
+    -d username="$3" --data-urlencode password@<(printf '%s' "$4") \
     | python3 -c 'import sys,json;print(json.load(sys.stdin).get("access_token",""))' 2>/dev/null; }
 live_count(){  LIVE exec -T "$1" psql -U "$2" -d "$3" -tAc "$4" 2>/dev/null | tr -d '[:space:]'; }
 drill_count(){ DC   exec -T "$1" psql -U "$2" -d "$3" -tAc "$4" 2>/dev/null | tr -d '[:space:]'; }
@@ -202,19 +203,20 @@ TV_NO_TRAP=1   # the drill has its own EXIT trap; teardown calls tv_cleanup itse
 . scripts/verify-invariants/_principals.sh
 tv_mint admin || die "could not provision the throwaway verification admin (KEYCLOAK_ADMIN_* in ./.env)"
 ADMIN="$TV_ADMIN_TOKEN"
-LIVE_AUTH="Authorization: Bearer $ADMIN"
+# An administrator's token: through a pipe, never an argument.
+live_api() { curl -sS -H @<(printf 'Authorization: Bearer %s\n' "$ADMIN") "$@"; }
 
 # ---- 1. pick the backup -------------------------------------------------------------------------
 say "1. Pick the backup to drill"
 if [ "$FRESH" -eq 1 ]; then
-  PREV="$(curl -sS -H "$LIVE_AUTH" "$LIVE_API/admin/backups" | python3 -c 'import sys,json;b=json.load(sys.stdin)["backups"];print(b[0]["id"] if b else 0)' 2>/dev/null)"
-  HTTP="$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "$LIVE_AUTH" "$LIVE_API/admin/backups/run")"
+  PREV="$(live_api "$LIVE_API/admin/backups" | python3 -c 'import sys,json;b=json.load(sys.stdin)["backups"];print(b[0]["id"] if b else 0)' 2>/dev/null)"
+  HTTP="$(live_api -o /dev/null -w '%{http_code}' -X POST "$LIVE_API/admin/backups/run")"
   [ "$HTTP" = 202 ] || die "POST /admin/backups/run -> $HTTP (want 202)"
   echo "  took a fresh additive backup; waiting for the 'ok' row…"
   ID=""; i=0
   while [ "$i" -lt 30 ]; do
     sleep 3
-    LINE="$(curl -sS -H "$LIVE_AUTH" "$LIVE_API/admin/backups" | PREV="$PREV" python3 -c 'import os,sys,json
+    LINE="$(live_api "$LIVE_API/admin/backups" | PREV="$PREV" python3 -c 'import os,sys,json
 b=json.load(sys.stdin)["backups"]; p=int(os.environ["PREV"]); t=b[0] if b else None
 print("%s %s"%(t["id"],t["status"]) if t and t["id"]!=p else "")' 2>/dev/null)"
     if [ -n "$LINE" ]; then ID="$(echo "$LINE" | cut -d' ' -f1)"; ST="$(echo "$LINE" | cut -d' ' -f2)"; break; fi
@@ -227,7 +229,7 @@ else
   [ -n "$ID" ] || die "--backup-id requires a value"
 fi
 # Read the chosen row: which artifacts are present, and is the set encrypted?
-ROW="$(curl -sS -H "$LIVE_AUTH" "$LIVE_API/admin/backups" | ID="$ID" python3 -c 'import os,sys,json
+ROW="$(live_api "$LIVE_API/admin/backups" | ID="$ID" python3 -c 'import os,sys,json
 b=json.load(sys.stdin)["backups"]; i=int(os.environ["ID"])
 r=next((x for x in b if x["id"]==i), None)
 print("%s %s %s %s %s"%(r["status"], 1 if r["encrypted"] else 0, r["keycloakSizeBytes"], r["openfgaSizeBytes"], r["createdAt"]) if r else "")' 2>/dev/null)"
@@ -254,7 +256,7 @@ maybe_decrypt(){ # <file> — decrypt in place if it carries the age magic heade
   fi
 }
 dl(){ # <artifact> <outfile>
-  code="$(curl -sS -H "$LIVE_AUTH" -o "$2" -w '%{http_code}' "$LIVE_API/admin/backups/$ID/download?artifact=$1")"
+  code="$(live_api -o "$2" -w '%{http_code}' "$LIVE_API/admin/backups/$ID/download?artifact=$1")"
   [ "$code" = 200 ] || { echo "  download $1 -> HTTP $code: $(head -c 300 "$2" 2>/dev/null)"; return 1; }
   [ -s "$2" ] || { echo "  download $1 -> empty"; return 1; }
   maybe_decrypt "$2"; return 0
@@ -267,7 +269,7 @@ if [ "${OFSZ:-0}" -gt 0 ]; then dl openfga  "$SCRATCH/openfga.dump"  && DO_OF=1 
 # .env source (F-env): operator-preserved copy (default) OR the backup's .env (T45; gated).
 if [ "$ENV_FROM_BACKUP" -eq 1 ]; then
   echo "  --env-from-backup: pulling the .env artifact from the backup (T45)…"
-  code="$(curl -sS -H "$LIVE_AUTH" -o "$SCRATCH/.env" -w '%{http_code}' "$LIVE_API/admin/backups/$ID/download?artifact=env")"
+  code="$(live_api -o "$SCRATCH/.env" -w '%{http_code}' "$LIVE_API/admin/backups/$ID/download?artifact=env")"
   [ "$code" = 200 ] || die "this backup has no .env artifact (HTTP $code) — T45 (encryption-gated .env lifeboat) not yet shipped; use --env-file"
   maybe_decrypt "$SCRATCH/.env"
 else
@@ -455,10 +457,10 @@ else
   echo "  SKIP: this backup set has no Keycloak dump — restored-token login not assertable"
 fi
 if [ -n "$DTOK" ]; then
-  code="$(curl -sS -o "$SCRATCH/.body" -w '%{http_code}' -H "Authorization: Bearer $DTOK" "$DRILL_API/admin/backups")"
+  code="$(curl -sS -o "$SCRATCH/.body" -w '%{http_code}' -H @<(printf 'Authorization: Bearer %s\n' "$DTOK") "$DRILL_API/admin/backups")"
   [ "$code" = 200 ] && pass "gated GET /admin/backups -> 200 with token (restored api validated the restored token)" \
     || fail "gated GET with token -> $code (want 200): $(head -c 200 "$SCRATCH/.body" 2>/dev/null)"
-  code2="$(curl -sS -o "$SCRATCH/.body2" -w '%{http_code}' -H "Authorization: Bearer $DTOK" "$DRILL_API/me/layers")"
+  code2="$(curl -sS -o "$SCRATCH/.body2" -w '%{http_code}' -H @<(printf 'Authorization: Bearer %s\n' "$DTOK") "$DRILL_API/me/layers")"
   [ "$code2" = 200 ] && pass "GET /me/layers -> 200 (OpenFGA read path works on restored authz)" \
     || fail "GET /me/layers -> $code2: $(head -c 200 "$SCRATCH/.body2" 2>/dev/null)"
 fi

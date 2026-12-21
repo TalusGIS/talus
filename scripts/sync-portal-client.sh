@@ -29,15 +29,32 @@ ORIGIN="$(env_get PORTAL_ORIGIN)"
 [ -n "$KC_PW" ]  || { echo "FAIL: KEYCLOAK_ADMIN_PASSWORD missing from .env" >&2; exit 1; }
 [ -n "$ORIGIN" ] || { echo "FAIL: PORTAL_ORIGIN missing from .env (edge wiring not run?)" >&2; exit 1; }
 
+# No password, secret or token as an argument: on standard input, and the token through a pipe for curl's header.
+TOKEN=""
+bearer() { printf 'Authorization: Bearer %s\n' "$TOKEN"; }
+
+# A request to the sign-in service, with the token once there is one. A service that takes a request and never answers
+# it would hold an install or an upgrade for ever, so each has an end: five minutes, far beyond any answer that is
+# only slow, because the service is on this machine. Then the run stops, and can be run again.
+kc() {
+  kc_rc=0
+  if [ -n "$TOKEN" ]; then curl -m 300 -H @<(bearer) "$@" || kc_rc=$?; else curl -m 300 "$@" || kc_rc=$?; fi
+  if [ "$kc_rc" -eq 28 ]; then
+    echo "FAIL: the sign-in service did not answer a request within 5 minutes. Its log: sudo docker compose logs keycloak" >&2
+    exit 1
+  fi
+  return "$kc_rc"
+}
+
 # Master token. Print the error body on failure (house rule) — a 401 here is almost
 # always a rotated admin password.
-TOK_BODY="$(curl -sS "${KC}/realms/master/protocol/openid-connect/token" \
+TOK_BODY="$(printf '%s' "$KC_PW" | kc -sS "${KC}/realms/master/protocol/openid-connect/token" \
   -d grant_type=password -d client_id=admin-cli \
-  -d "username=${KC_USER}" -d "password=${KC_PW}")"
+  --data-urlencode "username=${KC_USER}" --data-urlencode password@-)"
 TOKEN="$(printf '%s' "$TOK_BODY" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("access_token",""))' 2>/dev/null || true)"
 [ -n "$TOKEN" ] || { echo "FAIL: could not obtain admin token: ${TOK_BODY}" >&2; exit 1; }
 
-CLIENT_JSON="$(curl -sS -H "Authorization: Bearer ${TOKEN}" \
+CLIENT_JSON="$(kc -sS \
   "${KC}/admin/realms/talus/clients?clientId=talus-portal")"
 
 # JSON travels via the environment, not stdin — `python3 -` + a heredoc would consume
@@ -57,8 +74,8 @@ print(json.dumps({"id": c["id"], "body": c}))
 
 CID="$(UPDATED="$UPDATED" python3 -c 'import os,json;print(json.loads(os.environ["UPDATED"])["id"])')"
 HTTP="$(UPDATED="$UPDATED" python3 -c 'import os,json;print(json.dumps(json.loads(os.environ["UPDATED"])["body"]))' | \
-  curl -sS -o /tmp/sync-portal-client-err.$$ -w '%{http_code}' -X PUT \
-    -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/json" \
+  kc -sS -o /tmp/sync-portal-client-err.$$ -w '%{http_code}' -X PUT \
+    -H "Content-Type: application/json" \
     "${KC}/admin/realms/talus/clients/${CID}" --data @-)"
 if [ "$HTTP" != "204" ]; then
   echo "FAIL: client update -> HTTP ${HTTP}: $(cat /tmp/sync-portal-client-err.$$)" >&2

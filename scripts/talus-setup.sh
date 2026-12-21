@@ -52,9 +52,9 @@ OVERRIDE=./docker-compose.override.yml
 # 2026-10-05). With the marker out here, a plain first run never touches .env after the installer.
 PENDING_MARK=./.talus-setup-pending
 
-# .env holds every deployment secret, and install.sh's LAST act on it is chmod 600 + chown to the
-# api's uid. A rewrite here is a NEW file (temp + mv), so it must be born private and handed to
-# the same owner — otherwise the first write after install.sh quietly makes the secrets
+# .env holds every deployment secret, and install.sh's LAST act on it is to give it to root, group
+# root, mode 640 (the api reads it through group 0). A rewrite here is a NEW file (temp + mv), so it
+# must be born private and handed the same owner, group and mode — otherwise the first write after install.sh quietly makes the secrets
 # world-readable (security review 2026-10-04: the first-run marker removal did exactly that; the
 # COMPOSE_FILE sync on the Talus+ path had the same shape). Never a script-wide umask: install.sh
 # inherits it, and files other containers read (the realm import) would turn unreadable.
@@ -64,6 +64,12 @@ env_tmp() {
   tmp="$(mktemp .env.tmp.XXXXXX 2>/dev/null)" || die "cannot write beside .env (run with sudo)"
   own="$(ls -ln .env 2>/dev/null | awk '{print $3":"$4}')"
   if [ -n "$own" ]; then chown "$own" "$tmp" 2>/dev/null || true; fi
+  # 640 only where the file is root's with group root, and only once the copy is too: never a wider
+  # mode on a file another group owns.
+  if [ "$own" = "0:0" ] && [ "$(ls -l .env 2>/dev/null | cut -c1-10)" = "-rw-r-----" ] \
+     && [ "$(ls -ln "$tmp" 2>/dev/null | awk '{print $3":"$4}')" = "0:0" ]; then
+    chmod 640 "$tmp" 2>/dev/null || true
+  fi
 }
 # A rewrite that fails (a full disk is the usual cause) must STOP the run: these writes carry the
 # settings that keep the database, Keycloak and the api off the LAN, and a silent miss would leave
