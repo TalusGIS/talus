@@ -121,7 +121,7 @@ services:
 
   api:
     logging: *default-logging
-    image: ghcr.io/talusgis/talus-api:v1.6.0
+    image: ghcr.io/talusgis/talus-api@sha256:4d6c6f438bbb3dbdc4d489de9c27e6e8fb2685be1fa2580dbc1a5a11cc36918c
     container_name: talusgis-api
     # The api's user with GROUP 0, whichever image is named above (security suite: inv72).
     user: "10001:0"
