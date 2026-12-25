@@ -11,7 +11,7 @@
   --blue-700: #1f4d7a;   /* CORE BRAND BLUE — logo */
   --blue-600: #2a5f93;
   --blue-500: #3a72ab;
-  --blue-400: #5a7a9a;   /* muted slate-blue — logo subtitle */
+  --blue-400: #547596;   /* muted slate-blue; a step darker than the logo subtitle so it reads as text */
   --blue-300: #8aa6c2;
   --blue-200: #bcd0e2;
   --blue-100: #dde8f1;
@@ -59,6 +59,7 @@
   --danger-600:  #c0392b;
   --danger-500:  #e0492f;
   --danger-50:   #fdf2f0;
+  --danger-solid: #c0392b; /* a solid red fill that carries white text; the same in both themes */
   --info-600:    #1f4d7a;
   --info-500:    #3a72ab;
   --info-50:     #eef4f9;
@@ -78,8 +79,8 @@
   /* Text */
   --text-strong:   var(--slate-900);
   --text-body:     var(--slate-700);
-  --text-muted:    var(--slate-500);
-  --text-subtle:   var(--slate-400);
+  --text-muted:    #546278;
+  --text-subtle:   #617084;
   --text-inverse:  var(--white);
   /* the readable ink ON --surface-inverse (which flips per theme; --text-inverse is white in both —
      the Talus Field notice went white-on-near-white on the dark theme, f3f). Same shape as
@@ -91,8 +92,8 @@
 
   /* Borders */
   --border-subtle:  var(--slate-200);
-  --border-default: var(--slate-300);
-  --border-strong:  var(--slate-400);
+  --border-default: #8391a5;
+  --border-strong:  #7e8da3;
   --border-brand:   var(--blue-700);
   --border-focus:   var(--blue-500);
 
@@ -104,7 +105,8 @@
   --accent:         var(--amber-500);
   --accent-hover:   var(--amber-600);
   --accent-subtle:  var(--amber-50);
+  --accent-strong:  var(--amber-600); /* amber as an icon, a dot or a state mark: clears 3:1 on light surfaces */
 
   /* Focus ring */
-  --ring: 0 0 0 3px rgba(58, 114, 171, 0.35);
+  --ring: 0 0 0 3px #6590bd;
 }

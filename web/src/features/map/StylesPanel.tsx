@@ -15,6 +15,8 @@ import NumberRangesEditor, { type RangesDraft } from '@/features/map/NumberRange
 import RampPicker from '@/features/map/RampPicker'
 import { RAMPS, rampColors } from '@/features/map/ramps'
 import CloseButton from '@/components/CloseButton'
+import useConfirm from '@/components/useConfirm'
+import ScopeLine, { SAVE_TO_LAYER } from '@/features/map/ScopeLine'
 import IconPicker from '@/features/map/IconPicker'
 import { hasRange } from '@/features/map/zoomRange'
 
@@ -304,6 +306,19 @@ export default function StylesPanel({
     }
   }
 
+  // Reset writes to the layer at once, unlike every other control on this tab. So it asks first.
+  // The controls here keep what they showed, so Save to layer straight after puts the style back.
+  const { confirm, confirmDialog } = useConfirm()
+  function askReset(): void {
+    confirm({
+      title: 'Reset this layer’s style?',
+      consequence: 'Every map that uses it goes back to a single symbol.',
+      confirmLabel: 'Reset style',
+      tone: 'primary',
+      onConfirm: resetToDefault,
+    })
+  }
+
   async function resetToDefault(): Promise<void> {
     setBusy(true)
     setError(null)
@@ -336,6 +351,8 @@ export default function StylesPanel({
         <h3 className="styles-panel__title">Style · {layerLabel}</h3>
         <CloseButton onClick={onClose} />
       </div>
+
+      <ScopeLine scope="layer" />
 
       <div className="styles-panel__row" role="radiogroup" aria-label="Symbology type">
         <label className="styles-panel__radio">
@@ -572,16 +589,20 @@ export default function StylesPanel({
       {error && <p className="sign-form__error">{error}</p>}
 
       <div className="sign-form__actions">
-        <button type="button" className="btn btn--sm" onClick={() => void resetToDefault()} disabled={busy}>
+        <button type="button" className="btn btn--sm" onClick={askReset} disabled={busy}>
           Reset to default
         </button>
-        <button type="button" className="btn btn--sm" onClick={onClose} disabled={busy}>
-          Cancel
-        </button>
-        <button type="button" className="btn btn--sm" onClick={() => void save()} disabled={busy || (rtype === 'classBreaks' && readingRanges)}>
-          {busy ? 'Saving…' : 'Save'}
-        </button>
+        {/* Kept together: where the three do not fit one line, these two move down as a pair. */}
+        <span className="inspector-actions__pair">
+          <button type="button" className="btn btn--sm btn--ghost" onClick={onClose} disabled={busy}>
+            Cancel
+          </button>
+          <button type="button" className="btn btn--sm btn--primary" onClick={() => void save()} disabled={busy || (rtype === 'classBreaks' && readingRanges)}>
+            {busy ? 'Saving…' : SAVE_TO_LAYER}
+          </button>
+        </span>
       </div>
+      {confirmDialog}
     </div>
   )
 }

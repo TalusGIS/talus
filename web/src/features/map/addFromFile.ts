@@ -12,8 +12,8 @@ import type { CustomFieldCreate, PreviewImportResult } from '@/lib/api/types'
  */
 
 /**
- * A refusal whose way forward is Catalog → Import data — the streamed, background door that takes
- * files up to 2 GB. The Add layers panel shows these with an **Open Import data** button instead of
+ * A refusal whose way forward is Import in the Catalog — the streamed, background door that takes
+ * files up to 2 GB. The Add layers panel shows these with a button that opens it, instead of
  * leaving the user to find the other door from a sentence.
  */
 export class UseImportDataError extends Error {}
@@ -121,7 +121,7 @@ export async function prepareFile(file: File, accessToken: string): Promise<Prep
     // Sent whole (the browser can't split these) — the size cap is per file.
     if (file.size > MAX_FILE_BYTES) {
       // MiB, honestly labeled (the backlog's MB-vs-MiB rider): the math is binary, so is the unit.
-      throw new UseImportDataError(`This file is ${Math.round(file.size / (1024 * 1024))} MiB. Add from file takes a Shapefile or GeoPackage up to ${MAX_FILE_MB} MiB, because it is read in one piece while you wait. Import data in the Catalog takes files up to 2 GB.`)
+      throw new UseImportDataError(`This file is ${Math.round(file.size / (1024 * 1024))} MiB. Add layers takes a Shapefile or GeoPackage up to ${MAX_FILE_MB} MiB, because it is read in one piece while you wait. Import in the Catalog takes files up to 2 GB.`)
     }
     const payloadBase64 = await toBase64(file)
     const preview = await previewImportFields({ format, payload_base64: payloadBase64 }, accessToken)
@@ -139,7 +139,7 @@ export async function prepareFile(file: File, accessToken: string): Promise<Prep
       if (file.size > 256 * 1024 * 1024) {
         throw new UseImportDataError(
           `This GeoJSON (${Math.round(file.size / (1024 * 1024))} MiB) is beyond what the browser can parse — ` +
-          'the file may be perfectly valid. Import data in the Catalog reads it on the server.',
+          'the file may be perfectly valid. Import in the Catalog reads it on the server.',
         )
       }
       throw new Error('The file could not be parsed as JSON — check that it is valid GeoJSON')

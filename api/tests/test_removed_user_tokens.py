@@ -68,9 +68,17 @@ def _stand_in_for_the_services(monkeypatch) -> None:
     async def owns_no_layers(_user, _relation, _kind):
         return []
 
+    async def in_no_groups(_user):
+        return []
+
+    async def lines_deleted(_lines):
+        return None
+
     monkeypatch.setattr(users.keycloak_admin, "delete_user", identity_deleted)
     monkeypatch.setattr(users.keycloak_admin, "subs_with_realm_role", no_admins)
     monkeypatch.setattr(users, "_openfga_list_objects", owns_no_layers)
+    monkeypatch.setattr(users, "_openfga_read_user_groups", in_no_groups)
+    monkeypatch.setattr(users, "_openfga_delete", lines_deleted)
 
 
 async def _add_person(cur, *, disabled: bool) -> str:

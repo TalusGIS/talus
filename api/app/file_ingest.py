@@ -86,7 +86,7 @@ def _read_members_capped(zf: zipfile.ZipFile, names: list[str | None], ceiling: 
                     raise HTTPException(
                         status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
                         detail=f"the Shapefile unpacks to more than {ceiling // (1024 * 1024)} MB; "
-                               "use Import data for large files",
+                               "use Import in the Catalog for large files",
                     )
                 parts.append(chunk)
         out.append(b"".join(parts))

@@ -586,7 +586,7 @@ What to expect in the field:
 A **Field project** is a catalog item type for the `.qgz` a crew's phone runs: a publisher
 uploads it once, shares it like any other item, and every crew pulls it from **one stable
 URL** with QField's Import URL — no AirDropped files, no hand-managed copies. Publishers
-update server-side (Manage ▸ Replace project file); crews re-import. The portal serves the
+update server-side (Manage ▸ Project file ▸ Replace project file); crews re-import. The portal serves the
 artifact with conditional-GET support, so a re-import of an unchanged project costs headers,
 not bytes.
 
@@ -611,7 +611,7 @@ the artifact — never your personal token.
 What to know about the generated item:
 
 - **The web map stays the source of truth.** When the map changes (new layer, recolor),
-  open the item's **Manage ▸ Regenerate** — it recompiles from the current map. The embedded
+  open the item's **Manage ▸ Project file ▸ Regenerate** — it recompiles from the current map. The embedded
   token is reused, so already-imported copies keep reading live layers; crews still
   delete-old + re-import to get the new compile. Talus never edits a `.qgz` — regenerate is
   the ONLY update path for generated content.
@@ -633,7 +633,7 @@ What to know about the generated item:
 
 1. Author the project in QGIS against this portal's layers (the Field-collection section
    above; the generated-project tooling wires the GNSS bundle + photo kit for you).
-2. **Catalog ▸ Field projects ▸ + Upload field project.** The upload is checked at the lip
+2. **Catalog ▸ Field projects ▸ Upload field project.** The upload is checked at the lip
    (it must be a zip holding a `.qgs`, size-capped) and the card warns — without blocking —
    about the classic packaging hazards:
    - **more than one project file inside** (`.qgs` + `.qgs~`): QGIS's export folder ships a
@@ -642,7 +642,7 @@ What to know about the generated item:
    - **no layer pointing at this portal**: probably the wrong file.
 3. Share it (Organization or specific groups). **There is deliberately no public tier**: the
    project embeds an access token, and a public door would hand that token to anyone.
-4. To update: **Manage ▸ Replace project file**. Same URL, new bytes; crews re-import.
+4. To update: **Manage ▸ Project file ▸ Replace project file**. Same URL, new bytes; crews re-import.
 5. To retire: delete the item **and revoke its PAT** (next section). (Generated items do
    the revoke for you on delete.)
 

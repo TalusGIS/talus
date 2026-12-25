@@ -19,6 +19,17 @@ export interface MapDraft {
 const DRAFT_MAX_BYTES = 2 * 1024 * 1024 // a sketch-heavy map past this is just not drafted (quota is ~5 MB)
 const draftKey = (person: string, mapId: string): string => `talus:mapDraftOf:${person}:${mapId}`
 
+/**
+ * Does this drawing of a map keep a draft at all? Only the map page, for a saved map its signed-in opener
+ * may save. A map drawn inside something else (a story's stage, a dashboard's widget, an embed) is changed by
+ * what is around it: a story step shows its own layers, a dashboard's filter narrows a layer. Those are not
+ * edits of the map and cannot be saved from there, so nothing of them is kept, and a draft the person does
+ * have, from the map page, is neither offered there nor cleared.
+ */
+export function keepsDraft(map: { embed: boolean; saved: boolean; editable: boolean; signedIn: boolean }): boolean {
+  return !map.embed && map.saved && map.editable && map.signedIn
+}
+
 export function readDraft(person: string | undefined, mapId: string): MapDraft | null {
   if (!person) return null
   try {

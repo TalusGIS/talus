@@ -1,5 +1,5 @@
 /// <reference types="node" />
-// Works the import dialog itself, from the file to "Open the map", against a made-up ArcGIS server and a
+// Works Import's web map source itself, from the file to "Open the map", against a made-up ArcGIS server and a
 // made-up Talus. No real map, place or organization is named, and nothing is sent anywhere.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -13,7 +13,28 @@ type Feature = { type: 'Feature'; id?: number; geometry: unknown; properties: Js
 setDrive(true)
 Object.assign(globalThis, { window: { location: { host: 'talus.example.org', origin: 'https://talus.example.org', protocol: 'https:' } } })
 const { mount, findAll, textOf } = await import('../../testing/standInReact.ts')
-const { default: Dialog } = await import('./ArcgisWebMapImportDialog.tsx')
+const { createElement } = await import('react')
+const { useWebMapFlow } = await import('./ArcgisWebMapFlow.tsx')
+
+/**
+ * What the Import wizard draws of this source, flattened so that it can be worked button by button: the screen of
+ * the step it is on, the quiet button, and the row of buttons as the shared wizard draws it (the step's own buttons,
+ * then the forward button under the name the step gives it, or the last button; all off while work runs).
+ */
+function Dialog(props: { accessToken: string; onClose: () => void; onCreated: (mapId: string) => void }) {
+  const f = useWebMapFlow({ accessToken: props.accessToken, onClose: props.onClose, onOpenMap: props.onCreated })
+  const last = f.step >= f.steps.length - 1
+  const forward = last
+    ? createElement('button', { key: 'last', disabled: f.busy || !f.canFinish, onClick: f.finish }, f.finishLabel)
+    : createElement('button', { key: 'next', disabled: f.busy || !f.canNext, onClick: f.next }, f.nextLabel ?? 'Next')
+  return createElement(
+    'div', { 'data-step': f.steps[f.step] ?? 'over' },
+    f.body,
+    createElement('button', { key: 'quiet', disabled: f.locked, onClick: f.close }, f.cancelLabel ?? 'Cancel'),
+    f.actions ?? [f.extra, forward],
+  )
+}
+const { default: FilePicker } = await import('../../components/FilePicker.tsx')
 
 // --- the made-up servers --------------------------------------------------------------------------
 
@@ -126,7 +147,7 @@ function open(onClose: () => void = () => {}) {
       assert.ok(ready(), 'the dialog never got there')
     },
     choose: (doc: unknown, target: Json = {}) => {
-      const input = all('input').find((n) => n.props.type === 'file')
+      const input = findAll(draw(), (n) => (n.type as unknown) === FilePicker)[0] // the picker hands on the input's own change event
       const picked = Object.assign(target, { files: [new File([typeof doc === 'string' ? doc : JSON.stringify(doc)], 'map.json')], value: 'map.json' })
       ;(input?.props.onChange as (e: unknown) => void)({ target: picked })
     },
@@ -505,8 +526,7 @@ test('reading can be left at any moment, and then no more servers are asked; cop
     await busy.until(() => busy.has(/^Create the map/))
     busy.button(/^Create the map/).onClick()
     await busy.until(() => hold.length === 1)
-    assert.equal(busy.button(/^Cancel$/).disabled, true)
-    assert.equal(busy.all('div')[0].props.onClick, undefined) // the space around the dialog
+    assert.equal(busy.button(/^Cancel$/).disabled, true) // held: neither Cancel, the close button nor Escape closes it
     // A name typed now would be lost, since the map is being made with the one it had.
     assert.equal(busy.all('input').find((n) => n.props['aria-label'] === 'Name')?.props.disabled, true)
     hold.splice(0).forEach((go) => go())
@@ -523,4 +543,52 @@ test('a file corrected and chosen again is read again', async () => {
   d.choose('{ not json', input)
   await d.until(() => findAll(d.draw(), (n) => n.props.className === 'sign-form__error').length > 0)
   assert.equal(input.value, '') // or choosing the same file again is no change to the browser
+})
+
+// --- the servers are agreed to before any is asked ------------------------------------------------------
+
+test('reading the map asks none of its servers; the report is reached only by the press that says it asks them', async () => {
+  server()
+  const d = open()
+  const step = () => d.draw().props['data-step']
+  assert.equal(step(), 'Map')
+  assert.equal(d.button(/^Read the map$/).disabled, true, 'nothing to read yet')
+  d.choose(webmap({}))
+  await d.until(() => step() === 'Servers')
+  for (let i = 0; i < 10; i++) await turn()
+  assert.deepEqual(world.asked, [], 'the map was read from the file: no server has been asked anything')
+  assert.equal(step(), 'Servers', 'and it waits there')
+  // The step's one forward button names what it does; there is no plain Next and no way to the report beside it.
+  assert.deepEqual(d.all('button').map((b) => textOf(b)), ['Cancel', 'Continue: ask these servers'])
+  assert.match(textOf(d.draw()), /This map calls this server\. Continue only if you expect it\./)
+  assert.match(textOf(d.draw()), /gis\.example\.org, 1 layer/)
+  d.button(/^Continue: ask these servers$/).onClick()
+  await d.until(() => step() === 'Report')
+  const after = world.asked as string[]
+  assert.ok(after.length > 0 && after.every((u) => u.startsWith('https://gis.example.org/')), 'only then, and only the server that was shown')
+})
+
+test('Back from the report drops the servers’ answers: going forward again is the same question', async () => {
+  server()
+  const { useWebMapFlow: use } = await import('./ArcgisWebMapFlow.tsx')
+  let flow: ReturnType<typeof use> | undefined
+  const draw = mount((p: { accessToken: string }) => {
+    flow = use({ accessToken: p.accessToken, onClose: () => {}, onOpenMap: () => {} })
+    return createElement('div', null, flow.body)
+  }, { accessToken: 't' })
+  const picker = () => findAll(draw(), (n) => (n.type as unknown) === FilePicker)[0]
+  ;(picker().props.onChange as (e: unknown) => void)({ target: { files: [new File([JSON.stringify(webmap({}))], 'map.json')], value: 'map.json' } })
+  for (let i = 0; i < 200 && (draw(), flow?.step) !== 1; i++) await turn()
+  flow?.next()
+  for (let i = 0; i < 2000 && (draw(), flow?.step) !== 2; i++) await turn()
+  assert.equal(flow?.step, 2)
+  assert.equal(flow?.size, 'lg', 'the report has the wide dialog')
+  flow?.back()
+  draw()
+  assert.equal(flow?.step, 1, 'back on the question')
+  assert.equal(flow?.nextLabel, 'Continue: ask these servers')
+  flow?.back()
+  draw()
+  assert.equal(flow?.step, 0, 'and from there back to the address or the file')
+  assert.equal(flow?.dirty, false)
 })

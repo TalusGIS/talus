@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useState } from 'react'
+import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, X } from 'lucide-react'
 import type { ChangeEvent } from 'react'
 
@@ -42,6 +42,10 @@ import { GNSS_BUNDLE, gnssBundleDrafts } from '@/lib/gnssBundle'
 import { inputTypeFor } from '@/features/map/slotFormModel'
 import FieldCalcEditor from '@/features/catalog/FieldCalcEditor'
 import { formTimeToSend, storedToLocalInput } from '@/lib/localTime'
+import FilePicker from '@/components/FilePicker'
+import Fold from '@/components/Fold'
+
+import { FormWatch, useUnsaved } from './ManageFrame'
 
 /**
  * The **Fields** tab of a slot layer's Manage dialog. The layer owner (or admin) defines typed
@@ -397,10 +401,10 @@ function FieldRulesEditor({
         <button type="button" className="btn btn--xs" disabled={busy} onClick={() => void checkImpact()}>
           Check impact
         </button>
-        <button type="button" className="btn btn--xs" disabled={busy} onClick={() => void save()}>
+        <button type="button" className="btn btn--xs btn--primary" disabled={busy} onClick={() => void save()}>
           {busy ? 'Saving…' : 'Save rules'}
         </button>
-        <button type="button" className="btn btn--xs" disabled={busy} onClick={onClose}>
+        <button type="button" className="btn btn--xs btn--ghost" disabled={busy} onClick={onClose}>
           Cancel
         </button>
       </div>
@@ -592,10 +596,10 @@ function FieldContingencyEditor({
             Check impact
           </button>
         )}
-        <button type="button" className="btn btn--xs" disabled={busy} onClick={() => void save()}>
+        <button type="button" className="btn btn--xs btn--primary" disabled={busy} onClick={() => void save()}>
           {busy ? 'Saving…' : clearing ? 'Clear dependency' : 'Save dependency'}
         </button>
-        <button type="button" className="btn btn--xs" disabled={busy} onClick={onClose}>
+        <button type="button" className="btn btn--xs btn--ghost" disabled={busy} onClick={onClose}>
           Cancel
         </button>
       </div>
@@ -759,7 +763,7 @@ function ImportPanel({
         </button>
         . Picklist (coded) fields are flagged — add those after and bind a domain.
       </p>
-      <input type="file" accept=".csv,text/csv,.gpkg,.xml" disabled={busy} onChange={(e) => void onPickFile(e)} />
+      <FilePicker accept=".csv,text/csv,.gpkg,.xml" disabled={busy} onChange={(e) => void onPickFile(e)} ariaLabel="schema file" />
       {err !== null && <p className="sign-form__error">{err}</p>}
 
       {xmlTables !== null && (
@@ -806,11 +810,11 @@ function ImportPanel({
 
       <div className="sign-form__actions">
         {preview && !preview.committed && okCount > 0 && (
-          <button type="button" className="btn btn--sm" disabled={busy} onClick={() => void commit()}>
+          <button type="button" className="btn btn--sm btn--primary" disabled={busy} onClick={() => void commit()}>
             {busy ? 'Importing…' : `Import ${okCount} field${okCount === 1 ? '' : 's'}`}
           </button>
         )}
-        <button type="button" className="btn btn--xs" disabled={busy} onClick={onClose}>
+        <button type="button" className="btn btn--xs btn--ghost" disabled={busy} onClick={onClose}>
           {preview?.committed ? 'Done' : 'Cancel'}
         </button>
       </div>
@@ -827,11 +831,14 @@ function ImportPanel({
 export interface AddFieldFormHandle {
   /** Commit the in-progress field. Resolves the committed payload, or null (invalid form / failed —
    *  the form shows its own inline error). Lets the wizard auto-commit a filled form on Next/Finish
-   *  instead of silently discarding it (B5b 2026-08-11: fields typed but never "+ Field"-ed were dropped). */
+   *  instead of silently discarding it (B5b 2026-08-11: fields typed but never "Add field"-ed were dropped). */
   submit: () => Promise<CustomFieldCreate | null>
   /** True when the form holds user-typed work (a name or alias) — lets the wizard refuse to
    *  Finish past an incomplete field instead of silently dropping it. */
   isDirty: () => boolean
+  /** Put the keyboard on the message the form shows, if it shows one. For a parent that submitted the
+   *  form while it was out of sight: the form says why at once, and nothing hidden can take the keyboard. */
+  toMessage: () => void
 }
 
 export const AddFieldForm = forwardRef<
@@ -844,7 +851,7 @@ export const AddFieldForm = forwardRef<
     nextSortOrder: number
     onSubmit: (payload: CustomFieldCreate) => Promise<void> | void
     onDomainsChanged: () => void
-    /** Hide the internal "+ Field" button; the parent renders one in its own bar (wizard). */
+    /** Hide the internal "Add field" button; the parent renders one in its own bar (wizard). */
     hideSubmit?: boolean
     /** Reports whether the draft is addable, so a parent-rendered button can enable/disable. */
     onCanAddChange?: (canAdd: boolean) => void
@@ -872,7 +879,15 @@ export const AddFieldForm = forwardRef<
   const [newDomainName, setNewDomainName] = useState('')
   const [newValues, setNewValues] = useState<DraftValue[]>([{ code: '', label: '' }])
   const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  // Why the field was not added. Anew at each refusal, so the same words said twice are brought into view twice.
+  const [refused, setRefused] = useState<{ text: string } | null>(null)
+  const refusedAt = useRef<HTMLParagraphElement>(null)
+
+  // The form can be taller than the dialog it is in, and the button that submitted it turns off with the
+  // press. The keyboard on the message scrolls it into view, has it read out, and stays in the dialog.
+  useEffect(() => {
+    if (refused !== null) refusedAt.current?.focus()
+  }, [refused])
 
   const working = busy || submitting
   const keyValid = KEY_RE.test(fieldKey)
@@ -907,7 +922,7 @@ export const AddFieldForm = forwardRef<
   async function submit(): Promise<CustomFieldCreate | null> {
     if (!canAdd) return null
     setSubmitting(true)
-    setError(null)
+    setRefused(null)
     try {
       let domainId: string | undefined
       if (dataType === 'coded') {
@@ -956,17 +971,18 @@ export const AddFieldForm = forwardRef<
       resetDraft()
       return payload
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : 'Add failed')
+      setRefused({ text: e instanceof ApiError ? e.message : 'Add failed' })
       return null
     } finally {
       setSubmitting(false)
     }
   }
 
-  // Expose submit to a parent (the wizard renders its own "+ Field" button in the bottom bar).
+  // Expose submit to a parent (the wizard renders its own "Add field" button in the bottom bar).
   useImperativeHandle(ref, () => ({
     submit,
     isDirty: () => fieldKey.trim() !== '' || label.trim() !== '',
+    toMessage: () => refusedAt.current?.focus(),
   }))
   // Keep a parent-rendered button's enabled state in sync with this form's validity.
   useEffect(() => {
@@ -980,7 +996,7 @@ export const AddFieldForm = forwardRef<
       {/* ① Field Name (the immutable key) */}
       <label className="sign-form__field">
         <span>
-          Field Name <span className="modal__muted">(snake_case, can’t change later)</span>
+          Field name <span className="modal__muted">(snake_case, can’t change later)</span>
         </span>
         <input type="text" value={fieldKey} onChange={(e) => setFieldKey(e.target.value)} placeholder="ie. pipe_material" />
         {fieldKey !== '' && !keyValid && (
@@ -990,7 +1006,7 @@ export const AddFieldForm = forwardRef<
 
       {/* ② Field Alias (the human label) */}
       <label className="sign-form__field">
-        <span>Field Alias *</span>
+        <span>Field alias *</span>
         <input type="text" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="ie. Pipe Material" />
       </label>
 
@@ -1098,7 +1114,7 @@ export const AddFieldForm = forwardRef<
                 </div>
               ))}
               <button type="button" className="btn btn--xs" onClick={() => setNewValues((prev) => [...prev, { code: '', label: '' }])}>
-                + value
+                Add value
               </button>
             </>
           )}
@@ -1117,7 +1133,7 @@ export const AddFieldForm = forwardRef<
       {dataType !== 'coded' && !todayDefault && !nowDefault && (
         <label className="sign-form__field">
           <span>
-            Default Value <span className="modal__muted">(optional)</span>
+            Default value <span className="modal__muted">(optional)</span>
           </span>
           {dataType === 'boolean' ? (
             <select value={defaultRaw} onChange={(e) => setDefaultRaw(e.target.value)}>
@@ -1143,10 +1159,14 @@ export const AddFieldForm = forwardRef<
         </div>
       )}
 
-      {error !== null && <p className="sign-form__error">{error}</p>}
+      {refused !== null && (
+        <p ref={refusedAt} className="sign-form__error" role="alert" tabIndex={-1}>
+          {refused.text}
+        </p>
+      )}
       {!hideSubmit && (
         <div className="sign-form__actions">
-          <button type="button" className="btn btn--sm" disabled={!canAdd} onClick={() => void submit()}>
+          <button type="button" className="btn btn--sm btn--primary" disabled={!canAdd} onClick={() => void submit()}>
             {working ? 'Saving…' : submitLabel}
           </button>
         </div>
@@ -1176,6 +1196,11 @@ export default function CustomFieldsSection({
   const [editingContingency, setEditingContingency] = useState<string | null>(null) // field id with its dependency editor open
   const [editingCalc, setEditingCalc] = useState<string | null>(null) // field id with its calculation editor open
   const [importing, setImporting] = useState(openImport) // the import panel is open (seeded by the create→import path)
+  const { settle } = useUnsaved()
+  // The names of the forms below, new each time the section is opened: a save that answers after the person
+  // has left and come back settles the form it saved, not what is typed in the same form since.
+  const opening = useId()
+  const named = (form: string): string => `${opening} ${form}`
   const [gnssNote, setGnssNote] = useState<string | null>(null) // GNSS bundle result line (added/skipped)
 
   const [fieldReads] = useState(() => new LatestRead())
@@ -1335,16 +1360,14 @@ export default function CustomFieldsSection({
     <>
       {readFailed}
       <section className="modal__section">
-        <details className="cf-moreinfo">
-          <summary>More info</summary>
+        <Fold lead="Custom attribute fields for this layer’s features.">
           <p className="modal__muted">
-            Define custom attribute fields for this layer’s features. Editors fill them in when adding or
-            editing a feature; values are validated on save. A <strong>Picklist</strong> field binds a
-            reusable domain — pick an existing one or create a new one below. Add <strong>rules</strong>{' '}
-            (a range, a length, a format) to reject bad values. Retiring a field hides it from the form but
-            keeps existing values.
+            Editors fill them in when adding or editing a feature; values are validated on save. A{' '}
+            <strong>Picklist</strong> field binds a reusable domain — pick an existing one or create a new one
+            below. Add <strong>rules</strong> (a range, a length, a format) to reject bad values. Retiring a field
+            hides it from the form but keeps existing values.
           </p>
-        </details>
+        </Fold>
       </section>
 
       <section className="modal__section">
@@ -1378,12 +1401,20 @@ export default function CustomFieldsSection({
           </div>
         </div>
         {importing && (
-          <ImportPanel
-            layerId={layer.id}
-            accessToken={accessToken}
-            onClose={() => setImporting(false)}
-            onImported={refresh}
-          />
+          <FormWatch name={named('import')}>
+            <ImportPanel
+              layerId={layer.id}
+              accessToken={accessToken}
+              onClose={() => {
+                setImporting(false)
+                settle(named('import'))
+              }}
+              onImported={() => {
+                refresh()
+                settle(named('import'))
+              }}
+            />
+          </FormWatch>
         )}
         {gnssNote !== null && <p className="modal__muted">{gnssNote}</p>}
         {error !== null && <p className="sign-form__error">{error}</p>}
@@ -1454,52 +1485,70 @@ export default function CustomFieldsSection({
                     <button type="button" className="btn btn--xs" disabled={busy} onClick={() => void toggleActive(f)}>
                       {f.active ? 'Retire' : 'Restore'}
                     </button>
-                    <button type="button" className="btn btn--xs" disabled={busy} onClick={() => void remove(f)}>
+                    <button type="button" className="btn btn--xs btn--danger" disabled={busy} onClick={() => void remove(f)}>
                       Delete
                     </button>
                   </div>
                 </div>
                 {editingRules === f.id && (
-                  <FieldRulesEditor
-                    layerId={layer.id}
-                    field={f}
-                    accessToken={accessToken}
-                    onClose={() => setEditingRules(null)}
-                    onSaved={() => {
-                      setEditingRules(null)
-                      refresh()
-                    }}
-                  />
+                  <FormWatch name={named('rules')}>
+                    <FieldRulesEditor
+                      layerId={layer.id}
+                      field={f}
+                      accessToken={accessToken}
+                      onClose={() => {
+                        setEditingRules(null)
+                        settle(named('rules'))
+                      }}
+                      onSaved={() => {
+                        setEditingRules(null)
+                        settle(named('rules'))
+                        refresh()
+                      }}
+                    />
+                  </FormWatch>
                 )}
                 {editingCalc === f.id && (
-                  <FieldCalcEditor
-                    layerId={layer.id}
-                    field={f}
-                    fields={fields}
-                    isPoint={layer.geomType === 'point'}
-                    located={!!layer.geomType && layer.geomType !== 'none'}
-                    accessToken={accessToken}
-                    onClose={() => setEditingCalc(null)}
-                    onSaved={() => {
-                      setEditingCalc(null)
-                      refresh()
-                    }}
-                  />
+                  <FormWatch name={named('calculated')}>
+                    <FieldCalcEditor
+                      layerId={layer.id}
+                      field={f}
+                      fields={fields}
+                      isPoint={layer.geomType === 'point'}
+                      located={!!layer.geomType && layer.geomType !== 'none'}
+                      accessToken={accessToken}
+                      onClose={() => {
+                        setEditingCalc(null)
+                        settle(named('calculated'))
+                      }}
+                      onSaved={() => {
+                        setEditingCalc(null)
+                        settle(named('calculated'))
+                        refresh()
+                      }}
+                    />
+                  </FormWatch>
                 )}
                 {editingContingency === f.id && (
-                  <FieldContingencyEditor
-                    layerId={layer.id}
-                    field={f}
-                    siblings={fields.filter((s) => s.id !== f.id && s.active && s.dataType === 'coded')}
-                    accessToken={accessToken}
-                    attempt={attempt}
-                    onRetry={retry}
-                    onClose={() => setEditingContingency(null)}
-                    onSaved={() => {
-                      setEditingContingency(null)
-                      refresh()
-                    }}
-                  />
+                  <FormWatch name={named('depends on')}>
+                    <FieldContingencyEditor
+                      layerId={layer.id}
+                      field={f}
+                      siblings={fields.filter((s) => s.id !== f.id && s.active && s.dataType === 'coded')}
+                      accessToken={accessToken}
+                      attempt={attempt}
+                      onRetry={retry}
+                      onClose={() => {
+                        setEditingContingency(null)
+                        settle(named('depends on'))
+                      }}
+                      onSaved={() => {
+                        setEditingContingency(null)
+                        settle(named('depends on'))
+                        refresh()
+                      }}
+                    />
+                  </FormWatch>
                 )}
               </li>
             ))}
@@ -1507,18 +1556,23 @@ export default function CustomFieldsSection({
         )}
       </section>
 
-      <AddFieldForm
-        domains={domains ?? []}
-        accessToken={accessToken}
-        busy={busy}
-        submitLabel="+ Field"
-        nextSortOrder={nextSortOrder}
-        onDomainsChanged={refreshDomains}
-        onSubmit={async (payload) => {
-          await createCustomField(layer.id, payload, accessToken)
-          refresh()
-        }}
-      />
+      {/* Each form below the list is watched: something typed in one is asked about before it is left.
+          When a form is put away or its work is done, nothing is left in it to lose. */}
+      <FormWatch name={named('add a field')}>
+        <AddFieldForm
+          domains={domains ?? []}
+          accessToken={accessToken}
+          busy={busy}
+          submitLabel="Add field"
+          nextSortOrder={nextSortOrder}
+          onDomainsChanged={refreshDomains}
+          onSubmit={async (payload) => {
+            await createCustomField(layer.id, payload, accessToken)
+            settle(named('add a field'))
+            refresh()
+          }}
+        />
+      </FormWatch>
     </>
   )
 }

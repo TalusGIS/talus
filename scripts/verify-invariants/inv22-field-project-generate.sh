@@ -22,6 +22,10 @@
 #        fixture holds: refused or not, nothing is written
 #   [7]  viewer regenerate                   -> 403 (owner-or-admin, the manage shape)
 #   [8]  owner regenerate -> 200 AND contentSha256 rolls (crews' next fetch misses its 304)
+#   [8b] an administrator gives the project, its map and its layer to the second publisher, who may then manage them.
+#        Regenerate -> 409 that says why, and the file is unchanged: it would set which layers the FIRST
+#        publisher's token may write to, and be answered with that person's rights. Given back, the first
+#        publisher's own Regenerate works again (the control: the door is refused for whose token it is)
 #   [9]  delete item -> 204 AND the token shows revoked in the list (the auto-revoke)
 #   [10] the extracted PAT now dies at the ESRI door -> 401 (the retirement story, live)
 #   [11] map holding only an INVISIBLE layer -> 400, and the live-token count is unchanged
@@ -227,6 +231,33 @@ PYEOF
   [ "$rc" = "200" ] || { echo "      FAIL: owner regenerate ($rc)"; fail=1; }
   { [ -n "${SHA1:-}" ] && [ -n "${SHA2:-}" ] && [ "$SHA1" != "$SHA2" ]; } \
     || { echo "      FAIL: contentSha256 did not roll on regenerate"; fail=1; }
+
+  # [8b] whoever takes the project over does not decide what the first publisher's token may edit
+  PUBA_ID="$(printf '%s' "$PUB" | python3 -c 'import sys,base64,json;p=sys.stdin.read().split(".")[1];print(json.loads(base64.urlsafe_b64decode(p+"="*(-len(p)%4)))["sub"])')"
+  # The layer goes with them: a map whose layers the caller cannot see is refused for that, and would prove nothing.
+  give() { # <publisher id> — the project, its map and its layer, by an administrator; prints the codes
+    for ref in "field_project/$FPID" "web_map/$MID" "layer/$LID"; do
+      curl -sS -o /dev/null -w '%{http_code} ' -X POST -H "Authorization: Bearer $TV_ADMIN_TOKEN" -H 'Content-Type: application/json' \
+        -d '{"newOwnerId":"'"$1"'"}' "$API/catalog/$ref/transfer"
+    done; }
+  if tv_mint admin && [ -n "$PUBA_ID" ]; then
+    got="$(give "$TV_PUBLISHER_ID")"
+    GEN2=$(curl -sS -w '|%{http_code}' -X POST -H "Authorization: Bearer $PUBB" "$FP/$FPID/regenerate")
+    SHA3=$(curl -sS -H "Authorization: Bearer $PUBB" "$FP/$FPID" | jget 'd["contentSha256"]')
+    echo "  [8b] handed over ($got), the new owner regenerates -> ${GEN2##*|} (expect 200 200 200, then 409), file unchanged=$([ -n "$SHA3" ] && [ "$SHA3" = "$SHA2" ] && echo yes || echo NO)"
+    case "$got:${GEN2##*|}:$GEN2" in
+      "200 200 200 :409:"*"does not own it any more"*) : ;;
+      *":2"*) echo "      FAIL: the new owner chose what another person's token may edit"; fail=1 ;;
+      *) echo "      FAIL: expected a 409 that says whose sign-in it is, got: $(printf '%s' "$GEN2" | head -c 200)"; fail=1 ;;
+    esac
+    [ -n "$SHA3" ] && [ "$SHA3" = "$SHA2" ] || { echo "      FAIL: a refused regenerate changed the file"; fail=1; }
+    got="$(give "$PUBA_ID")"
+    rc=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $PUB" "$FP/$FPID/regenerate")
+    echo "  [8b] given back ($got), the first publisher regenerates -> $rc (expect 200 200 200, then 200)"
+    [ "$got" = "200 200 200 " ] && [ "$rc" = "200" ] || { echo "      FAIL: the owner's own Regenerate ($rc)"; fail=1; }
+  else
+    echo "  [8b] FAIL: no administrator to hand the project over"; fail=1
+  fi
 
   # [9] delete auto-revokes the embedded credential
   rc=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Bearer $PUB" "$FP/$FPID")

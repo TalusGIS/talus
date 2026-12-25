@@ -104,7 +104,7 @@ export function MetadataDownload({
         {_META_LABELS.map(({ format, label }) => (
           <button
             key={format}
-            className="btn btn--secondary btn--sm"
+            className="btn btn--sm"
             disabled={busy !== null}
             onClick={() => void run(format)}
           >
@@ -148,7 +148,7 @@ export function ApiSection({
       <div className="opendata__api">
         <code className="opendata__api-url">{url}</code>
         <button
-          className="btn btn--secondary btn--sm"
+          className="btn btn--sm"
           onClick={() => {
             void navigator.clipboard?.writeText(url)
             setCopied(true)
@@ -203,7 +203,7 @@ export function NotFoundPage() {
       <DetailHero title="Open data" />
       <div className="opendata__body">
         <p className="opendata__muted">That dataset isn’t available.</p>
-        <Link className="btn" to="/open-data">
+        <Link className="btn btn--primary" to="/open-data">
           Browse all datasets
         </Link>
       </div>

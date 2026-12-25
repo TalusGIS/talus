@@ -185,8 +185,8 @@ the original is your way back if a field type or a projection did not arrive as 
    it is recorded under that name, not a person's, so a view-only role is its natural fit.
    (A script or an integration is not an account at all — give it a service account or an
    API token.)
-2. **Make your first map.** Create a layer (**Catalog → Layers → + New layer**), choose **New map**
-   in the top bar, add the layer, put a point down. You'll have an OpenStreetMap street map under you from the first second,
+2. **Make your first map.** Create a layer (**Catalog → Layers → New layer**), open **New**
+   in the top bar and choose **Map**, add the layer, put a point down. You'll have an OpenStreetMap street map under you from the first second,
    streamed from the publisher.
 3. **Download your area** (Admin → Basemap): needed for offline use, the Light, Dark and
    Gray looks, Talus Field packs and the map on report sheets. Zoom the map to your

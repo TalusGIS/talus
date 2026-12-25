@@ -10,11 +10,12 @@ import {
   type PatSummary,
 } from '@/lib/api'
 import { useIsAdmin } from '@/lib/auth/roles'
-import CloseButton from '@/components/CloseButton'
 import ReadFailed from '@/components/ReadFailed'
 import { LatestRead } from '@/lib/latestRead'
 import { readFault } from '@/lib/readFault'
 import useConfirm from '@/components/useConfirm'
+import Dialog, { DialogActions, DialogError } from '@/components/Dialog'
+import { Plus } from 'lucide-react'
 
 /**
  * Profile → Access tokens (Interop I-1 frontend). The owner-facing PAT lifecycle over /me/tokens:
@@ -125,8 +126,9 @@ export default function AccessTokensSection({ accessToken }: { accessToken: stri
       <div className="tokpanel">
         <div className="tokpanel__head">
           <span className="tokpanel__head-title">Your tokens</span>
-          <button type="button" className="btn btn--sm" onClick={() => setShowMint(true)}>
-            + Create token
+          <button type="button" className="btn btn--sm btn--primary" onClick={() => setShowMint(true)}>
+            <Plus size={14} aria-hidden="true" />
+            Create token
           </button>
         </div>
 
@@ -303,111 +305,100 @@ export function MintTokenModal({
   }
 
   return (
-    <div className="modal__backdrop" role="presentation" onClick={onClose}>
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="New access token"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal__header">
-          <h2 className="modal__title">New access token</h2>
-          <CloseButton onClick={onClose} />
-        </div>
-
-        <section className="modal__section">
-          <p className="modal__muted" style={{ marginTop: 0 }}>
-            You’ll see the new token once, copy it, and paste it as the{' '}
-            <strong>password</strong> when your desktop app asks you to sign in.
-          </p>
-          <label className="sign-form__field">
-            <span>
-              Name * <span className="modal__muted">(which computer or app is this for?)</span>
-            </span>
+    <Dialog
+      title="New access token"
+      onClose={onClose}
+      busy={busy}
+      dirty={label.trim() !== '' || expires !== ''}
+    >
+      <section className="modal__section">
+        <p className="modal__muted" style={{ marginTop: 0 }}>
+          You’ll see the new token once, copy it, and paste it as the{' '}
+          <strong>password</strong> when your desktop app asks you to sign in.
+        </p>
+        <label className="sign-form__field">
+          <span>
+            Name * <span className="modal__muted">(which computer or app is this for?)</span>
+          </span>
+          <input
+            type="text"
+            value={label}
+            maxLength={80}
+            placeholder={namePlaceholder}
+            onChange={(e) => setLabel(e.target.value)}
+            onBlur={() => setTouched(true)}
+            autoFocus
+          />
+        </label>
+        {touched && labelMissing && <p className="modal__field-error">A name is required</p>}
+        <label className="sign-form__field">
+          <span>
+            Expires after <span className="modal__muted">(days, optional — blank = never)</span>
+          </span>
+          <input
+            type="number"
+            min={1}
+            max={3650}
+            value={expires}
+            placeholder="e.g. 90"
+            onChange={(e) => setExpires(e.target.value)}
+          />
+        </label>
+        {daysInvalid && (
+          <p className="modal__field-error">Expiry must be a whole number of days, 1–3650.</p>
+        )}
+        <fieldset className="sign-form__field" style={{ border: 0, padding: 0, margin: 0 }}>
+          <span>Access</span>
+          <label style={{ display: 'flex', gap: '0.4rem', alignItems: 'baseline' }}>
             <input
-              type="text"
-              value={label}
-              maxLength={80}
-              placeholder={namePlaceholder}
-              onChange={(e) => setLabel(e.target.value)}
-              onBlur={() => setTouched(true)}
-              autoFocus
+              type="radio"
+              name="pat-scope"
+              checked={scope === 'read_only'}
+              onChange={() => setScope('read_only')}
             />
-          </label>
-          {touched && labelMissing && <p className="modal__field-error">A name is required</p>}
-          <label className="sign-form__field">
             <span>
-              Expires after <span className="modal__muted">(days, optional — blank = never)</span>
+              <strong>Read-only</strong>{' '}
+              <span className="modal__muted">
+                — view data from desktop apps and scripts. The safe default.
+              </span>
             </span>
-            <input
-              type="number"
-              min={1}
-              max={3650}
-              value={expires}
-              placeholder="e.g. 90"
-              onChange={(e) => setExpires(e.target.value)}
-            />
           </label>
-          {daysInvalid && (
-            <p className="modal__field-error">Expiry must be a whole number of days, 1–3650.</p>
-          )}
-          <fieldset className="sign-form__field" style={{ border: 0, padding: 0, margin: 0 }}>
-            <span>Access</span>
-            <label style={{ display: 'flex', gap: '0.4rem', alignItems: 'baseline' }}>
-              <input
-                type="radio"
-                name="pat-scope"
-                checked={scope === 'read_only'}
-                onChange={() => setScope('read_only')}
-              />
-              <span>
-                <strong>Read-only</strong>{' '}
-                <span className="modal__muted">
-                  — view data from desktop apps and scripts. The safe default.
-                </span>
+          <label style={{ display: 'flex', gap: '0.4rem', alignItems: 'baseline' }}>
+            <input
+              type="radio"
+              name="pat-scope"
+              checked={scope === 'read_write'}
+              onChange={() => setScope('read_write')}
+            />
+            <span>
+              <strong>Read &amp; edit</strong>{' '}
+              <span className="modal__muted">
+                — desktop apps can also CHANGE data, but only on layers where you have edit
+                access and editing is on. Pick this only when setting up editing.
               </span>
-            </label>
-            <label style={{ display: 'flex', gap: '0.4rem', alignItems: 'baseline' }}>
-              <input
-                type="radio"
-                name="pat-scope"
-                checked={scope === 'read_write'}
-                onChange={() => setScope('read_write')}
-              />
-              <span>
-                <strong>Read &amp; edit</strong>{' '}
-                <span className="modal__muted">
-                  — desktop apps can also CHANGE data, but only on layers where you have edit
-                  access and editing is on. Pick this only when setting up editing.
-                </span>
-              </span>
-            </label>
-          </fieldset>
-          <p className="modal__muted">
-            A token is your <strong>identity</strong>, not a key to any one layer — it sees
-            whatever your account can see. Who can view or edit each layer is controlled in that
-            layer’s Sharing settings.
-          </p>
-        </section>
+            </span>
+          </label>
+        </fieldset>
+        <p className="modal__muted">
+          A token is your <strong>identity</strong>, not a key to any one layer — it sees
+          whatever your account can see. Who can view or edit each layer is controlled in that
+          layer’s Sharing settings.
+        </p>
+      </section>
 
-        {error !== null && <p className="sign-form__error">{error}</p>}
+      <DialogError>{error}</DialogError>
 
-        <div className="sign-form__actions">
-          <button type="button" className="btn btn--sm btn--ghost" onClick={onClose} disabled={busy}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="btn btn--sm"
-            onClick={() => void submit()}
-            disabled={busy || labelMissing || daysInvalid}
-          >
-            {busy ? 'Creating…' : 'Create token'}
-          </button>
-        </div>
-      </div>
-    </div>
+      <DialogActions>
+        <button
+          type="button"
+          className="btn btn--primary"
+          onClick={() => void submit()}
+          disabled={busy || labelMissing || daysInvalid}
+        >
+          {busy ? 'Creating…' : 'Create token'}
+        </button>
+      </DialogActions>
+    </Dialog>
   )
 }
 
@@ -415,38 +406,34 @@ export function MintTokenModal({
 
 export function TokenReveal({ minted, onDone }: { minted: PatMinted; onDone: () => void }) {
   return (
-    <div className="modal__backdrop" role="presentation">
-      <div className="modal" role="dialog" aria-modal="true" aria-label="Token created">
-        <div className="modal__header">
-          <h2 className="modal__title">Token created</h2>
-        </div>
-        <p className="sa-warn">
-          You won’t see this again — copy it now. If it’s lost, revoke it and create a new one.
-        </p>
-        <section className="modal__section">
-          <h3 className="modal__section-title">{minted.label}</h3>
-          <CopyRow value={minted.token} mono />
-          <ol className="use-in__path" style={{ marginTop: '0.6rem' }}>
-            <li>
-              <strong>Copy</strong> the token above.
-            </li>
-            <li>
-              When ArcGIS Pro or QGIS asks you to sign in: <strong>username</strong> ={' '}
-              <code className="sa-code">talus</code> (anything works).
-            </li>
-            <li>
-              <strong>Password</strong> = paste the token. The app remembers it — you won’t be
-              asked again on this computer.
-            </li>
-          </ol>
-        </section>
-        <div className="sign-form__actions">
-          <button type="button" className="btn btn--sm" onClick={onDone}>
-            Done
-          </button>
-        </div>
-      </div>
-    </div>
+    // Shown once: no close button and no Escape, so it cannot be dismissed before the token is copied.
+    <Dialog title="Token created" onClose={onDone} closable={false} cancelLabel={null}>
+      <p className="sa-warn">
+        You won’t see this again — copy it now. If it’s lost, revoke it and create a new one.
+      </p>
+      <section className="modal__section">
+        <h3 className="modal__section-title">{minted.label}</h3>
+        <CopyRow value={minted.token} mono />
+        <ol className="use-in__path" style={{ marginTop: '0.6rem' }}>
+          <li>
+            <strong>Copy</strong> the token above.
+          </li>
+          <li>
+            When ArcGIS Pro or QGIS asks you to sign in: <strong>username</strong> ={' '}
+            <code className="sa-code">talus</code> (anything works).
+          </li>
+          <li>
+            <strong>Password</strong> = paste the token. The app remembers it — you won’t be
+            asked again on this computer.
+          </li>
+        </ol>
+      </section>
+      <DialogActions>
+        <button type="button" className="btn btn--primary" onClick={onDone}>
+          Done
+        </button>
+      </DialogActions>
+    </Dialog>
   )
 }
 

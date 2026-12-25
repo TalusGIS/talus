@@ -491,10 +491,10 @@ def sniff_kml(path: str, jail: str) -> tuple[list[dict[str, Any]], str, int | No
         hint = (
             f" — {with_address} of them carry a Google Maps <address> instead of coordinates (a Google My "
             "Maps layer built from addresses is geocoded at display time, not in the file). Use Catalog → "
-            "Batch geocode addresses and choose this file to make a point layer"
+            "Import → A list of addresses and choose this file to make a point layer"
             if with_address else
             " — none of them carry coordinates; add coordinates before exporting, or use Catalog → "
-            "Batch geocode addresses with a column that holds the address"
+            "Import → A list of addresses with a column that holds the address"
         )
         raise _reject(f"KML has {no_geom} Placemarks but none with geometry{hint}")
     if skipped:

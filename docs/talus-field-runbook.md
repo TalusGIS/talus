@@ -25,7 +25,7 @@ person can be switched off individually.
 
 ## 2. Put the crew in a group
 
-**Groups → + Create group** (for example *Signs crew*), then **+ Add members**. A group is what you
+**Groups → Create group** (for example *Signs crew*), then **Add members**. A group is what you
 share maps and layers *to*; a crew member sees a map in Talus Field only when it — and the layers
 in it — are shared with a group they are in (or with the whole organization).
 
@@ -177,7 +177,7 @@ them in without rebuilding the pack. Queued edits are never overwritten by a ref
 
 ## 7. Offboarding — one action
 
-**Admin → Users → the person → Disable.** They are signed out, cannot sign in again, and every device
+**Admin → Users → the person's ⋯ menu → Disable.** They are signed out, cannot sign in again, and every device
 credential they hold stops working the next time it is used. The next time any of their phones opens
 Talus Field with a connection, its packs — **including any edits that had not yet synced** — are wiped
 and the phone says so. Their name stays on the edits they made.
@@ -193,7 +193,7 @@ connection once: the pill shows what is waiting, and it lands in seconds.
 
 A phone's device token can read what its owner can see; if a phone is lost, revoke its token.
 
-**Admin → Users → the person → Devices.** Each pack a phone downloaded is a row, so a phone with two packs
+**Admin → Users → the person's ⋯ menu → Devices.** Each pack a phone downloaded is a row, so a phone with two packs
 is two rows, and the rows do not name the phone. **Revoke every row for the packs that phone held**, or, if you
 cannot tell the rows apart, **Disable** the person and enable them again: that ends every device credential
 they hold. That phone's packs and unsynced edits are wiped the next time it opens the app with a connection.

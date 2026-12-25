@@ -916,7 +916,7 @@ async def delete_web_map(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="This map is protected from deletion. Turn off delete protection "
-            "(Manage → Delete protection) before deleting it.",
+            "(Manage → Settings → Delete protection) before deleting it.",
         )
     # OpenFGA FIRST — delete every tuple on the object (owner + any future shares), then the row.
     # Fail-safe inverse of create: a crash after the tuple delete leaves a row an admin can re-delete.

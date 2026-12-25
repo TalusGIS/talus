@@ -2,7 +2,11 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router'
 import { useAuth } from 'react-oidc-context'
 
+import Callout from '@/components/Callout'
 import ConfirmDialog from '@/components/ConfirmDialog'
+import Dialog, { DialogActions, DialogError } from '@/components/Dialog'
+import ListCard from '@/components/ListCard'
+import SettingRow from '@/features/catalog/SettingRow'
 import {
   ApiError,
   approveWebSourceHost,
@@ -42,7 +46,7 @@ import {
  * Web addresses: layers the server keeps up to date by reading a public web address on a schedule.
  *
  * `scope="mine"` is a publisher's own sources, in Catalog → Data sources: each with its schedule,
- * its last refresh, Refresh now, Change and Detach. A new one is started in the Import data dialog.
+ * its last refresh, Refresh now, Change and Detach. A new one is started in Import, from a web address.
  * `scope="admin"` is the administrator's overview, in Admin → Data sources: every source with its
  * owner and Detach, the switch for the whole feature, and the hosts inside the organization's
  * network that the server may read. Every rule is the server's; this screen only shows and asks.
@@ -100,7 +104,7 @@ function ScheduleEditor({ source, busy, onSave, onCancel }: { source: WebSource;
       <WebSchedulePicker form={form} onChange={setForm} timezone={zone} name={`web-sched-${source.id}`} />
       {built === null && <p className="sa__error">Enter an hour from 0 to 23, or a whole number of hours.</p>}
       <button type="button" className="btn btn--sm btn--primary" disabled={busy || built === null} onClick={() => { if (built) onSave(built) }}>Save</button>{' '}
-      <button type="button" className="btn btn--sm" onClick={onCancel} disabled={busy}>Cancel</button>
+      <button type="button" className="btn btn--sm btn--ghost" onClick={onCancel} disabled={busy}>Cancel</button>
     </div>
   )
 }
@@ -167,26 +171,40 @@ export default function WebSourcesSection({ scope, onChanged }: {
   }
 
   return (
-    <section aria-label="Web addresses">
-      <h2 className="org-settings__heading web-sources__heading">Web addresses</h2>
-      <p className="admin__note">
-        {adminView
-          ? 'Every layer in the organization that the server keeps up to date from a web address, with its owner. You can detach one for oversight; its layer stays, with its last good copy.'
-          : 'Layers the server keeps up to date by reading a public ArcGIS feature layer or GeoJSON address on a schedule. While a layer is kept up to date it is read-only in Talus; Detach turns it into an ordinary layer you can edit. Start a new one from Import data: choose Web address, then Keep up to date.'}
-      </p>
+    <>
+      <ListCard
+        title="Web addresses"
+        line={
+          adminView
+            ? 'Every layer in the organization that the server keeps up to date from a web address, with its owner.'
+            : 'Layers the server keeps up to date by reading a public ArcGIS feature layer or GeoJSON address on a schedule.'
+        }
+        more={
+          adminView ? (
+            <p>You can detach one for oversight; its layer stays, with its last good copy.</p>
+          ) : (
+            <p>
+              While a layer is kept up to date it is read-only in Talus; Detach turns it into an ordinary layer you
+              can edit. Start a new one from Import, on the Catalog’s Layers tab: choose A web address, then Keep up
+              to date.
+            </p>
+          )
+        }
+      >
+      {adminView && <WebSourcesSwitch token={token} />}
       {!adminView && loaded && !enabled && (
-        <p className="admin__note">
-          <span className="sa-badge sa-badge--off">Switched off</span> An administrator has switched this off for the organization.
-          Nothing is refreshed until it is switched on again; your layers keep their last good copy.
-        </p>
+        <Callout tone="neutral" title="Switched off">
+          An administrator has switched this off for the organization. Nothing is refreshed until it is switched on
+          again; your layers keep their last good copy.
+        </Callout>
       )}
       {loadError && <p className="sa__error" role="alert">{loadError}</p>}
       {error && <p className="sa__error" role="alert">{error}</p>}
 
       {loaded && sources.length === 0 ? (
-        <p className="admin__note">{adminView ? 'No web addresses in the organization yet.' : 'No web addresses yet.'}</p>
+        <p className="list-card__none">{adminView ? 'No web addresses in the organization yet.' : 'No web addresses yet.'}</p>
       ) : (
-        <table className="sa-table">
+        <table className="data-table">
           <thead>
             <tr><th>Layer</th>{adminView && <th>Owner</th>}<th>Source</th><th>Refresh</th><th>Last refresh</th><th aria-label="Actions"></th></tr>
           </thead>
@@ -239,12 +257,14 @@ export default function WebSourcesSection({ scope, onChanged }: {
                     {s.lastRun?.finishedAt && <><br /><small>{new Date(s.lastRun.finishedAt).toLocaleString()}</small></>}
                   </td>
                   <td>
-                    {live && !adminView ? (
-                      <button type="button" className="btn btn--sm" disabled={busy} onClick={() => void act(() => cancelWebSourceRun(s.lastRun!.id, token), 'Could not stop the refresh.')}>Stop</button>
-                    ) : !adminView ? (
-                      <button type="button" className="btn btn--sm" onClick={() => void act(() => runWebSource(s.id, token), 'Could not start a refresh.')} disabled={busy}>Refresh now</button>
-                    ) : null}{' '}
-                    <button type="button" className="btn btn--sm btn--danger" onClick={() => setConfirmDetach(s)} disabled={busy}>Detach</button>
+                    <div className="row-acts">
+                      {live && !adminView ? (
+                        <button type="button" className="btn btn--sm" disabled={busy} onClick={() => void act(() => cancelWebSourceRun(s.lastRun!.id, token), 'Could not stop the refresh.')}>Stop</button>
+                      ) : !adminView ? (
+                        <button type="button" className="btn btn--sm" onClick={() => void act(() => runWebSource(s.id, token), 'Could not start a refresh.')} disabled={busy}>Refresh now</button>
+                      ) : null}
+                      <button type="button" className="btn btn--sm btn--danger" onClick={() => setConfirmDetach(s)} disabled={busy}>Detach</button>
+                    </div>
                   </td>
                 </tr>
               )
@@ -252,8 +272,9 @@ export default function WebSourcesSection({ scope, onChanged }: {
           </tbody>
         </table>
       )}
+      </ListCard>
 
-      {adminView && <WebSourceAdminControls token={token} />}
+      {adminView && <ApprovedHosts token={token} />}
 
       {confirmDetach && (
         <ConfirmDialog
@@ -268,7 +289,7 @@ export default function WebSourcesSection({ scope, onChanged }: {
           edited. It keeps the features it has now. The address it was read from is forgotten.
         </ConfirmDialog>
       )}
-    </section>
+    </>
   )
 }
 
@@ -282,15 +303,90 @@ interface HostForm {
 
 const EMPTY_HOST: HostForm = { host: '', port: '443', allowHttp: false, caPem: '', note: '' }
 
-/** The administrator's two controls: the switch for the whole feature, and the inside hosts. */
-function WebSourceAdminControls({ token }: { token: string }) {
+
+/**
+ * The administrator's switch for the whole of it, as the first row of the list's card. A switch,
+ * because it takes effect at once; switching off asks first, because it stops every refresh.
+ */
+export function WebSourcesSwitch({ token }: { token: string }) {
+  const [settings, setSettings] = useState<WebSourceSettings | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [confirmOff, setConfirmOff] = useState(false)
+
+  const reload = useCallback(async () => {
+    if (!token) return
+    try {
+      setSettings(await fetchWebSourceSettings(token))
+    } catch (e) {
+      setError(say(e, 'Could not load the settings for web addresses.'))
+    }
+  }, [token])
+
+  useEffect(() => { void reload() }, [reload])
+
+  async function set(on: boolean): Promise<void> {
+    setBusy(true)
+    setError(null)
+    try {
+      await setWebSourcesEnabled(on, token)
+      setConfirmOff(false)
+    } catch (e) {
+      setError(say(e, on ? 'Could not switch it on.' : 'Could not switch it off.'))
+    } finally {
+      // Read again either way: a refusal may mean the switch on screen is no longer how things are.
+      await reload()
+      setBusy(false)
+    }
+  }
+
+  if (settings !== null && !settings.available) {
+    return (
+      <Callout tone="neutral" title="Not offered">
+        This deployment is set not to keep layers up to date from web addresses (<code>WEB_SOURCES_AVAILABLE</code> in
+        the server’s settings). Nothing here can be switched on until that is changed.
+      </Callout>
+    )
+  }
+  return (
+    <>
+      <SettingRow
+        name="Keep layers up to date from web addresses"
+        line={
+          settings === null || settings.enabled
+            ? 'While on, publishers can add public web addresses, and the server refreshes them on their schedules.'
+            : 'Off: nothing is refreshed and no new web address can be added. Layers keep their last good copy.'
+        }
+        checked={settings === null ? null : settings.enabled}
+        disabled={busy}
+        onChange={(on) => (on ? void set(true) : setConfirmOff(true))}
+        error={error}
+      />
+      {confirmOff && (
+        <ConfirmDialog
+          title="Switch web addresses off?"
+          confirmLabel="Switch off"
+          tone="danger"
+          busy={busy}
+          onConfirm={() => void set(false)}
+          onCancel={() => setConfirmOff(false)}
+        >
+          Nothing will be refreshed, for anyone, until it is switched on again. A refresh under way stops and changes nothing.
+          Layers keep their last good copy and stay read-only.
+        </ConfirmDialog>
+      )}
+    </>
+  )
+}
+
+/** The hosts inside the organization's network that the server may read, and the form that approves one. */
+export function ApprovedHosts({ token }: { token: string }) {
   const [settings, setSettings] = useState<WebSourceSettings | null>(null)
   const [hosts, setHosts] = useState<WebSourceHost[]>([])
   const [form, setForm] = useState<HostForm | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [confirmRemove, setConfirmRemove] = useState<WebSourceHost | null>(null)
-  const [confirmOff, setConfirmOff] = useState(false)
 
   const reload = useCallback(async () => {
     if (!token) return
@@ -335,98 +431,101 @@ function WebSourceAdminControls({ token }: { token: string }) {
     if (ok) setForm(null)
   }
 
+  // What approving a host lets every publisher do. In view on the page and again where the act is.
+  const whatItAllows = (
+    <Callout tone="warning">
+      Approve only a server whose data any publisher may copy: the server can reach machines inside your network that
+      the publisher cannot.
+    </Callout>
+  )
+  const offered = settings !== null && settings.available && settings.insideHostsAllowed
+
   return (
     <>
-      <h2 className="org-settings__heading web-sources__heading">Web addresses: on or off</h2>
-      {settings === null ? null : !settings.available ? (
-        <p className="admin__note">
-          <span className="sa-badge sa-badge--off">Not offered</span> This deployment is set not to keep layers up to date from web
-          addresses (<code>WEB_SOURCES_AVAILABLE</code> in the server’s settings). The switch here does nothing until that is changed.
-        </p>
-      ) : (
-        <p className="admin__note">
-          <span className={`sa-badge ${settings.enabled ? 'sa-badge--on' : 'sa-badge--off'}`}>{settings.enabled ? 'On' : 'Off'}</span>{' '}
-          {settings.enabled
-            ? 'Publishers can keep layers up to date from public web addresses, and the server refreshes them on their schedules.'
-            : 'Nothing is refreshed and no new web address can be added. Layers keep their last good copy.'}{' '}
-          <button type="button" className="btn btn--sm" disabled={busy}
-            onClick={() => (settings.enabled ? setConfirmOff(true) : void act(() => setWebSourcesEnabled(true, token), 'Could not switch it on.'))}>
-            {settings.enabled ? 'Switch off' : 'Switch on'}
-          </button>
-        </p>
-      )}
+      <ListCard
+        title="Approved inside hosts"
+        line="An address inside your organization’s network is refused unless its host and port are approved here."
+        more={
+          <p>
+            A publisher can aim the server at any public address. Talus’s own services and the loopback address can
+            never be approved.
+          </p>
+        }
+        action={
+          offered && (
+            <button type="button" className="btn btn--sm" onClick={() => { setForm(EMPTY_HOST); setError(null) }} disabled={busy}>
+              Approve a host
+            </button>
+          )
+        }
+      >
+        {whatItAllows}
+        {settings !== null && !settings.insideHostsAllowed && (
+          <Callout tone="neutral" title="Not offered">
+            This deployment is set never to read addresses inside the network (<code>WEB_SOURCES_ALLOW_INSIDE_HOSTS</code>).
+            Approvals are kept and are not used.
+          </Callout>
+        )}
+        {error && !form && <p className="sa__error" role="alert">{error}</p>}
+        {hosts.length === 0 ? (
+          <p className="list-card__none">No inside host is approved. Only public addresses can be kept up to date.</p>
+        ) : (
+          <table className="data-table">
+            <thead><tr><th>Host</th><th>Allows</th><th>Used by</th><th>Approved</th><th aria-label="Actions"></th></tr></thead>
+            <tbody>
+              {hosts.map((h) => (
+                <tr key={h.id}>
+                  <td>{h.host}:{h.port}{h.note ? <><br /><small>{h.note}</small></> : null}</td>
+                  <td>
+                    {h.allowHttp ? 'https and http' : 'https only'}
+                    {h.hasCertificate && <><br /><small>with its own certificate authority</small></>}
+                  </td>
+                  <td>{h.sources === 1 ? '1 source' : `${h.sources} sources`}</td>
+                  <td>{h.approvedByName ?? h.approvedBy}{h.approvedAt ? <><br /><small>{new Date(h.approvedAt).toLocaleDateString()}</small></> : null}</td>
+                  <td>
+                    <div className="row-acts">
+                      <button type="button" className="btn btn--sm btn--danger" onClick={() => setConfirmRemove(h)} disabled={busy}>Remove</button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </ListCard>
 
-      <h2 className="org-settings__heading web-sources__heading">Approved inside hosts</h2>
-      <p className="admin__note">
-        A publisher can aim the server at any public address. An address <strong>inside your organization’s network</strong> is
-        refused unless its host and port are approved here, because the server can reach machines there that the publisher cannot.
-        Approve only a server whose data any publisher may copy. Talus’s own services and the loopback address can never be approved.
-      </p>
-      {settings !== null && !settings.insideHostsAllowed && (
-        <p className="admin__note">
-          <span className="sa-badge sa-badge--off">Not offered</span> This deployment is set never to read addresses inside the network
-          (<code>WEB_SOURCES_ALLOW_INSIDE_HOSTS</code>). Approvals are kept and are not used.
-        </p>
-      )}
-      {error && <p className="sa__error" role="alert">{error}</p>}
-      {!form && settings !== null && settings.available && settings.insideHostsAllowed && (
-        <div className="sign-form__actions">
-          <button type="button" className="btn btn--sm" onClick={() => setForm(EMPTY_HOST)} disabled={busy}>+ Approve a host</button>
-        </div>
-      )}
       {form && (
-        <div className="org-settings__card">
-          <h3 className="org-settings__heading">Approve a host</h3>
-          <label className="sign-form__field">
-            <span>Host (a name or an IP address, as it appears in the address)</span>
-            <input value={form.host} onChange={(e) => setForm({ ...form, host: e.target.value })} placeholder="gis.internal.example.gov" autoComplete="off" />
-          </label>
-          <label className="sign-form__field">
-            <span>Port</span>
-            <input value={form.port} onChange={(e) => setForm({ ...form, port: e.target.value })} inputMode="numeric" style={{ width: '6em' }} />
-          </label>
-          <label className="sign-form__field">
-            <span>
-              <input type="checkbox" checked={form.allowHttp} onChange={(e) => setForm({ ...form, allowHttp: e.target.checked })} />{' '}
-              Allow an unencrypted address (http://) for this host and port
-            </span>
-          </label>
-          <label className="sign-form__field">
-            <span>Certificate authority (optional): paste the PEM of the authority that signed this server’s certificate, if it is your own</span>
-            <textarea value={form.caPem} onChange={(e) => setForm({ ...form, caPem: e.target.value })} rows={4} spellCheck={false}
-              placeholder="-----BEGIN CERTIFICATE-----" />
-          </label>
-          <p className="admin__note">The certificate is always checked. Adding an authority adds one to trust for this host; it never turns checking off.</p>
-          <label className="sign-form__field">
-            <span>Note (optional)</span>
-            <input value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} maxLength={200} placeholder="County parcel server" />
-          </label>
-          <div className="sign-form__actions">
-            <button type="button" className="btn btn--sm btn--primary" onClick={() => void approve()} disabled={busy || !formReady}>Approve</button>
-            <button type="button" className="btn btn--sm" onClick={() => { setForm(null); setError(null) }} disabled={busy}>Cancel</button>
+        <Dialog title="Approve a host" size="md" onClose={() => { setForm(null); setError(null) }} busy={busy} dirty="auto">
+          <div className="modal__section">
+            {whatItAllows}
+            <label className="sign-form__field">
+              <span>Host (a name or an IP address, as it appears in the address)</span>
+              <input value={form.host} onChange={(e) => setForm({ ...form, host: e.target.value })} placeholder="gis.internal.example.gov" autoComplete="off" />
+            </label>
+            <label className="sign-form__field">
+              <span>Port</span>
+              <input value={form.port} onChange={(e) => setForm({ ...form, port: e.target.value })} inputMode="numeric" style={{ width: '6em' }} />
+            </label>
+            <label className="sa-check">
+              <input type="checkbox" checked={form.allowHttp} onChange={(e) => setForm({ ...form, allowHttp: e.target.checked })} />
+              <span>Allow an unencrypted address (http://) for this host and port</span>
+            </label>
+            <label className="sign-form__field">
+              <span>Certificate authority (optional): paste the PEM of the authority that signed this server’s certificate, if it is your own</span>
+              <textarea value={form.caPem} onChange={(e) => setForm({ ...form, caPem: e.target.value })} rows={4} spellCheck={false}
+                placeholder="-----BEGIN CERTIFICATE-----" />
+            </label>
+            <p className="admin__note">The certificate is always checked. Adding an authority adds one to trust for this host; it never turns checking off.</p>
+            <label className="sign-form__field">
+              <span>Note (optional)</span>
+              <input value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} maxLength={200} placeholder="County parcel server" />
+            </label>
+            <DialogError>{error}</DialogError>
           </div>
-        </div>
-      )}
-      {hosts.length === 0 ? (
-        <p className="admin__note">No inside host is approved. Only public addresses can be kept up to date.</p>
-      ) : (
-        <table className="sa-table">
-          <thead><tr><th>Host</th><th>Allows</th><th>Used by</th><th>Approved</th><th aria-label="Actions"></th></tr></thead>
-          <tbody>
-            {hosts.map((h) => (
-              <tr key={h.id}>
-                <td>{h.host}:{h.port}{h.note ? <><br /><small>{h.note}</small></> : null}</td>
-                <td>
-                  {h.allowHttp ? 'https and http' : 'https only'}
-                  {h.hasCertificate && <><br /><small>with its own certificate authority</small></>}
-                </td>
-                <td>{h.sources === 1 ? '1 source' : `${h.sources} sources`}</td>
-                <td>{h.approvedByName ?? h.approvedBy}{h.approvedAt ? <><br /><small>{new Date(h.approvedAt).toLocaleDateString()}</small></> : null}</td>
-                <td><button type="button" className="btn btn--sm btn--danger" onClick={() => setConfirmRemove(h)} disabled={busy}>Remove</button></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+          <DialogActions>
+            <button type="button" className="btn btn--primary" onClick={() => void approve()} disabled={busy || !formReady}>Approve</button>
+          </DialogActions>
+        </Dialog>
       )}
 
       {confirmRemove && (
@@ -441,19 +540,6 @@ function WebSourceAdminControls({ token }: { token: string }) {
           {confirmRemove.sources > 0
             ? `${confirmRemove.sources === 1 ? '1 source reads' : `${confirmRemove.sources} sources read`} ${confirmRemove.host}:${confirmRemove.port}. Each will fail at its next refresh and keep its last good copy.`
             : `No source reads ${confirmRemove.host}:${confirmRemove.port} now.`}
-        </ConfirmDialog>
-      )}
-      {confirmOff && (
-        <ConfirmDialog
-          title="Switch web addresses off?"
-          confirmLabel="Switch off"
-          tone="danger"
-          busy={busy}
-          onConfirm={() => void act(async () => { await setWebSourcesEnabled(false, token); setConfirmOff(false) }, 'Could not switch it off.')}
-          onCancel={() => setConfirmOff(false)}
-        >
-          Nothing will be refreshed, for anyone, until it is switched on again. A refresh under way stops and changes nothing.
-          Layers keep their last good copy and stay read-only.
         </ConfirmDialog>
       )}
     </>

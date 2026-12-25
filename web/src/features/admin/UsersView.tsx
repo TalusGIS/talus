@@ -1,3 +1,4 @@
+import { Search } from 'lucide-react'
 import { type ChangeEvent, useCallback, useEffect, useState } from 'react'
 import { useAuth } from 'react-oidc-context'
 
@@ -19,14 +20,20 @@ import {
   type AdminUser,
   type ImportResult,
   type ImportRowStatus,
+  type OwnedContent,
   type ReassignResult,
   type SaGroup,
 } from '@/lib/api'
-import CloseButton from '@/components/CloseButton'
+import Menu, { MenuItem, MenuRule } from '@/components/Menu'
 import ReadFailed from '@/components/ReadFailed'
 import { LatestRead } from '@/lib/latestRead'
 import { readFault } from '@/lib/readFault'
-import { FieldDevicesAction, fieldOffboardingNote } from '@paid'
+import { FieldDevicesAction, FieldDevicesDialog, fieldOffboardingNote } from '@paid'
+import FilePicker from '@/components/FilePicker'
+import Dialog, { DialogActions, DialogError } from '@/components/Dialog'
+import { leftToDo, movedKinds, ownedAll, ownedItems, stopsWithAccount } from './ownedText'
+import AdminHead from '@/features/admin/AdminHead'
+import { userMatches, type RoleFilter } from './usersFilter'
 
 /**
  * Admin → Users (Talus 27). The thin in-portal flow to onboard/offboard PEOPLE without the
@@ -64,6 +71,11 @@ export default function UsersView() {
   const [actingOn, setActingOn] = useState<string | null>(null)
   const [editUser, setEditUser] = useState<AdminUser | null>(null)
   const [reassignUser, setReassignUser] = useState<AdminUser | null>(null)
+  const [devicesFor, setDevicesFor] = useState<AdminUser | null>(null) // whose field devices are shown
+  const [devicesSeen, setDevicesSeen] = useState<Record<string, number>>({}) // per person: times their devices dialog was closed
+  // What the search box and the role filter narrow the list to. The summary above counts everyone.
+  const [query, setQuery] = useState('')
+  const [role, setRole] = useState<RoleFilter>('')
   // One-time temp-password reveal (from create or reset). Once dismissed it is gone forever.
   const [reveal, setReveal] = useState<{
     title: string
@@ -156,32 +168,37 @@ export default function UsersView() {
     }
   }
 
+  const shown = (users ?? []).filter((u) => userMatches(u, query, role))
+
   return (
     <div className="admin">
-      <div className="sa__head">
-        <div>
-          <h1 className="admin__title">Users</h1>
-          <p className="admin__note">
-            People in your organization. Create an account, assign a role and groups, reset a
-            password, or disable someone who has left — no Keycloak console needed. To remove a
-            departed person for good: disable them, transfer anything they own, then delete.
+      <AdminHead
+        page="users"
+        intro="The people in your organization."
+        more={
+          <p>
+            Create an account, assign a role and groups, reset a password, or disable someone who has left — no
+            Keycloak console needed. To remove a departed person for good: disable them, transfer anything they
+            own, then delete.
           </p>
-        </div>
-        <div className="sa__head-actions">
-          <button type="button" className="btn btn--ghost" onClick={() => setShowImport(true)}>
-            Bulk import
-          </button>
-          <button type="button" className="btn" onClick={() => setShowCreate(true)}>
-            New user
-          </button>
-        </div>
-      </div>
+        }
+        actions={
+          <>
+            <button type="button" className="btn" onClick={() => setShowImport(true)}>
+              Bulk import
+            </button>
+            <button type="button" className="btn btn--primary" onClick={() => setShowCreate(true)}>
+              New user
+            </button>
+          </>
+        }
+      />
 
       {error !== null && <p className="sa__error">{error}</p>}
       {notice !== null && (
         <p className="sa-warn" role="status">
           {notice}{' '}
-          <button type="button" className="btn btn--sm" onClick={() => setNotice(null)}>
+          <button type="button" className="btn btn--sm btn--ghost" onClick={() => setNotice(null)}>
             Dismiss
           </button>
         </p>
@@ -198,116 +215,147 @@ export default function UsersView() {
       ) : users.length === 0 ? (
         <p className="sa__muted">No users yet.</p>
       ) : (
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>Username</th>
-              <th>Role</th>
-              <th>Groups</th>
-              <th>Status</th>
-              <th aria-label="Actions" />
-            </tr>
-          </thead>
-          <tbody>
-            {users.map((u) => (
-              <tr key={u.id} className={u.active ? undefined : 'is-disabled'}>
-                <td>
-                  {u.display_name}
-                  {u.id === myId && <span className="sa__muted"> (you)</span>}
-                  <div className="sa__muted">{u.email}</div>
-                </td>
-                <td>
-                  <code className="sa-code">{u.username}</code>
-                </td>
-                <td>{roleLabel(u.role)}</td>
-                <td>
-                  {u.groups.length === 0 ? (
-                    <span className="sa__muted">—</span>
-                  ) : (
-                    <span className="sa-chips">
-                      {u.groups.map((g) => (
-                        <span key={g.group_id} className="sa-chip">
-                          {g.display_name}
+        <>
+          <div className="users__find">
+            <div className="mp-search">
+              <span className="mp-search__icon">
+                <Search size={15} aria-hidden="true" />
+              </span>
+              <input
+                className="field"
+                type="search"
+                placeholder="Search by name, username or email…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                aria-label="Search users"
+              />
+            </div>
+            <select aria-label="Role" value={role} onChange={(e) => setRole(e.target.value)}>
+              <option value="">All roles</option>
+              {ROLE_OPTIONS.map((r) => (
+                <option key={r.value} value={r.value}>
+                  {r.label}
+                </option>
+              ))}
+              {/* Offered while somebody's role is not known, and for as long as it is the choice made:
+                  a filter whose choice has left its list would read "All roles" over a narrowed list. */}
+              {(role === 'unknown' || users.some((u) => u.role === null)) && <option value="unknown">Role unknown</option>}
+            </select>
+            {shown.length !== users.length && (
+              <span className="users__count" role="status">
+                {shown.length} of {users.length}
+              </span>
+            )}
+          </div>
+
+          {shown.length === 0 ? (
+            <p className="users__none">
+              No one matches.{' '}
+              <button type="button" className="btn btn--sm" onClick={() => { setQuery(''); setRole('') }}>
+                Show everyone
+              </button>
+            </p>
+          ) : (
+            <table className="data-table users">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Role</th>
+                  <th>Groups</th>
+                  <th>Status</th>
+                  <th aria-label="Actions" />
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((u) => (
+                  <tr key={u.id} className={u.active ? undefined : 'is-disabled'}>
+                    <td>
+                      <div className="users__name">
+                        {u.display_name}
+                        {u.id === myId && <span className="users__you"> (you)</span>}
+                      </div>
+                      <div className="users__id">
+                        <code className="sa-code">{u.username}</code> · {u.email}
+                      </div>
+                    </td>
+                    <td>{roleLabel(u.role)}</td>
+                    <td>
+                      {u.groups_known === false ? (
+                        <span className="users__you">unknown</span>
+                      ) : u.groups.length === 0 ? (
+                        <span className="users__you">—</span>
+                      ) : (
+                        <span className="sa-chips">
+                          {u.groups.map((g) => (
+                            <span key={g.group_id} className="sa-chip">
+                              {g.display_name}
+                            </span>
+                          ))}
                         </span>
-                      ))}
-                    </span>
-                  )}
-                </td>
-                <td>
-                  {u.active ? (
-                    <span className="sa-badge sa-badge--on">active</span>
-                  ) : (
-                    <span className="sa-badge sa-badge--off">disabled</span>
-                  )}
-                  {/* F1: this row is a record, not an account — it exists so imported edits have
-                      an author. Saying so answers "why is this person here and why can't I reset
-                      their password?" before it becomes a support question. */}
-                  {!u.can_sign_in && (
-                    <div className="sa__muted" title="No sign-in account — this record exists so imported edits have an author">
-                      cannot sign in
-                    </div>
-                  )}
-                </td>
-                <td className="sa-actions">
-                  <button
-                    type="button"
-                    className="btn btn--sm"
-                    disabled={actingOn === u.id}
-                    onClick={() => setEditUser(u)}
-                  >
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn--sm"
-                    disabled={actingOn === u.id}
-                    onClick={() => setReassignUser(u)}
-                  >
-                    Transfer…
-                  </button>
-                  {/* No identity => no password to reset. Offering it would 502. */}
-                  {u.can_sign_in && (
-                    <button
-                      type="button"
-                      className="btn btn--sm"
-                      disabled={actingOn === u.id}
-                      onClick={() => setConfirm({ kind: 'reset', user: u })}
-                    >
-                      Reset password
-                    </button>
-                  )}
-                  {/* Talus Field f5c: the phones holding this user's packs — the '@paid' seam's
-                      action; inert in a public build. */}
-                  {u.can_sign_in && <FieldDevicesAction userId={u.id} userLabel={u.display_name} />}
-                  <button
-                    type="button"
-                    className={`btn btn--sm${u.active ? ' btn--danger' : ''}`}
-                    disabled={actingOn === u.id}
-                    onClick={() =>
-                      u.active ? setConfirm({ kind: 'disable', user: u }) : void toggleEnabled(u)
-                    }
-                  >
-                    {u.active ? 'Disable' : 'Re-enable'}
-                  </button>
-                  {/* Delete appears only once the account is disabled — the same shape as an
-                      access token (revoke, then Delete). The server still refuses if they own
-                      anything, and says what. */}
-                  {!u.active && (
-                    <button
-                      type="button"
-                      className="btn btn--sm btn--danger"
-                      disabled={actingOn === u.id}
-                      onClick={() => setConfirm({ kind: 'delete', user: u })}
-                    >
-                      Delete
-                    </button>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+                      )}
+                    </td>
+                    <td>
+                      {u.active ? (
+                        <span className="sa-badge sa-badge--on">active</span>
+                      ) : (
+                        <span className="sa-badge sa-badge--off">disabled</span>
+                      )}
+                      {/* This row is a record, not an account: it exists so imported edits have an
+                          author. Saying so answers "why is this person here and why can't I reset
+                          their password?" before it becomes a support question. */}
+                      {!u.can_sign_in && (
+                        <div className="users__id" title="No sign-in account — this record exists so imported edits have an author">
+                          cannot sign in
+                        </div>
+                      )}
+                    </td>
+                    <td className="data-table__acts">
+                      {/* Edit is the common act and stays in the row; the rest are one press away. The
+                          menu offers a person exactly the acts their row has: someone with no sign-in
+                          account has no password to reset and no devices. */}
+                      <div className="users__acts">
+                        <button
+                          type="button"
+                          className="btn btn--sm"
+                          disabled={actingOn === u.id}
+                          onClick={() => setEditUser(u)}
+                        >
+                          Edit
+                        </button>
+                        <Menu label={`More actions for ${u.display_name}`} disabled={actingOn === u.id}>
+                          <MenuItem onSelect={() => setReassignUser(u)}>Transfer…</MenuItem>
+                          {u.can_sign_in && (
+                            <MenuItem onSelect={() => setConfirm({ kind: 'reset', user: u })}>Reset password</MenuItem>
+                          )}
+                          {/* The phones holding this person's field packs: the Talus+ build's own act,
+                              and nothing at all in a build without it. Its dialog is drawn below. */}
+                          {u.can_sign_in && (
+                            <FieldDevicesAction userId={u.id} seen={devicesSeen[u.id] ?? 0} onOpen={() => setDevicesFor(u)} />
+                          )}
+                          <MenuRule />
+                          <MenuItem
+                            danger={u.active}
+                            onSelect={() => (u.active ? setConfirm({ kind: 'disable', user: u }) : void toggleEnabled(u))}
+                          >
+                            {u.active ? 'Disable' : 'Re-enable'}
+                          </MenuItem>
+                          {/* Delete appears only once the account is disabled, as with an access token
+                              (revoke, then delete). The server still refuses if they own anything, and
+                              says what. */}
+                          {!u.active && (
+                            <MenuItem danger onSelect={() => setConfirm({ kind: 'delete', user: u })}>
+                              Delete
+                            </MenuItem>
+                          )}
+                        </Menu>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </>
       )}
 
       {confirm !== null &&
@@ -327,6 +375,7 @@ export default function UsersView() {
                   consequence="They will be signed out and can't sign in again until re-enabled."
                 >
                   <p>Their content and attribution are preserved.</p>
+                  <StopsWithAccount userId={u.id} accessToken={token} />
                   {fieldOffboardingNote() && <p>{fieldOffboardingNote()}</p>}
                 </ConfirmDialog>
               )
@@ -375,6 +424,20 @@ export default function UsersView() {
           }
         })()}
 
+      {/* Drawn here with the other acts' dialogs, not by the act in the row's menu: the menu's list is
+          hidden once an act is chosen, and a dialog inside it would be hidden too while holding the
+          keyboard. Closing it has that person's act count their devices again. */}
+      {devicesFor !== null && (
+        <FieldDevicesDialog
+          userId={devicesFor.id}
+          userLabel={devicesFor.display_name}
+          onClose={() => {
+            setDevicesSeen((seen) => ({ ...seen, [devicesFor.id]: (seen[devicesFor.id] ?? 0) + 1 }))
+            setDevicesFor(null)
+          }}
+        />
+      )}
+
       {showCreate && (
         <CreateUserModal
           groups={groups}
@@ -404,7 +467,9 @@ export default function UsersView() {
       {reassignUser !== null && (
         <ReassignModal
           user={reassignUser}
-          candidates={(users ?? []).filter((u) => u.active && u.id !== reassignUser.id)}
+          // Somebody who can sign in: a record with no sign-in account (kept so that imported edits
+          // have an author) could never open, share or hand on what it was given.
+          candidates={(users ?? []).filter((u) => u.active && u.can_sign_in && u.id !== reassignUser.id)}
           accessToken={token}
           onClose={() => setReassignUser(null)}
           onDone={() => {
@@ -542,120 +607,109 @@ function CreateUserModal({
   }
 
   return (
-    <div className="modal__backdrop" role="presentation" onClick={onClose}>
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Create user"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal__header">
-          <h2 className="modal__title">New user</h2>
-          <CloseButton onClick={onClose} />
-        </div>
+    <Dialog
+      title="New user"
+      onClose={onClose}
+      busy={busy}
+      dirty={username.trim() !== '' || email.trim() !== '' || displayName.trim() !== ''}
+    >
+      <section className="modal__section">
+        <label className="sign-form__field">
+          <span>Full name *</span>
+          <input
+            type="text"
+            value={displayName}
+            placeholder="e.g. Dana Lee"
+            onChange={(e) => setDisplayName(e.target.value)}
+            onBlur={() => setTouched(true)}
+            autoFocus
+          />
+        </label>
+        <label className="sign-form__field">
+          <span>Username *</span>
+          <input
+            type="text"
+            value={username}
+            placeholder="e.g. dana.lee"
+            onChange={(e) => setUsername(e.target.value)}
+            onBlur={() => setTouched(true)}
+          />
+        </label>
+        <label className="sign-form__field">
+          <span>Email *</span>
+          <input
+            type="email"
+            value={email}
+            placeholder="e.g. dana.lee@example.org"
+            onChange={(e) => setEmail(e.target.value)}
+            onBlur={() => setTouched(true)}
+          />
+        </label>
+        {touched && missing && <p className="modal__field-error">Name, username, and email are required</p>}
+      </section>
 
-        <section className="modal__section">
-          <label className="sign-form__field">
-            <span>Full name *</span>
+      <section className="modal__section">
+        <h3 className="modal__section-title">Role</h3>
+        {ROLE_OPTIONS.map((r) => (
+          <label key={r.value} className="sa-check">
             <input
-              type="text"
-              value={displayName}
-              placeholder="e.g. Dana Lee"
-              onChange={(e) => setDisplayName(e.target.value)}
-              onBlur={() => setTouched(true)}
-              autoFocus
-            />
-          </label>
-          <label className="sign-form__field">
-            <span>Username *</span>
-            <input
-              type="text"
-              value={username}
-              placeholder="e.g. dana.lee"
-              onChange={(e) => setUsername(e.target.value)}
-              onBlur={() => setTouched(true)}
-            />
-          </label>
-          <label className="sign-form__field">
-            <span>Email *</span>
-            <input
-              type="email"
-              value={email}
-              placeholder="e.g. dana.lee@example.org"
-              onChange={(e) => setEmail(e.target.value)}
-              onBlur={() => setTouched(true)}
-            />
-          </label>
-          {touched && missing && <p className="modal__field-error">Name, username, and email are required</p>}
-        </section>
-
-        <section className="modal__section">
-          <h3 className="modal__section-title">Role</h3>
-          {ROLE_OPTIONS.map((r) => (
-            <label key={r.value} className="sa-check">
-              <input
-                type="radio"
-                name="new-user-role"
-                checked={role === r.value}
-                onChange={() => setRole(r.value)}
-              />
-              <span>
-                {r.label} — {r.hint}
-              </span>
-            </label>
-          ))}
-        </section>
-
-        <section className="modal__section">
-          <h3 className="modal__section-title">Groups</h3>
-          <p className="modal__muted">The user can reach content shared to these groups.</p>
-          {groups.length === 0 ? (
-            <p className="modal__muted">No groups exist yet — create one via the publisher tools first.</p>
-          ) : (
-            <div className="sa-checklist">
-              {groups.map((g) => (
-                <label key={g.group_id} className="sa-check">
-                  <input
-                    type="checkbox"
-                    checked={selected.has(g.group_id)}
-                    onChange={() => toggle(g.group_id)}
-                  />
-                  <span>{g.display_name}</span>
-                </label>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section className="modal__section">
-          <h3 className="modal__section-title">Sign-in method</h3>
-          <label className="sa-check">
-            <input
-              type="checkbox"
-              checked={federated}
-              onChange={(e) => setFederated(e.target.checked)}
+              type="radio"
+              name="new-user-role"
+              checked={role === r.value}
+              onChange={() => setRole(r.value)}
             />
             <span>
-              SSO user — signs in through your organization&rsquo;s identity provider. No local password
-              is created; configure the provider in Keycloak (see the SSO runbook). Match the email above
-              to what the provider asserts.
+              {r.label} — {r.hint}
             </span>
           </label>
-        </section>
+        ))}
+      </section>
 
-        {error !== null && <p className="sign-form__error">{error}</p>}
+      <section className="modal__section">
+        <h3 className="modal__section-title">Groups</h3>
+        <p className="modal__muted">The user can reach content shared to these groups.</p>
+        {groups.length === 0 ? (
+          <p className="modal__muted">No groups exist yet — create one via the publisher tools first.</p>
+        ) : (
+          <div className="sa-checklist">
+            {groups.map((g) => (
+              <label key={g.group_id} className="sa-check">
+                <input
+                  type="checkbox"
+                  checked={selected.has(g.group_id)}
+                  onChange={() => toggle(g.group_id)}
+                />
+                <span>{g.display_name}</span>
+              </label>
+            ))}
+          </div>
+        )}
+      </section>
 
-        <div className="sign-form__actions">
-          <button type="button" className="btn btn--sm" onClick={onClose} disabled={busy}>
-            Cancel
-          </button>
-          <button type="button" className="btn btn--sm" onClick={() => void submit()} disabled={busy || missing}>
-            {busy ? 'Creating…' : 'Create'}
-          </button>
-        </div>
-      </div>
-    </div>
+      <section className="modal__section">
+        <h3 className="modal__section-title">Sign-in method</h3>
+        <label className="sa-check">
+          <input
+            type="checkbox"
+            checked={federated}
+            onChange={(e) => setFederated(e.target.checked)}
+          />
+          <span>
+            SSO user — signs in through your organization&rsquo;s identity provider. No local password
+            is created; configure the provider in Keycloak (see the SSO runbook). Match the email above
+            to what the provider asserts.
+          </span>
+        </label>
+      </section>
+
+      <DialogError>{error}</DialogError>
+
+      <DialogActions>
+        <button type="button" className="btn btn--primary" onClick={() => void submit()} disabled={busy || missing}>
+          {busy ? 'Creating…' : 'Create'}
+        </button>
+      </DialogActions>
+    </Dialog>
   )
 }
 
@@ -674,12 +728,20 @@ function EditUserModal({
   onClose: () => void
   onSaved: () => void
 }) {
-  const [role, setRole] = useState(user.role ?? 'talus-viewer')
+  // Null while the role is not known and none has been chosen here: no choice is shown as theirs, and none is
+  // sent. The server puts the role it is sent in place of whatever the person has.
+  const [role, setRole] = useState<string | null>(user.role)
+  // The role the person has now: the one they were opened with, or the one a Save here has stored since. Save
+  // writes the role and then the groups; if the groups are refused, the role is stored all the same. Null while
+  // it is not known: before the first answer, or after a write whose answer was lost, when either may be so.
+  const [storedRole, setStoredRole] = useState(user.role)
   const [selected, setSelected] = useState<Set<string>>(
     new Set(user.groups.map((g) => g.group_id)),
   )
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // After even half a save the page's list is behind: closing then reads it again.
+  const close = storedRole === user.role ? onClose : onSaved
 
   function toggle(id: string): void {
     setSelected((prev) => {
@@ -690,7 +752,9 @@ function EditUserModal({
     })
   }
 
-  const roleChanged = role !== user.role
+  const roleChanged = role !== null && role !== storedRole
+  // Saving groups replaces them all, so where the person's own could not be read they are not changed here.
+  const groupsKnown = user.groups_known !== false
   const before = new Set(user.groups.map((g) => g.group_id))
   const groupsChanged = before.size !== selected.size || [...selected].some((g) => !before.has(g))
 
@@ -699,7 +763,11 @@ function EditUserModal({
     setError(null)
     try {
       // Role first (it carries the last-admin demote guard) — if it 409s, groups are left untouched.
-      if (roleChanged) await updateUserRole(user.id, role, accessToken)
+      if (roleChanged && role !== null) {
+        setStoredRole(null)
+        await updateUserRole(user.id, role, accessToken)
+        setStoredRole(role)
+      }
       if (groupsChanged) await updateUserGroups(user.id, [...selected], accessToken)
       onSaved()
     } catch (err) {
@@ -710,74 +778,87 @@ function EditUserModal({
   }
 
   return (
-    <div className="modal__backdrop" role="presentation" onClick={onClose}>
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Edit ${user.display_name}`}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal__header">
-          <h2 className="modal__title">Edit {user.display_name}</h2>
-          <CloseButton onClick={onClose} />
-        </div>
+    <Dialog title={<>Edit {user.display_name}</>} onClose={close} busy={busy} dirty={roleChanged || groupsChanged}>
+      <section className="modal__section">
+        <h3 className="modal__section-title">Role</h3>
+        {user.role === null && user.can_sign_in && (
+          <p className="modal__muted">No role is known for this person. It stays as it is unless you choose one here.</p>
+        )}
+        {!user.can_sign_in && <p className="modal__muted">This record has no sign-in account, so it has no role.</p>}
+        {user.can_sign_in && ROLE_OPTIONS.map((r) => (
+          <label key={r.value} className="sa-check">
+            <input
+              type="radio"
+              name="edit-user-role"
+              checked={role === r.value}
+              onChange={() => setRole(r.value)}
+            />
+            <span>
+              {r.label} — {r.hint}
+            </span>
+          </label>
+        ))}
+      </section>
 
-        <section className="modal__section">
-          <h3 className="modal__section-title">Role</h3>
-          {ROLE_OPTIONS.map((r) => (
-            <label key={r.value} className="sa-check">
-              <input
-                type="radio"
-                name="edit-user-role"
-                checked={role === r.value}
-                onChange={() => setRole(r.value)}
-              />
-              <span>
-                {r.label} — {r.hint}
-              </span>
-            </label>
-          ))}
-        </section>
+      <section className="modal__section">
+        <h3 className="modal__section-title">Groups</h3>
+        {!groupsKnown ? (
+          <p className="modal__muted">
+            This person’s groups could not be read, so they cannot be changed now. Reload the page to read them again.
+          </p>
+        ) : groups.length === 0 ? (
+          <p className="modal__muted">No groups exist yet.</p>
+        ) : (
+          <div className="sa-checklist">
+            {groups.map((g) => (
+              <label key={g.group_id} className="sa-check">
+                <input
+                  type="checkbox"
+                  checked={selected.has(g.group_id)}
+                  onChange={() => toggle(g.group_id)}
+                />
+                <span>{g.display_name}</span>
+              </label>
+            ))}
+          </div>
+        )}
+      </section>
 
-        <section className="modal__section">
-          <h3 className="modal__section-title">Groups</h3>
-          {groups.length === 0 ? (
-            <p className="modal__muted">No groups exist yet.</p>
-          ) : (
-            <div className="sa-checklist">
-              {groups.map((g) => (
-                <label key={g.group_id} className="sa-check">
-                  <input
-                    type="checkbox"
-                    checked={selected.has(g.group_id)}
-                    onChange={() => toggle(g.group_id)}
-                  />
-                  <span>{g.display_name}</span>
-                </label>
-              ))}
-            </div>
-          )}
-        </section>
+      <DialogError>{error}</DialogError>
 
-        {error !== null && <p className="sign-form__error">{error}</p>}
-
-        <div className="sign-form__actions">
-          <button type="button" className="btn btn--sm" onClick={onClose} disabled={busy}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="btn btn--sm"
-            onClick={() => void save()}
-            disabled={busy || (!roleChanged && !groupsChanged)}
-          >
-            {busy ? 'Saving…' : 'Save'}
-          </button>
-        </div>
-      </div>
-    </div>
+      <DialogActions>
+        <button
+          type="button"
+          className="btn btn--primary"
+          onClick={() => void save()}
+          disabled={busy || (!roleChanged && !groupsChanged)}
+        >
+          {busy ? 'Saving…' : 'Save'}
+        </button>
+      </DialogActions>
+    </Dialog>
   )
+}
+
+// --- what stops with an account ---------------------------------------------------
+
+/** Said before an account is disabled, since that is when it happens and nobody is told otherwise. */
+function StopsWithAccount({ userId, accessToken }: { userId: string; accessToken: string }) {
+  // null until the server has answered: "nothing stops" draws nothing, so "not read yet" must say so.
+  const [said, setSaid] = useState<string | null>(null)
+
+  useEffect(() => {
+    let active = true
+    fetchUserOwnedContent(userId, accessToken)
+      .then((c) => active && setSaid(stopsWithAccount(c)))
+      .catch(() => active && setSaid('Whether field projects or scheduled reports stop with it could not be read.'))
+    return () => {
+      active = false
+    }
+  }, [userId, accessToken])
+
+  if (said === null) return <p className="modal__muted">Checking what stops with this account…</p>
+  return said === '' ? null : <p>{said}</p>
 }
 
 // --- reassign modal -------------------------------------------------------------
@@ -795,7 +876,7 @@ function ReassignModal({
   onClose: () => void
   onDone: () => void
 }) {
-  const [counts, setCounts] = useState<{ maps: number; layers: number } | null>(null)
+  const [counts, setCounts] = useState<OwnedContent | null>(null)
   const [successor, setSuccessor] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -815,7 +896,8 @@ function ReassignModal({
     }
   }, [user.id, accessToken])
 
-  const total = counts ? counts.maps + counts.layers : 0
+  const items = counts ? ownedItems(counts) : ''
+  const nothing = counts === null || ownedAll(counts) === ''
 
   async function submit(): Promise<void> {
     if (successor === '') return
@@ -832,93 +914,107 @@ function ReassignModal({
   }
 
   return (
-    <div className="modal__backdrop" role="presentation" onClick={onClose}>
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Transfer ${user.display_name}'s content`}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal__header">
-          <h2 className="modal__title">Transfer content</h2>
-          <CloseButton onClick={onClose} />
-        </div>
-
-        {result !== null ? (
-          <section className="modal__section">
-            <p>
-              Moved <strong>{result.moved_maps.length}</strong> map(s) and{' '}
-              <strong>{result.moved_layers.length}</strong> layer(s) to the new owner.
+    <Dialog
+      title="Transfer content"
+      onClose={onClose}
+      busy={busy}
+      dirty={result === null && successor !== ''}
+      cancelLabel={result !== null ? null : 'Cancel'}
+    >
+      {result !== null ? (
+        <section className="modal__section">
+          <p>
+            {ownedAll(movedKinds(result)) === ''
+              ? 'Nothing was moved.'
+              : `Moved ${ownedAll(movedKinds(result))} to the new owner.`}
+          </p>
+          {leftToDo(result).map((said) => (
+            <p key={said}>{said}</p>
+          ))}
+          {result.failed.length > 0 && (
+            <p className="sign-form__error">
+              {result.failed.length} could not be moved completely. Choose Transfer… for {user.display_name} again to
+              move what is still theirs.
             </p>
-            {result.failed.length > 0 && (
-              <p className="sign-form__error">
-                {result.failed.length} item(s) failed and were left with {user.display_name}; try again
-                to retry just those.
-              </p>
-            )}
-            <div className="sign-form__actions">
-              <button type="button" className="btn btn--sm" onClick={onDone}>
-                Done
-              </button>
-            </div>
-          </section>
-        ) : (
-          <>
-            <section className="modal__section">
-              <p className="modal__muted">
-                Move <strong>all</strong> content owned by <strong>{user.display_name}</strong> to one
-                successor. Shares and creator attribution are preserved.
-              </p>
-              <p>
-                {counts === null ? (
-                  <span className="sa__muted">Counting owned items…</span>
-                ) : (
-                  <>
-                    {counts.maps} map(s) and {counts.layers} layer(s) will be transferred.
-                  </>
+          )}
+          <DialogActions>
+            <button type="button" className="btn btn--primary" onClick={onDone}>
+              Done
+            </button>
+          </DialogActions>
+        </section>
+      ) : (
+        <>
+          <section className="modal__section">
+            <p className="modal__muted">
+              Move <strong>all</strong> items and groups owned by <strong>{user.display_name}</strong> to one
+              successor. Shares and creator attribution are preserved.
+            </p>
+            {counts === null ? (
+              error === null && <p className="sa__muted">Counting what they own…</p>
+            ) : nothing ? (
+              <p>They own nothing that can be transferred.</p>
+            ) : (
+              <>
+                {items !== '' && <p>{items} will be transferred.</p>}
+                {counts.reports > 0 && (
+                  <p>
+                    {counts.reports === 1 ? 'The report' : 'Each report'} then runs as the new owner, and shows its
+                    readers what the new owner can see. The new owner can open its earlier documents.
+                  </p>
                 )}
-              </p>
-            </section>
+                {counts.live_project_files > 0 && (
+                  <p>
+                    A generated field project signs in as whoever generated it while that account is active. The new
+                    owner gets that file, and through it can see what that person can, and edit as them where the
+                    project allows it.
+                  </p>
+                )}
+                {counts.groups > 0 && (
+                  <p>
+                    {counts.groups} {counts.groups === 1 ? 'group' : 'groups'} will be transferred. The new owner
+                    becomes a member of {counts.groups === 1 ? 'it' : 'each one'}, with a member’s access to everything
+                    shared with {counts.groups === 1 ? 'it' : 'them'}.
+                  </p>
+                )}
+              </>
+            )}
+          </section>
 
-            <section className="modal__section">
-              <h3 className="modal__section-title">New owner</h3>
-              {candidates.length === 0 ? (
-                <p className="modal__muted">No other active users to receive the content.</p>
-              ) : (
-                <label className="sign-form__field">
-                  <span>Successor</span>
-                  <select value={successor} onChange={(e) => setSuccessor(e.target.value)}>
-                    <option value="">Select a user…</option>
-                    {candidates.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.display_name} ({c.username})
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-            </section>
+          <section className="modal__section">
+            <h3 className="modal__section-title">New owner</h3>
+            {candidates.length === 0 ? (
+              <p className="modal__muted">No other active users to receive the content.</p>
+            ) : (
+              <label className="sign-form__field">
+                <span>Successor</span>
+                <select value={successor} onChange={(e) => setSuccessor(e.target.value)}>
+                  <option value="">Select a user…</option>
+                  {candidates.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.display_name} ({c.username})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </section>
 
-            {error !== null && <p className="sign-form__error">{error}</p>}
+          {error !== null && <p className="sign-form__error">{error}</p>}
 
-            <div className="sign-form__actions">
-              <button type="button" className="btn btn--sm" onClick={onClose} disabled={busy}>
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn btn--sm"
-                onClick={() => void submit()}
-                disabled={busy || successor === '' || total === 0}
-              >
-                {busy ? 'Transferring…' : 'Transfer'}
-              </button>
-            </div>
-          </>
-        )}
-      </div>
-    </div>
+          <DialogActions>
+            <button
+              type="button"
+              className="btn btn--primary"
+              onClick={() => void submit()}
+              disabled={busy || successor === '' || nothing}
+            >
+              {busy ? 'Transferring…' : 'Transfer'}
+            </button>
+          </DialogActions>
+        </>
+      )}
+    </Dialog>
   )
 }
 
@@ -934,64 +1030,60 @@ function TempPasswordReveal({
   const [copied, setCopied] = useState(false)
   const password = reveal.password
   return (
-    <div className="modal__backdrop" role="presentation">
-      <div className="modal" role="dialog" aria-modal="true" aria-label={reveal.title}>
-        <div className="modal__header">
-          <h2 className="modal__title">{reveal.title}</h2>
-        </div>
-        {password === null ? (
-          // Federated/SSO user (Talus 48): there is no local password to reveal.
-          <>
-            <p className="sa-warn">
-              This is an SSO user — they sign in through your organization&rsquo;s identity provider.
-              There is no temporary password to share.
-            </p>
-            <section className="modal__section">
-              <h3 className="modal__section-title">Username</h3>
-              <div className="sa-copyrow">
-                <code className="sa-code">{reveal.username}</code>
-              </div>
-            </section>
-          </>
-        ) : (
-          <>
-            <p className="sa-warn">
-              {reveal.self === true
-                ? 'Copy this temporary password now — it is shown once and cannot be retrieved. It is YOURS: your old password no longer works, and you will be asked to set a new one at your next sign-in. (To choose a password directly next time, use Profile → Password.)'
-                : 'Copy the temporary password now — it is shown once and cannot be retrieved. The user must change it at first sign-in. If lost, reset it.'}
-            </p>
-            <section className="modal__section">
-              <h3 className="modal__section-title">Username</h3>
-              <div className="sa-copyrow">
-                <code className="sa-code">{reveal.username}</code>
-              </div>
-              <h3 className="modal__section-title" style={{ marginTop: '0.75rem' }}>
-                Temporary password
-              </h3>
-              <div className="sa-copyrow">
-                <code className="sa-code sa-code--secret">{password}</code>
-                <button
-                  type="button"
-                  className="btn btn--sm"
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(password)
-                    setCopied(true)
-                    window.setTimeout(() => setCopied(false), 1500)
-                  }}
-                >
-                  {copied ? 'Copied' : 'Copy'}
-                </button>
-              </div>
-            </section>
-          </>
-        )}
-        <div className="sign-form__actions">
-          <button type="button" className="btn btn--sm" onClick={onDone}>
-            Done
-          </button>
-        </div>
-      </div>
-    </div>
+    // Shown once: no close button and no Escape, so it cannot be dismissed before the password is copied.
+    <Dialog title={reveal.title} onClose={onDone} closable={false} cancelLabel={null}>
+      {password === null ? (
+        // Federated/SSO user (Talus 48): there is no local password to reveal.
+        <>
+          <p className="sa-warn">
+            This is an SSO user — they sign in through your organization&rsquo;s identity provider.
+            There is no temporary password to share.
+          </p>
+          <section className="modal__section">
+            <h3 className="modal__section-title">Username</h3>
+            <div className="sa-copyrow">
+              <code className="sa-code">{reveal.username}</code>
+            </div>
+          </section>
+        </>
+      ) : (
+        <>
+          <p className="sa-warn">
+            {reveal.self === true
+              ? 'Copy this temporary password now — it is shown once and cannot be retrieved. It is YOURS: your old password no longer works, and you will be asked to set a new one at your next sign-in. (To choose a password directly next time, use Profile → Password.)'
+              : 'Copy the temporary password now — it is shown once and cannot be retrieved. The user must change it at first sign-in. If lost, reset it.'}
+          </p>
+          <section className="modal__section">
+            <h3 className="modal__section-title">Username</h3>
+            <div className="sa-copyrow">
+              <code className="sa-code">{reveal.username}</code>
+            </div>
+            <h3 className="modal__section-title" style={{ marginTop: '0.75rem' }}>
+              Temporary password
+            </h3>
+            <div className="sa-copyrow">
+              <code className="sa-code sa-code--secret">{password}</code>
+              <button
+                type="button"
+                className="btn btn--sm"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(password)
+                  setCopied(true)
+                  window.setTimeout(() => setCopied(false), 1500)
+                }}
+              >
+                {copied ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+          </section>
+        </>
+      )}
+      <DialogActions>
+        <button type="button" className="btn btn--primary" onClick={onDone}>
+          Done
+        </button>
+      </DialogActions>
+    </Dialog>
   )
 }
 
@@ -1043,7 +1135,7 @@ function Stat({ num, label }: { num: number; label: string }) {
  * CSV → Validate (dry run, no writes) → review the per-row preview → Create the valid rows → download
  * the one-time credentials CSV. The server is the authority both passes; this is the cosmetic driver.
  */
-function BulkImportModal({
+export function BulkImportModal({
   accessToken,
   onClose,
   onImported,
@@ -1097,170 +1189,162 @@ function BulkImportModal({
   }
 
   return (
-    <div className="modal__backdrop" role="presentation" onClick={onClose}>
-      <div
-        className="modal modal--wide"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Bulk import users"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal__header">
-          <h2 className="modal__title">Bulk import users</h2>
-          <CloseButton onClick={onClose} />
-        </div>
+    <Dialog
+      title="Bulk import users"
+      size="md"
+      onClose={onClose}
+      busy={busy}
+      dirty={phase !== 'results' && csvText.trim() !== ''}
+      cancelLabel={phase === 'results' ? null : 'Cancel'}
+      // Each new person's one-time password is shown here once. While they are on screen there is no
+      // close button and no Escape, as in the dialogs that show one new secret: Done is the way out.
+      closable={!(phase === 'results' && (report?.credentials.length ?? 0) > 0)}
+    >
+      {phase === 'input' && (
+        <section className="modal__section">
+          <p className="modal__muted">
+            Upload a CSV with columns{' '}
+            <code className="sa-code">full_name, username, email, role, groups</code>. Role is
+            Viewer / Editor / Publisher / Administrator (blank = Viewer); groups are existing group
+            names separated by “;”. Nothing is created until you confirm.
+          </p>
+          <label className="sign-form__field">
+            <span>CSV file</span>
+            <FilePicker accept=".csv,text/csv" onChange={(e) => void onPickFile(e)} />
+          </label>
+          <p className="modal__muted">
+            {fileName ? `Loaded ${fileName}. ` : ''}
+            <button
+              type="button"
+              className="linklike"
+              onClick={() => downloadCsv('talus-user-import-template.csv', IMPORT_TEMPLATE)}
+            >
+              Download template
+            </button>
+          </p>
+        </section>
+      )}
 
-        {phase === 'input' && (
-          <section className="modal__section">
-            <p className="modal__muted">
-              Upload a CSV with columns{' '}
-              <code className="sa-code">full_name, username, email, role, groups</code>. Role is
-              Viewer / Editor / Publisher / Administrator (blank = Viewer); groups are existing group
-              names separated by “;”. Nothing is created until you confirm.
-            </p>
-            <label className="sign-form__field">
-              <span>CSV file</span>
-              <input type="file" accept=".csv,text/csv" onChange={(e) => void onPickFile(e)} />
-            </label>
-            <p className="modal__muted">
-              {fileName ? `Loaded ${fileName}.` : 'No file chosen.'}{' '}
-              <button
-                type="button"
-                className="linklike"
-                onClick={() => downloadCsv('talus-user-import-template.csv', IMPORT_TEMPLATE)}
-              >
-                Download template
-              </button>
-            </p>
-          </section>
-        )}
-
-        {report && (
-          <section className="modal__section">
-            <div className="import-stats">
-              {report.committed ? (
-                <Stat num={report.summary.created} label="Created" />
-              ) : (
-                <Stat num={report.summary.to_create} label="To create" />
-              )}
-              <Stat num={report.summary.to_skip} label="Already exist" />
-              <Stat
-                num={report.committed ? report.summary.failed : report.summary.errors}
-                label={report.committed ? 'Failed' : 'Errors'}
-              />
-            </div>
-
-            {report.committed && report.credentials.length > 0 && (
-              <p className="sa-warn">
-                Download the credentials now — each temporary password is shown once and cannot be
-                retrieved. Every user must change it at first sign-in.
-              </p>
+      {report && (
+        <section className="modal__section">
+          <div className="import-stats">
+            {report.committed ? (
+              <Stat num={report.summary.created} label="Created" />
+            ) : (
+              <Stat num={report.summary.to_create} label="To create" />
             )}
+            <Stat num={report.summary.to_skip} label="Already exist" />
+            <Stat
+              num={report.committed ? report.summary.failed : report.summary.errors}
+              label={report.committed ? 'Failed' : 'Errors'}
+            />
+          </div>
 
-            <div className="import-rows">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>User</th>
-                    <th>Role</th>
-                    <th>Status</th>
+          {report.committed && report.credentials.length > 0 && (
+            <p className="sa-warn">
+              Download the credentials now — each temporary password is shown once and cannot be
+              retrieved. Every user must change it at first sign-in.
+            </p>
+          )}
+
+          <div className="import-rows">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>User</th>
+                  <th>Role</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {report.rows.map((row) => (
+                  <tr key={row.line}>
+                    <td>{row.line}</td>
+                    <td>
+                      {row.display_name ?? '—'}
+                      <div className="sa__muted">
+                        {row.username ?? '—'}
+                        {row.email ? ` · ${row.email}` : ''}
+                      </div>
+                    </td>
+                    <td>
+                      {row.role ?? '—'}
+                      {row.groups.length > 0 && (
+                        <div className="sa__muted">{row.groups.join(', ')}</div>
+                      )}
+                    </td>
+                    <td>
+                      <span className={statusBadgeClass(row.status)}>
+                        {STATUS_LABEL[row.status]}
+                      </span>
+                      {row.message && <div className="sa__muted">{row.message}</div>}
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {report.rows.map((row) => (
-                    <tr key={row.line}>
-                      <td>{row.line}</td>
-                      <td>
-                        {row.display_name ?? '—'}
-                        <div className="sa__muted">
-                          {row.username ?? '—'}
-                          {row.email ? ` · ${row.email}` : ''}
-                        </div>
-                      </td>
-                      <td>
-                        {row.role ?? '—'}
-                        {row.groups.length > 0 && (
-                          <div className="sa__muted">{row.groups.join(', ')}</div>
-                        )}
-                      </td>
-                      <td>
-                        <span className={statusBadgeClass(row.status)}>
-                          {STATUS_LABEL[row.status]}
-                        </span>
-                        {row.message && <div className="sa__muted">{row.message}</div>}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {error !== null && <p className="sign-form__error">{error}</p>}
+
+      <DialogActions>
+        {phase === 'input' && (
+          <button
+            type="button"
+            className="btn btn--primary"
+            onClick={() => void run(false)}
+            disabled={busy || csvText.trim() === ''}
+          >
+            {busy ? 'Validating…' : 'Validate'}
+          </button>
         )}
 
-        {error !== null && <p className="sign-form__error">{error}</p>}
+        {phase === 'preview' && report && (
+          <>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setReport(null)
+                setError(null)
+              }}
+              disabled={busy}
+            >
+              Back
+            </button>
+            <button
+              type="button"
+              className="btn btn--primary"
+              onClick={() => void run(true)}
+              disabled={busy || report.summary.to_create === 0}
+            >
+              {busy
+                ? 'Creating…'
+                : `Create ${report.summary.to_create} user${report.summary.to_create === 1 ? '' : 's'}`}
+            </button>
+          </>
+        )}
 
-        <div className="sign-form__actions">
-          {phase === 'input' && (
-            <>
-              <button type="button" className="btn btn--sm" onClick={onClose} disabled={busy}>
-                Cancel
-              </button>
+        {phase === 'results' && report && (
+          <>
+            {report.credentials.length > 0 && (
               <button
                 type="button"
-                className="btn btn--sm"
-                onClick={() => void run(false)}
-                disabled={busy || csvText.trim() === ''}
+                className="btn"
+                onClick={() => downloadCredentials(report)}
               >
-                {busy ? 'Validating…' : 'Validate'}
+                Download credentials CSV
               </button>
-            </>
-          )}
-
-          {phase === 'preview' && report && (
-            <>
-              <button
-                type="button"
-                className="btn btn--sm"
-                onClick={() => {
-                  setReport(null)
-                  setError(null)
-                }}
-                disabled={busy}
-              >
-                Back
-              </button>
-              <button
-                type="button"
-                className="btn btn--sm"
-                onClick={() => void run(true)}
-                disabled={busy || report.summary.to_create === 0}
-              >
-                {busy
-                  ? 'Creating…'
-                  : `Create ${report.summary.to_create} user${report.summary.to_create === 1 ? '' : 's'}`}
-              </button>
-            </>
-          )}
-
-          {phase === 'results' && report && (
-            <>
-              {report.credentials.length > 0 && (
-                <button
-                  type="button"
-                  className="btn btn--sm btn--ghost"
-                  onClick={() => downloadCredentials(report)}
-                >
-                  Download credentials CSV
-                </button>
-              )}
-              <button type="button" className="btn btn--sm" onClick={onClose}>
-                Done
-              </button>
-            </>
-          )}
-        </div>
-      </div>
-    </div>
+            )}
+            <button type="button" className="btn btn--primary" onClick={onClose}>
+              Done
+            </button>
+          </>
+        )}
+      </DialogActions>
+    </Dialog>
   )
 }

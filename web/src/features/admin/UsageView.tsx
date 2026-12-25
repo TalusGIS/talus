@@ -1,3 +1,4 @@
+import { Lock } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { useAuth } from 'react-oidc-context'
 
@@ -21,6 +22,7 @@ import {
   type StorageReport,
   type UsageReport,
 } from '@/lib/api'
+import AdminHead from '@/features/admin/AdminHead'
 
 /**
  * Admin → Usage (Talus 29; renamed from ReportsView by handoff-admin-1a §1). Operational reporting: a content inventory + sharing breakdown, and the
@@ -155,18 +157,15 @@ export default function UsageView() {
 
   return (
     <div className="admin">
-      <div className="sa__head">
-        <div>
-          <h1 className="admin__title">Usage</h1>
-          <p className="admin__note">
-            Operational snapshots of your organization's content and members. View here or download as
-            CSV for a spreadsheet.
-          </p>
-        </div>
-        <button type="button" className="btn" onClick={() => void download()} disabled={downloading}>
-          {downloading ? 'Preparing…' : 'Download CSV'}
-        </button>
-      </div>
+      <AdminHead
+        page="usage"
+        intro="Operational snapshots of your organization’s content and members. View here or download as CSV for a spreadsheet."
+        actions={
+          <button type="button" className="btn" onClick={() => void download()} disabled={downloading}>
+            {downloading ? 'Preparing…' : 'Download CSV'}
+          </button>
+        }
+      />
 
       <div className="report-tabs" role="tablist" aria-label="Report type">
         <button
@@ -327,7 +326,11 @@ function ContentReportView({ report }: { report: ContentReport | null }) {
             <tr key={`${r.itemType}:${r.itemId}`}>
               <td>
                 {r.title}
-                {r.deleteProtected && <span className="sa__muted"> 🔒</span>}
+                {r.deleteProtected && (
+                  <span className="backups__mark" title="Protected from deletion">
+                    <Lock size={13} aria-label="Protected from deletion" />
+                  </span>
+                )}
               </td>
               <td>{r.itemType === 'web_map' ? 'Map' : 'Layer'}</td>
               <td>{r.ownerName ?? <span className="sa__muted">— (system)</span>}</td>
@@ -661,7 +664,11 @@ function GroupsReportView({ report }: { report: GroupsReport | null }) {
             <tr key={r.groupId}>
               <td>
                 {r.displayName}
-                {r.deleteProtected && <span className="sa__muted"> 🔒</span>}
+                {r.deleteProtected && (
+                  <span className="backups__mark" title="Protected from deletion">
+                    <Lock size={13} aria-label="Protected from deletion" />
+                  </span>
+                )}
                 <div className="sa__muted">
                   <code className="sa-code">{r.groupId}</code>
                 </div>

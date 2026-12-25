@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 
 import { ApiError, fetchLayerAttachmentsEnabled, setLayerAttachmentsEnabled } from '@/lib/api'
 
+import SettingRow from './SettingRow'
+
 /**
  * decision-attachments.md A-1 — the "Attachments" section in a layer's Manage → Settings tab (sibling to
  * Editing + Delete Protection + Transfer Ownership).
@@ -58,29 +60,20 @@ export default function AttachmentsToggle({
   }
 
   return (
-    <section className="modal__section">
-      <p className="modal__section-title">Attachments</p>
-      {value === null && loadError === null ? (
-        <p className="modal__muted">Loading…</p>
-      ) : (
-        <label className="share-dialog__row">
-          <input
-            type="checkbox"
-            checked={value ?? false}
-            disabled={saving || value === null}
-            onChange={(e) => void toggle(e.target.checked)}
-          />
-          <span className="share-dialog__text">
-            <span className="share-dialog__name">Allow attachments on this layer</span>
-            <span className="share-dialog__hint">
-              While on, editors can attach photos and documents (images, PDF, Office files — 25&nbsp;MB each) to
-              this layer’s features, in the web app and in ArcGIS&nbsp;Pro / QGIS. While off, no attachments can
-              be added. Existing attachments are kept either way.
-            </span>
-          </span>
-        </label>
-      )}
-      {(error ?? loadError) && <p className="modal__field-error">{error ?? loadError}</p>}
-    </section>
+    <SettingRow
+      name="Attachments"
+      line="While on, editors can attach photos and documents to this layer’s features."
+      moreLabel="What can be attached"
+      more={
+        <p className="modal__muted">
+          Images, PDF and Office files, 25&nbsp;MB each, in the web app and in ArcGIS&nbsp;Pro and QGIS. While off,
+          no attachments can be added. Existing attachments are kept either way.
+        </p>
+      }
+      checked={value}
+      disabled={saving}
+      onChange={(next) => void toggle(next)}
+      error={error ?? loadError}
+    />
   )
 }

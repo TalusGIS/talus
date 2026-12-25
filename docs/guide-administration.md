@@ -4,7 +4,7 @@ This guide walks through the portal's Administration area page by page, in the o
 
 Administration opens on **Health**. In the navigation, a count beside **Users** and **Service accounts** shows how many exist. An amber dot means that page has an open issue.
 
-Some of an administrator's work is done on the layers themselves, not here. An administrator can manage any layer: its fields, picklists, form and calculated fields. After a calculation is set up or changed on a layer that already has records, **Recalculate** on that layer's **Manage** → **Fields** fills them again; the layer's owner can do it too. Each record's version changes, so a field crew with an unsynced edit to one of them is asked which version to keep. See `guide-layers.md`, **Design fields**.
+Some of an administrator's work is done on the layers themselves, not here. An administrator can manage any layer: its fields, picklists, form and calculated fields. After a calculation is set up or changed on a layer that already has records, **Recalculate now** on that layer's **Manage** → **Fields** fills them again; the layer's owner can do it too. Each record's version changes, so a field crew with an unsynced edit to one of them is asked which version to keep. See `guide-layers.md`, **Design fields**.
 
 | Page | Purpose |
 |---|---|
@@ -48,9 +48,9 @@ The **Services** table shows each check as **Up**, **Slow** (answered, but took 
 
 ## Backups & recovery
 
-The page, headed **Backups**, covers scheduled disaster-recovery backups: all of Talus's databases (data, sign-in accounts, sharing and permissions) plus attachments.
+The page, headed **Backups & recovery**, covers scheduled disaster-recovery backups: all of Talus's databases (data, sign-in accounts, sharing and permissions) plus attachments.
 
-**Reading it:** a warning shows while backups sit on the same host as your live data, which protects you from mistakes but **not** from losing the machine. **In effect now:** states the cadence, retention, destination, contents, whether encryption is on, and whether the `.env` "lifeboat" is included. It ends with **scheduled backups PAUSED** if they are off. The table lists each backup with **Taken**, **Kind**, **Status**, **DB size**, **Media added**, **Target** and **Detail**. A lock marks an encrypted backup. A lifebuoy marks one that includes the `.env` file. On a successful backup's row, **Download** saves that backup's database dumps (data, sign-in accounts, permissions) as separate files; attachments and other media are not part of the download. Where the lifeboat is on, **🛟 .env (encrypted)** saves that backup's encrypted `.env` on its own. With encryption on, what you download is ciphertext, to be decrypted with your `age` private key (`dr-restore-runbook.md`).
+**Reading it:** a warning shows while backups sit on the same host as your live data, which protects you from mistakes but **not** from losing the machine. Four tiles state what is in effect now: **Last good backup**, **Schedule**, **Kept for** and **Encryption**. **Schedule** reads **Paused** if scheduled backups are off. Under the tiles, **Stored at** gives the destination and **Holds** the contents, including whether the `.env` "lifeboat" is included. The **Backups** table lists the newest ten with **ID**, **Taken**, **Kind**, **Status** and **Size**; when there are more, a button under it (for example **Show all 14 backups**) lists the rest. The arrow at the start of a row opens the rest about that backup: **Stored at**, **Media added** and **The job’s own line**. A lock marks an encrypted backup. A lifebuoy marks one that includes the `.env` file. On a successful backup's row, **Download** saves that backup's database dumps (data, sign-in accounts, permissions) as separate files; attachments and other media are not part of the download. Where the lifeboat is on, **.env (encrypted)** saves that backup's encrypted `.env` on its own. With encryption on, what you download is ciphertext, to be decrypted with your `age` private key (`dr-restore-runbook.md`).
 
 **Back up now** runs a backup in the background. Use **Refresh** to see the new row.
 
@@ -62,9 +62,9 @@ The page, headed **Backups**, covers scheduled disaster-recovery backups: all of
 
 **Send backups off-host:**
 
-1. Under **Destination**, click **Change destination**.
+1. Click **Change destination**.
 2. Enter the **Endpoint URL** (server only, no bucket or path), **Bucket**, **Access key ID** and **Secret key** of any S3-compatible store.
-3. Click **Test connection** and wait for **✓ Connection test passed**.
+3. Click **Test connection** and wait for **Connection test passed**.
 4. Click **Save destination**, then **Back up now**.
 
 Existing backups stay where they are. **Use deployment default** switches back and deletes nothing.
@@ -102,7 +102,7 @@ Read-only: each job's **Last run**, **Status**, **Items**, **Freed** and **Detai
 - **media_usage**: measures the media store's size daily. It deletes nothing.
 - **scheduled_backup**, **prune_old_backups**: the backup and the removal of backups past retention.
 - **restore_drill**: records successful restore drills, and shows "never" until one runs.
-- **expire_export_archives**: removes an export archive past its seven days.
+- **Remove export archives past their time**: removes an export archive past its seven days.
 
 These jobs never delete your layers, features or audit log. How often they run is set per deployment.
 
@@ -143,13 +143,13 @@ account was left behind, and what to do.
 
 Bulk import creates local accounts only.
 
-**Edit** changes a role or groups. **Reset password** shows a new temporary password once; for your own password, use Profile → Password instead.
+In each row, **Edit** changes a role or groups, and the ⋯ button beside it opens a menu of the other actions. **Reset password** shows a new temporary password once; for your own password, use Profile → Password instead.
 
 **Offboard someone who has left:**
 
-1. Click **Disable** and confirm. They are signed out and cannot sign in. Their content and attribution are kept, and their scheduled database pulls stop. **Re-enable** reverses this.
-2. To remove them for good, click **Transfer…**, choose a **Successor** (another active user) and click **Transfer**. All their maps and layers move, keeping sharing and creator attribution. If an item fails, run it again. **Transfer…** moves maps and layers only. A raster or a field project stays with the departed account until you transfer it yourself, in the item's **Manage** dialog under **Transfer ownership** (`guide-portal.md`). On Talus+, a dashboard, a story or a report cannot be given a new owner in this release: it stays under the departed person's name, and their reports stop running once the account is disabled (`guide-reports.md`).
-3. Click **Delete** (shown only on disabled accounts). It cannot be undone. If they edited data, their name stays on that history. Their database connections are removed. Their username can be given to somebody new afterwards; that person then sees the removed person's open tasks in their own task list, so reassign those first.
+1. In the person's ⋯ menu, choose **Disable** and confirm. They are signed out and cannot sign in. Their content and attribution are kept, and their scheduled database pulls stop. Before you confirm, the dialog says how many of their field projects' crews will lose their connection and how many of their scheduled reports will pause. **Re-enable** reverses this.
+2. To remove them for good, choose **Transfer…** in the same menu, choose a **Successor** (another active user) and click **Transfer**. Everything they own moves: maps, layers, rasters, field projects, picklists and groups and, on Talus+, dashboards, stories and reports, keeping sharing and creator attribution. The new owner of a group also becomes a member of it. If an item fails, run it again. The dialog then lists what is left to do: a report that will not run until its layers are shared with the new owner (`guide-reports.md`), a field project whose crews need a new file, generated from its map, and a picklist that was renamed because the new owner already had one of that name.
+3. Choose **Delete** in the same menu (shown only on disabled accounts). It is refused while the person still owns anything: transfer it first. It cannot be undone. If they edited data, their name stays on that history. Their database connections are removed. Their username can be given to somebody new afterwards; that person then sees the removed person's open tasks in their own task list, so reassign those first.
 
 **Last-administrator guard:** the last enabled Administrator cannot be disabled, demoted or deleted.
 
@@ -225,7 +225,7 @@ On a Talus+ deployment a **Talus+** group appears in the navigation. Each entry 
 
 ### License
 
-Shows **Status** (**Licensed**, **Term ended** or **No licence**), **Licensed to**, **Term ends** and **Modules**. The license is verified on this server; nothing contacts an outside service.
+Shows **Status** (**Licensed**, **Term ended** or **No license**), **Licensed to**, **Term ends** and **Modules**. The license is verified on this server; nothing contacts an outside service.
 
 1. Click **Upload license or activation file…**.
 2. Choose the `.json` file Talus GIS LLC sent, unchanged. A modified or unsigned file is refused and nothing changes.
@@ -265,8 +265,8 @@ Webhook and email destinations where generated reports are announced. Only admin
 | "too many rows: …" | Split into imports of 500 rows or fewer. |
 | Temporary password lost | **Reset password**. |
 | "Must start with http:// or https://." | Correct the address. |
-| "✗ Connection test failed — …" | Check endpoint, bucket and keys before saving. |
-| "No successful backup has ever been recorded." | **Back up now**, then read the new row's **Detail**. |
+| "Connection test failed" | Check endpoint, bucket and keys before saving. |
+| "No successful backup has ever been recorded." | **Back up now**, then open the new row with its arrow and read **The job’s own line**. |
 | "Maintenance job '…' is failing …" | Read that job's **Detail** on **Maintenance**. |
 | "The portal certificate has expired — browsers will refuse the site." | Run `sudo scripts/talus-doctor.sh` (`install-runbook.md` §8). |
 | "The portal clock disagrees with its neighbours by over 60 s …" | Fix the server's time synchronization. |

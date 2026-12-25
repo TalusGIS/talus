@@ -77,7 +77,7 @@ export default function BookmarksPanel(props: BookmarksPanelProps) {
             title="Add the current map view as a bookmark"
             onClick={submitAdd}
           >
-            + Bookmark
+            Add bookmark
           </button>
         </div>
       )}

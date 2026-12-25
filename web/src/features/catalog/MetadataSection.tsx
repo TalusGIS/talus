@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { ArrowRight } from 'lucide-react'
 
+import { DialogActions, DialogError } from '@/components/Dialog'
 import ReadFailed from '@/components/ReadFailed'
 import {
   ApiError,
@@ -12,6 +13,8 @@ import {
 } from '@/lib/api'
 import type { FavoriteItemType, MetadataContact, MetadataDoc, MetadataFormat } from '@/lib/api'
 import { readFault } from '@/lib/readFault'
+
+import { FormWatch, Saved, useUnsaved } from './ManageFrame'
 
 /**
  * Talus 31 — the "Metadata" section shared by the map and layer Manage dialogs.
@@ -85,7 +88,11 @@ export default function MetadataSection({
     canCurate: boolean
     publicSharePermitted: boolean
   } | null>(null)
-  const [savedFlash, setSavedFlash] = useState(false)
+  const [saved, setSaved] = useState(false) // the last save stored what the form shows; cleared by the next change
+  const { settle, go } = useUnsaved()
+  // This form's own name for the frame, new each time the section is opened: a save that answers after the
+  // person has left settles the form it saved, and nothing typed since, here or in another section.
+  const form = useId()
   const [error, setError] = useState<string | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
@@ -143,6 +150,7 @@ export default function MetadataSection({
   async function save(): Promise<void> {
     if (!doc) return
     setSaving(true)
+    setSaved(false) // a refusal now is not said beside the last save's "Saved"
     setError(null)
     const keywords = keywordsText.split(',').map((k) => k.trim()).filter(Boolean)
     try {
@@ -151,8 +159,8 @@ export default function MetadataSection({
       setComplete(saved.complete)
       setMissing(saved.missing)
       setKeywordsText((saved.doc.keywords ?? []).join(', '))
-      setSavedFlash(true)
-      window.setTimeout(() => setSavedFlash(false), 1500)
+      setSaved(true)
+      settle(form)
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e))
     } finally {
@@ -187,97 +195,102 @@ export default function MetadataSection({
               : `Incomplete — fill in: ${missing.map((m) => FIELD_LABELS[m] ?? m).join(', ')}`}
           </p>
 
-          <label className="sign-form__field">
-            <span>Title</span>
-            <input type="text" value={doc?.title ?? ''} onChange={(e) => set('title', e.target.value)} />
-          </label>
+          <FormWatch name={form} onTouch={() => setSaved(false)}>
+            <label className="sign-form__field">
+              <span>Title</span>
+              <input type="text" value={doc?.title ?? ''} onChange={(e) => set('title', e.target.value)} />
+            </label>
 
-          <label className="sign-form__field">
-            <span>Abstract</span>
-            <textarea
-              rows={3}
-              value={doc?.abstract ?? ''}
-              placeholder="What this dataset is, what it covers, and how it should be used."
-              onChange={(e) => set('abstract', e.target.value)}
-            />
-          </label>
+            <label className="sign-form__field">
+              <span>Abstract</span>
+              <textarea
+                rows={3}
+                value={doc?.abstract ?? ''}
+                placeholder="What this dataset is, what it covers, and how it should be used."
+                onChange={(e) => set('abstract', e.target.value)}
+              />
+            </label>
 
-          <label className="sign-form__field">
-            <span>Keywords (comma-separated)</span>
-            <input
-              type="text"
-              value={keywordsText}
-              placeholder="e.g. signs, traffic, public works"
-              onChange={(e) => setKeywordsText(e.target.value)}
-            />
-          </label>
+            <label className="sign-form__field">
+              <span>Keywords (comma-separated)</span>
+              <input
+                type="text"
+                value={keywordsText}
+                placeholder="e.g. signs, traffic, public works"
+                onChange={(e) => setKeywordsText(e.target.value)}
+              />
+            </label>
 
-          <label className="sign-form__field">
-            <span>Topic category (ISO)</span>
-            <select
-              value={doc?.topicCategory ?? ''}
-              onChange={(e) => set('topicCategory', e.target.value || null)}
-            >
-              <option value="">— select —</option>
-              {TOPIC_CATEGORIES.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
-          </label>
+            <label className="sign-form__field">
+              <span>Topic category (ISO)</span>
+              <select
+                value={doc?.topicCategory ?? ''}
+                onChange={(e) => set('topicCategory', e.target.value || null)}
+              >
+                <option value="">— select —</option>
+                {TOPIC_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </label>
 
-          <label className="sign-form__field">
-            <span>License / use constraints</span>
-            <input
-              type="text"
-              value={doc?.license ?? ''}
-              placeholder="e.g. Public Domain (PDDL)"
-              onChange={(e) => set('license', e.target.value)}
-            />
-          </label>
+            <label className="sign-form__field">
+              <span>License / use constraints</span>
+              <input
+                type="text"
+                value={doc?.license ?? ''}
+                placeholder="e.g. Public Domain (PDDL)"
+                onChange={(e) => set('license', e.target.value)}
+              />
+            </label>
 
-          <label className="sign-form__field">
-            <span>Point of contact — name</span>
-            <input
-              type="text"
-              value={doc?.pointOfContact?.name ?? ''}
-              onChange={(e) => setContact('name', e.target.value)}
-            />
-          </label>
+            <label className="sign-form__field">
+              <span>Point of contact — name</span>
+              <input
+                type="text"
+                value={doc?.pointOfContact?.name ?? ''}
+                onChange={(e) => setContact('name', e.target.value)}
+              />
+            </label>
 
-          <label className="sign-form__field">
-            <span>Point of contact — email</span>
-            <input
-              type="email"
-              value={doc?.pointOfContact?.email ?? ''}
-              onChange={(e) => setContact('email', e.target.value)}
-            />
-          </label>
+            <label className="sign-form__field">
+              <span>Point of contact — email</span>
+              <input
+                type="email"
+                value={doc?.pointOfContact?.email ?? ''}
+                onChange={(e) => setContact('email', e.target.value)}
+              />
+            </label>
 
-          <label className="sign-form__field">
-            <span>Language</span>
-            <input type="text" value={doc?.language ?? 'en'} onChange={(e) => set('language', e.target.value)} />
-          </label>
+            <label className="sign-form__field">
+              <span>Language</span>
+              <input type="text" value={doc?.language ?? 'en'} onChange={(e) => set('language', e.target.value)} />
+            </label>
 
-          {ext ? (
-            <p className="metadata__extent">
-              Spatial extent (auto-derived): W {ext.west.toFixed(4)}, S {ext.south.toFixed(4)}, E{' '}
-              {ext.east.toFixed(4)}, N {ext.north.toFixed(4)}
-            </p>
-          ) : itemType === 'layer' ? (
-            <p className="metadata__extent modal__muted">
-              Spatial extent auto-derives from the layer’s geometry when you save.
-            </p>
-          ) : null}
+            {ext ? (
+              <p className="metadata__extent">
+                Spatial extent (auto-derived): W {ext.west.toFixed(4)}, S {ext.south.toFixed(4)}, E{' '}
+                {ext.east.toFixed(4)}, N {ext.north.toFixed(4)}
+              </p>
+            ) : itemType === 'layer' ? (
+              <p className="metadata__extent modal__muted">
+                Spatial extent auto-derives from the layer’s geometry when you save.
+              </p>
+            ) : null}
 
-          {error && <p className="modal__field-error">{error}</p>}
+          </FormWatch>
 
-          <div className="sign-form__actions">
-            <button type="button" className="btn btn--sm" disabled={saving} onClick={() => void save()}>
-              {saving ? 'Saving…' : savedFlash ? 'Saved' : 'Save metadata'}
+          <DialogError>{error}</DialogError>
+
+          {/* In the dialog's footer, where every section's Save is. */}
+          <DialogActions>
+            {saved && <Saved />}
+            <button type="button" className="btn btn--primary" disabled={saving} onClick={() => void save()}>
+              {saving ? 'Saving…' : 'Save metadata'}
             </button>
-          </div>
+          </DialogActions>
 
           <ExportRow itemType={itemType} itemId={itemId} accessToken={accessToken} />
 
@@ -295,7 +308,8 @@ export default function MetadataSection({
                 Metadata is complete, so this {itemType === 'raster' ? 'raster' : 'layer'} can go in
                 the public Open Data catalog.
               </p>
-              <button type="button" className="btn btn--sm" onClick={onPublishToOpenData}>
+              {/* Through the frame, where there is one: it asks first if this form holds something unsaved. */}
+              <button type="button" className="btn btn--sm" onClick={() => (go ? go('opendata') : onPublishToOpenData())}>
                 Publish to Open Data
                 <ArrowRight size={14} aria-hidden="true" />
               </button>

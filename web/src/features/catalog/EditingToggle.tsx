@@ -3,6 +3,8 @@ import { type ReactNode, useEffect, useState } from 'react'
 import { ApiError, fetchLayerEditing, setLayerEditing } from '@/lib/api'
 import type { EditOps, LayerEditing } from '@/lib/api'
 
+import SettingRow from './SettingRow'
+
 /**
  * decision-editing-toggle.md — the "Editing" section in a layer's Manage → Settings tab (sibling to Delete
  * Protection + Transfer Ownership) — widened by decision-layer-edit-capabilities.md (V109) with the four
@@ -30,8 +32,8 @@ export default function EditingToggle({
 }: {
   layerId: string
   accessToken: string
-  /** A sentence shown under the heading, before the switch: why editing cannot be turned on here,
-   * when something outside this section holds the layer read-only. */
+  /** A sentence that stays in view under the switch: why editing cannot be turned on here, when
+   * something outside this section holds the layer read-only. */
   note?: ReactNode
   /** Called with the saved master-switch value after a successful toggle (e.g. a future catalog read-only indicator). */
   onChange?: (value: boolean) => void
@@ -86,51 +88,36 @@ export default function EditingToggle({
   const on = value?.editingEnabled ?? false
 
   return (
-    <section className="modal__section">
-      <p className="modal__section-title">Editing</p>
-      {note !== undefined && note !== null && <p className="modal__muted">{note}</p>}
-      {value === null && loadError === null ? (
-        <p className="modal__muted">Loading…</p>
-      ) : (
-        <>
-          <label className="share-dialog__row">
-            <input
-              type="checkbox"
-              checked={on}
-              disabled={saving || value === null}
-              onChange={(e) => toggleMaster(e.target.checked)}
-            />
-            <span className="share-dialog__text">
-              <span className="share-dialog__name">Enable editing on this layer</span>
-              <span className="share-dialog__hint">
-                While off, this layer is read-only — editors can’t add, move, or delete features until you turn
-                editing back on. Administrators can still edit.
+    <SettingRow
+      name="Editing"
+      line="While off, this layer is read-only for editors. Administrators can still edit."
+      note={note}
+      checked={value === null ? null : on}
+      disabled={saving}
+      onChange={toggleMaster}
+      error={error ?? loadError}
+    >
+      {value !== null && (
+        <div className={`editing-ops${on ? '' : ' editing-ops--off'}`} role="group" aria-label="What editors may do">
+          <p className="share-dialog__hint editing-ops__lead">
+            What editors may do. Everyone with edit access gets the same set, administrators included.
+          </p>
+          {OPS.map((op) => (
+            <label className="share-dialog__row" key={op.key}>
+              <input
+                type="checkbox"
+                checked={value.editOps[op.key]}
+                disabled={saving || !on}
+                onChange={(e) => toggleOp(op.key, e.target.checked)}
+              />
+              <span className="share-dialog__text">
+                <span className="share-dialog__name">{op.label}</span>
+                <span className="share-dialog__hint">{op.hint}</span>
               </span>
-            </span>
-          </label>
-          <div className={`editing-ops${on ? '' : ' editing-ops--off'}`} role="group" aria-label="What editors may do">
-            {OPS.map((op) => (
-              <label className="share-dialog__row" key={op.key}>
-                <input
-                  type="checkbox"
-                  checked={value?.editOps[op.key] ?? true}
-                  disabled={saving || value === null || !on}
-                  onChange={(e) => toggleOp(op.key, e.target.checked)}
-                />
-                <span className="share-dialog__text">
-                  <span className="share-dialog__name">{op.label}</span>
-                  <span className="share-dialog__hint">{op.hint}</span>
-                </span>
-              </label>
-            ))}
-            <p className="share-dialog__hint">
-              What crews and editors may do on this layer. Everyone with edit access gets the same set — including
-              administrators.
-            </p>
-          </div>
-        </>
+            </label>
+          ))}
+        </div>
       )}
-      {(error ?? loadError) && <p className="modal__field-error">{error ?? loadError}</p>}
-    </section>
+    </SettingRow>
   )
 }

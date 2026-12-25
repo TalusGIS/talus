@@ -332,6 +332,11 @@ change**:
   Switch off the address search and the streamed maps, configure none of the rest, and the server makes no
   outbound connection at all and sends no viewer's browser past itself — a property you can confirm at the
   network layer rather than take on trust.
+
+  The Talus+ download address, `download.talusgis.com`, is not on this list, because Talus never contacts it. An
+  administrator fetches a release from it by hand, in a browser or with one command, from any computer. The
+  license file sent with that request is not kept; what is recorded, and for how long, is in the privacy
+  statement at [talusgis.com/privacy](https://talusgis.com/privacy/).
 - **Private vulnerability disclosure.** Suspected issues have a documented private reporting path (see
   *Reporting a vulnerability*, below); the repository does not use a public issue tracker.
 

@@ -603,7 +603,7 @@ async def release_layer(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="This layer is protected from deletion. Turn off delete protection "
-            "(Manage → Delete protection) before releasing it.",
+            "(Manage → Settings → Delete protection) before releasing it.",
         )
 
     # View-dependency guard (Talus 38, F-lifecycle). A view layer is a PG view over this layer's

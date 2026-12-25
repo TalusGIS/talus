@@ -4,7 +4,7 @@ import { ApiError, exportRaster, fetchRasterExportFormats } from '@/lib/api'
 import type { RasterExportFormat } from '@/lib/api'
 
 import type { DrawBbox } from './drawBox'
-import CloseButton from '@/components/CloseButton'
+import Dialog, { DialogActions } from '@/components/Dialog'
 
 /**
  * Clip-export dialog for a raster operational layer (decision-raster-export.md c6). Opens after the
@@ -87,75 +87,59 @@ export default function ExportRasterDialog({
     : `Clip: ${bbox.map((n) => n.toFixed(4)).join(', ')}`
 
   return (
-    <div className="modal__backdrop" role="presentation" onClick={onClose}>
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Export raster"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal__header">
-          <h2 className="modal__title">Export “{title}”</h2>
-          <CloseButton onClick={onClose} />
-        </div>
-
-        <section className="modal__section">
-          <p className="modal__muted">{areaLabel}</p>
-          {bbox !== null && (
-            <label className="modal__check">
-              <input type="checkbox" checked={whole} onChange={(e) => setWhole(e.target.checked)} />
-              <span>Download the whole raster instead of the drawn box</span>
-            </label>
-          )}
-
-          <label className="modal__label" htmlFor="raster-export-format">
-            Format
+    <Dialog title={<>Export “{title}”</>} onClose={onClose} busy={busy}>
+      <section className="modal__section">
+        <p className="modal__muted">{areaLabel}</p>
+        {bbox !== null && (
+          <label className="modal__check">
+            <input type="checkbox" checked={whole} onChange={(e) => setWhole(e.target.checked)} />
+            <span>Download the whole raster instead of the drawn box</span>
           </label>
-          <select
-            id="raster-export-format"
-            className="input"
-            value={format}
-            onChange={(e) => setFormat(e.target.value)}
-            disabled={formats === null}
-          >
-            {(formats ?? []).map((f) => (
-              <option key={f.key} value={f.key}>
-                {f.label}
-              </option>
-            ))}
-          </select>
+        )}
 
-          <label className="modal__label" htmlFor="raster-export-maxdim">
-            Downsample longest side to (pixels) — optional
-          </label>
-          <input
-            id="raster-export-maxdim"
-            className="input"
-            type="number"
-            min={1}
-            placeholder="native resolution"
-            value={maxDim}
-            onChange={(e) => setMaxDim(e.target.value)}
-          />
+        <label className="modal__label" htmlFor="raster-export-format">
+          Format
+        </label>
+        <select
+          id="raster-export-format"
+          className="input"
+          value={format}
+          onChange={(e) => setFormat(e.target.value)}
+          disabled={formats === null}
+        >
+          {(formats ?? []).map((f) => (
+            <option key={f.key} value={f.key}>
+              {f.label}
+            </option>
+          ))}
+        </select>
 
-          {error && <p className="modal__field-error">{error}</p>}
-        </section>
+        <label className="modal__label" htmlFor="raster-export-maxdim">
+          Downsample longest side to (pixels) — optional
+        </label>
+        <input
+          id="raster-export-maxdim"
+          className="input"
+          type="number"
+          min={1}
+          placeholder="native resolution"
+          value={maxDim}
+          onChange={(e) => setMaxDim(e.target.value)}
+        />
 
-        <div className="sign-form__actions">
-          <button type="button" className="btn btn--sm" onClick={onClose} disabled={busy}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="btn btn--sm"
-            onClick={() => void download()}
-            disabled={busy || formats === null}
-          >
-            {busy ? 'Exporting…' : 'Download'}
-          </button>
-        </div>
-      </div>
-    </div>
+        {error && <p className="modal__field-error">{error}</p>}
+      </section>
+
+      <DialogActions>
+        <button
+          type="button"
+          className="btn btn--primary"
+          onClick={() => void download()}
+          disabled={busy || formats === null}
+        >
+          {busy ? 'Exporting…' : 'Download'}
+        </button>
+      </DialogActions>
+    </Dialog>
   )
 }

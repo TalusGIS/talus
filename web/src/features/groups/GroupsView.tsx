@@ -9,6 +9,9 @@ import ReadFailed from '@/components/ReadFailed'
 import { Highlight } from '@/lib/highlight'
 import { LatestRead } from '@/lib/latestRead'
 import { readFault } from '@/lib/readFault'
+import PageHeader from '@/components/PageHeader'
+import EmptyState from '@/components/EmptyState'
+import { Plus } from 'lucide-react'
 
 /**
  * The **Groups** browse page (Groups management UI, decision-groups-ui.md). Two buckets — groups I
@@ -80,21 +83,23 @@ export default function GroupsView() {
 
   return (
     <div className="mp-page">
-      <div className="mp-head">
-        <div>
-          <p className="eyebrow">Sharing</p>
-          <h1 className="mp-title">Groups</h1>
-        </div>
-        {canCreate && (
-          <button type="button" className="btn btn--sm" onClick={() => setShowNew((s) => !s)} disabled={busy}>
-            {showNew ? 'Cancel' : '+ Create group'}
-          </button>
-        )}
-      </div>
-      <p className="mp-intro">
-        Groups organize people so you can share layers, maps, and rasters with a team at once. You can
-        browse any group in your organization; {canCreate ? 'create the ones your team owns' : 'a publisher creates them'} and manage their members and content from each group’s page.
-      </p>
+      <PageHeader
+        eyebrow="Sharing"
+        title="Groups"
+        intro={
+          <>
+            Groups organize people so you can share layers, maps, and rasters with a team at once. You can
+            browse any group in your organization; {canCreate ? 'create the ones your team owns' : 'a publisher creates them'} and manage their members and content from each group’s page.
+          </>
+        }
+        actions={
+          canCreate && (
+            <button type="button" className={`btn ${showNew ? 'btn--ghost' : 'btn--primary'}`} onClick={() => setShowNew((s) => !s)} disabled={busy}>
+              {showNew ? 'Cancel' : <><Plus size={16} aria-hidden="true" />Create group</>}
+            </button>
+          )
+        }
+      />
 
       {showNew && canCreate && (
         <div className="grp-newform">
@@ -109,7 +114,7 @@ export default function GroupsView() {
           </label>
           {error !== null && <p className="sign-form__error">{error}</p>}
           <div>
-            <button type="button" className="btn btn--sm" disabled={busy || newName.trim() === ''} onClick={() => void create()}>
+            <button type="button" className="btn btn--sm btn--primary" disabled={busy || newName.trim() === ''} onClick={() => void create()}>
               {busy ? 'Creating…' : 'Create group'}
             </button>
           </div>
@@ -172,7 +177,7 @@ function GroupBucket({
             <span>{showRole ? 'My role' : 'Role'}</span>
           </div>
           {matched.length === 0 ? (
-            <div className="grp-empty">{q ? `No groups matching “${query.trim()}”.` : empty}</div>
+            <EmptyState title={q ? `No groups matching “${query.trim()}”.` : empty} />
           ) : (
             matched.map((g) => (
               <div key={g.groupId} className="grp-row">

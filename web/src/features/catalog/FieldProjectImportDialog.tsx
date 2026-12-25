@@ -5,8 +5,8 @@ import type { FieldProjectSummary, PatMinted } from '@/lib/api'
 import { MintTokenModal } from '@/features/profile/AccessTokens'
 
 import ImportQr from './ImportQr'
-import CloseButton from '@/components/CloseButton'
 import useAdvertisedBase from '@/components/useAdvertisedBase'
+import Dialog from '@/components/Dialog'
 
 /**
  * The Field-project OPEN affordance (decision-field-projects.md F7): clicking a field project
@@ -155,148 +155,142 @@ export default function FieldProjectImportDialog({
   const warnings = (project.warnings ?? []).filter((w) => WARNING_TEXT[w])
 
   return (
-    <div className="modal__backdrop" role="presentation" onClick={onClose}>
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Field project"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal__header">
-          <h2 className="modal__title">“{project.title}” on a phone</h2>
-          <CloseButton onClick={onClose} />
-        </div>
+    <Dialog
+      title={<>“{project.title}” on a phone</>}
+      size="md"
+      onClose={onClose}
+      // A token made here is shown once and kept nowhere: closing forgets it.
+      dirty={minted !== null || pastedToken.trim() !== ''}
+      cancelLabel="Close"
+    >
+      {notice}
 
-        {notice}
-
-        <section className="modal__section">
+      <section className="modal__section">
+        <p className="modal__muted">
+          {project.qgsTitle ? `Project “${project.qgsTitle}” · ` : ''}
+          {typeof project.layerCount === 'number' ? `${project.layerCount} layer${project.layerCount === 1 ? '' : 's'} · ` : ''}
+          {(project.sizeBytes / (1024 * 1024)).toFixed(1)} MB · updated{' '}
+          {new Date(project.updated_at).toLocaleDateString()}
+        </p>
+        {project.sourceWebMapId && (
           <p className="modal__muted">
-            {project.qgsTitle ? `Project “${project.qgsTitle}” · ` : ''}
-            {typeof project.layerCount === 'number' ? `${project.layerCount} layer${project.layerCount === 1 ? '' : 's'} · ` : ''}
-            {(project.sizeBytes / (1024 * 1024)).toFixed(1)} MB · updated{' '}
-            {new Date(project.updated_at).toLocaleDateString()}
+            Generated from a web map — kept current with Regenerate (Manage), never by editing
+            the file.
           </p>
-          {project.sourceWebMapId && (
-            <p className="modal__muted">
-              Generated from a web map — kept current with Regenerate (Manage), never by editing
-              the file.
-            </p>
-          )}
-          {warnings.length > 0 && (
-            <ul className="modal__muted">
-              {warnings.map((w) => (
-                <li key={w} className="modal__field-error">{WARNING_TEXT[w]}</li>
-              ))}
-            </ul>
-          )}
-        </section>
-
-        {/* Crew token — composes the COMPLETE Import URL while the plaintext exists. */}
-        <section className="modal__section">
-          <h3 className="modal__section-title">Crew access token</h3>
-          {crewToken ? (
-            <p className="modal__muted">
-              {minted ? (
-                <>Token <strong>{minted.label}</strong> created — the Import URL below is complete.</>
-              ) : (
-                <>Token applied — the Import URL below is complete.</>
-              )}{' '}
-              It now <strong>contains the token</strong>: treat the URL like a password. Nothing
-              is saved — closing this dialog forgets it (revoke anytime under Account ▸ Access
-              tokens).
-            </p>
-          ) : (
-            <>
-              <p className="modal__muted">
-                The Import URL needs a crew access token. Create one here and the complete URL
-                is composed on the spot — a token’s secret exists only at creation, so it can’t
-                be picked from a list later. Or paste one you saved.
-              </p>
-              <div className="sign-form__actions" style={{ justifyContent: 'flex-start' }}>
-                <button type="button" className="btn btn--sm" onClick={() => setShowMint(true)}>
-                  Create crew token
-                </button>
-              </div>
-              <input
-                type="text"
-                value={pastedToken}
-                placeholder="…or paste a saved token (tpat_…)"
-                onChange={(e) => setPastedToken(e.target.value)}
-                aria-label="Existing access token"
-              />
-            </>
-          )}
-        </section>
-
-        {/* The Import URL — the whole point of the item type. */}
-        <section className="modal__section">
-          <h3 className="modal__section-title">Import into QField</h3>
-          <p>
-            In QField: <strong>⋮ next to “Imported projects” ▸ Import URL</strong>, then paste
-            this address{crewToken ? (
-              <> — it’s ready to use as-is (one line, no edits)</>
-            ) : (
-              <> with <code>&lt;ACCESS-TOKEN&gt;</code> replaced by the crew’s access token
-              (or use the section above to compose it)</>
-            )}:
-          </p>
-          <CopyField value={importUrl} />
-          {crewToken && (
-            <>
-              <ImportQr value={importUrl} title={project.title} tokenLabel={minted?.label} />
-              <p className="modal__muted">
-                Crews can scan this straight off the screen (QField’s Import URL has a
-                reader), or <strong>Download PNG</strong> to print. A saved or printed QR
-                <strong> is a key</strong> — it contains the token; revoking the token
-                (Account ▸ Access tokens) disables every copy at once.
-              </p>
-            </>
-          )}
-          <p className="modal__muted">
-            <strong>Updating later: re-importing creates a duplicate</strong> (“{project.title}_1”) —
-            crews must <strong>delete the old copy first</strong>, then import again. On Android,
-            always use Import — never open a .qgz straight from Downloads (that makes Downloads
-            the project folder, and “Compress and send” will ship everything beside it). If the
-            legend shows <code>log_*</code> tables and no camera button, the project was opened
-            the wrong way — delete it and import again.
-          </p>
-          {unset && (
-            <p className="modal__muted">
-              This URL currently uses the portal’s API address. An administrator can set the
-              organization’s advertised base URL under Admin → Connections so it always shows an
-              address phones can reach.
-            </p>
-          )}
-        </section>
-
-        <section className="modal__section">
-          <h3 className="modal__section-title">Download</h3>
-          <p className="modal__muted">
-            The stored .qgz, exactly as uploaded. Talus never opens or edits projects — to change
-            one, download it, edit in QGIS, and upload the replacement in Manage.
-          </p>
-          <div className="sign-form__actions">
-            <button type="button" className="btn btn--sm" onClick={() => void download()} disabled={downloading}>
-              {downloading ? 'Downloading…' : 'Download .qgz'}
-            </button>
-          </div>
-          {error && <p className="modal__field-error">{error}</p>}
-        </section>
-
-        {showMint && (
-          <MintTokenModal
-            accessToken={accessToken}
-            defaultScope="read_write"
-            namePlaceholder={`e.g. crew: ${project.title}`}
-            onClose={() => setShowMint(false)}
-            onMinted={(m) => {
-              setShowMint(false)
-              setMinted(m)
-            }}
-          />
         )}
-      </div>
-    </div>
+        {warnings.length > 0 && (
+          <ul className="modal__muted">
+            {warnings.map((w) => (
+              <li key={w} className="modal__field-error">{WARNING_TEXT[w]}</li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {/* Crew token — composes the COMPLETE Import URL while the plaintext exists. */}
+      <section className="modal__section">
+        <h3 className="modal__section-title">Crew access token</h3>
+        {crewToken ? (
+          <p className="modal__muted">
+            {minted ? (
+              <>Token <strong>{minted.label}</strong> created — the Import URL below is complete.</>
+            ) : (
+              <>Token applied — the Import URL below is complete.</>
+            )}{' '}
+            It now <strong>contains the token</strong>: treat the URL like a password. Nothing
+            is saved — closing this dialog forgets it (revoke anytime under Account ▸ Access
+            tokens).
+          </p>
+        ) : (
+          <>
+            <p className="modal__muted">
+              The Import URL needs a crew access token. Create one here and the complete URL
+              is composed on the spot — a token’s secret exists only at creation, so it can’t
+              be picked from a list later. Or paste one you saved.
+            </p>
+            <div className="sign-form__actions" style={{ justifyContent: 'flex-start' }}>
+              <button type="button" className="btn btn--sm" onClick={() => setShowMint(true)}>
+                Create crew token
+              </button>
+            </div>
+            <input
+              type="text"
+              value={pastedToken}
+              placeholder="…or paste a saved token (tpat_…)"
+              onChange={(e) => setPastedToken(e.target.value)}
+              aria-label="Existing access token"
+            />
+          </>
+        )}
+      </section>
+
+      {/* The Import URL — the whole point of the item type. */}
+      <section className="modal__section">
+        <h3 className="modal__section-title">Import into QField</h3>
+        <p>
+          In QField: <strong>⋮ next to “Imported projects” ▸ Import URL</strong>, then paste
+          this address{crewToken ? (
+            <> — it’s ready to use as-is (one line, no edits)</>
+          ) : (
+            <> with <code>&lt;ACCESS-TOKEN&gt;</code> replaced by the crew’s access token
+            (or use the section above to compose it)</>
+          )}:
+        </p>
+        <CopyField value={importUrl} />
+        {crewToken && (
+          <>
+            <ImportQr value={importUrl} title={project.title} tokenLabel={minted?.label} />
+            <p className="modal__muted">
+              Crews can scan this straight off the screen (QField’s Import URL has a
+              reader), or <strong>Download PNG</strong> to print. A saved or printed QR
+              <strong> is a key</strong> — it contains the token; revoking the token
+              (Account ▸ Access tokens) disables every copy at once.
+            </p>
+          </>
+        )}
+        <p className="modal__muted">
+          <strong>Updating later: re-importing creates a duplicate</strong> (“{project.title}_1”) —
+          crews must <strong>delete the old copy first</strong>, then import again. On Android,
+          always use Import — never open a .qgz straight from Downloads (that makes Downloads
+          the project folder, and “Compress and send” will ship everything beside it). If the
+          legend shows <code>log_*</code> tables and no camera button, the project was opened
+          the wrong way — delete it and import again.
+        </p>
+        {unset && (
+          <p className="modal__muted">
+            This URL currently uses the portal’s API address. An administrator can set the
+            organization’s advertised base URL under Admin → Connections so it always shows an
+            address phones can reach.
+          </p>
+        )}
+      </section>
+
+      <section className="modal__section">
+        <h3 className="modal__section-title">Download</h3>
+        <p className="modal__muted">
+          The stored .qgz, exactly as uploaded. Talus never opens or edits projects — to change
+          one, download it, edit in QGIS, and upload the replacement in Manage.
+        </p>
+        <div className="sign-form__actions">
+          <button type="button" className="btn btn--sm btn--primary" onClick={() => void download()} disabled={downloading}>
+            {downloading ? 'Downloading…' : 'Download .qgz'}
+          </button>
+        </div>
+        {error && <p className="modal__field-error">{error}</p>}
+      </section>
+
+      {showMint && (
+        <MintTokenModal
+          accessToken={accessToken}
+          defaultScope="read_write"
+          namePlaceholder={`e.g. crew: ${project.title}`}
+          onClose={() => setShowMint(false)}
+          onMinted={(m) => {
+            setShowMint(false)
+            setMinted(m)
+          }}
+        />
+      )}
+    </Dialog>
   )
 }

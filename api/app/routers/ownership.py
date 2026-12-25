@@ -10,10 +10,13 @@ Item-type-generic owner transfer + the transfer-target picker:
     already HAVE an owner — ownerless system layers are admin-managed, not transferable (F3). The
     target must be an existing **human** user (never a service account). Owner-only: the item's
     org/group/public shares are untouched. Loudly audited (`object_owner_transferred`).
+  - **A report is transferred by an administrator only**, whatever the policy says. It runs with its
+    owner's access and shows the result to everybody it is shared with, so an owner who has lost sight of
+    a layer could otherwise hand the report to somebody who has not, and go on reading the layer through it.
 
-Storage: ownership is the OpenFGA `owner` tuple for BOTH item types (moved via
-`authz.transfer_object_owner`); a **web_map** ALSO carries a mutable `owner_id` column (V030, which
-drives the cheap "Owned" list) so that is updated in the same request. `created_by` is never touched.
+Storage: ownership is the OpenFGA `owner` tuple (moved via `authz.transfer_object_owner`); most kinds
+ALSO carry a mutable `owner_id` column (V030 for web maps, which drives the cheap "Owned" list) so that is
+updated in the same request. A picklist has the column alone. `created_by` is never touched.
 """
 from typing import Any
 from uuid import UUID
@@ -33,7 +36,8 @@ from ..authz import (
     transfer_object_owner,
 )
 from ..db import get_db
-from ..item_ids import UuidText, kind_path_id
+from ..handover import BlockedReport, hand_over_picklist, hand_over_report
+from ..item_ids import UuidText, kind_path_id, require_uuid
 from ..models.user import User
 from ..org_settings import read_org_settings
 
@@ -48,19 +52,28 @@ _ITEM_TABLES: dict[str, tuple[str, str]] = {
     "raster": ("platform.rasters", "id"),
     "external": ("platform.external_refs", "id"),
     "field_project": ("platform.field_projects", "id"),
+    "dashboard": ("platform.dashboards", "id"),
+    "story_map": ("platform.story_maps", "id"),
+    "report": ("platform.reports", "id"),
+    "picklist": ("platform.domains", "id"),
 }
 _ITEM_NOUN = {
     "layer": "layer", "web_map": "map", "raster": "raster", "external": "reference",
-    "field_project": "field project",
+    "field_project": "field project", "dashboard": "dashboard", "story_map": "story", "report": "report",
+    "picklist": "picklist",
 }
 # Item types carrying a mutable owner_id column (V030 web_maps, V045 rasters, V060 external_refs,
-# V085 field_projects) — the Owned list keys on it, so transfer updates it with the OpenFGA owner
-# tuple. Layers have no DB owner column (FGA-only).
+# V085 field_projects, V097-V100 the rest) — the Owned list keys on it, so transfer updates it with the
+# OpenFGA owner tuple. Layers have no DB owner column (FGA-only); a picklist has nothing else, and is
+# handed over on its own.
 _OWNER_ID_TABLES = {
     "web_map": "platform.web_maps",
     "raster": "platform.rasters",
     "external": "platform.external_refs",
     "field_project": "platform.field_projects",
+    "dashboard": "platform.dashboards",
+    "story_map": "platform.story_maps",
+    "report": "platform.reports",
 }
 # item_type -> OpenFGA object TYPE, where they differ: external refs ride the existing `layer`
 # object type (decision-external-catalog-items.md §3.4 — ids are prefix-disjoint, so the share/
@@ -83,6 +96,10 @@ class TransferResult(BaseModel):
     newOwnerId: str
     newOwnerName: str | None
     previousOwnerId: str | None
+    # What came with it: a picklist's new name, if the new owner had one of its name already; and what a
+    # report reads that its new owner cannot view, so that it will not run.
+    renamedTo: str | None = None
+    blockedReport: BlockedReport | None = None
 
 
 @router.get("/me/transfer-targets", summary="Human users an item may be transferred to")
@@ -133,13 +150,21 @@ async def transfer_ownership(
     user: User = Depends(get_current_user),
     item_id: str = Depends(_item_id),
 ) -> TransferResult:
+    if item_type == "picklist":  # not one of the authorization store's kinds, so its id comes as typed
+        item_id = require_uuid(item_id, "item not found")
     await _require_item(conn, item_type, item_id)
     object_ref = f"{_FGA_OBJECT_TYPE.get(item_type, item_type)}:{item_id}"
     noun = _ITEM_NOUN[item_type]
 
     # Current owner from OpenFGA (fail-closed 503). An ownerless item (system layer) is admin-managed
     # and NOT transferable — transfer is REASSIGNMENT of an owned item, not first-assignment (F3).
-    _shares, current_owner = await get_object_shares_and_owner(object_ref)
+    if item_type == "picklist":
+        async with conn.cursor() as cur:
+            await cur.execute("SELECT owner_id::text FROM platform.domains WHERE id = %s", (item_id,))
+            row = await cur.fetchone()
+        current_owner = row[0] if row else None
+    else:
+        _shares, current_owner = await get_object_shares_and_owner(object_ref)
     if current_owner is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -149,6 +174,14 @@ async def transfer_ownership(
     # Authority: admin ALWAYS (offboarding); else the caller must BE the current owner AND the org
     # policy must allow non-admin transfer (fail-SAFE — any policy-read error denies).
     if not _has_admin_role(claims):
+        if item_type == "report":
+            log.info(
+                "authz_rejected", capability="catalog:transfer", reason="report_not_admin",
+                user_id=str(user.id), object=object_ref,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail="only an administrator can transfer a report",
+            )
         if str(user.id) != current_owner:
             log.info(
                 "authz_rejected", capability="catalog:transfer", reason="not_owner_not_admin",
@@ -180,7 +213,7 @@ async def transfer_ownership(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="invalid newOwnerId")
     async with conn.cursor() as cur:
         await cur.execute(
-            "SELECT principal_type, COALESCE(display_name, username, email) "
+            "SELECT principal_type, COALESCE(display_name, username, email), disabled_at "
             "FROM platform.users WHERE id = %s AND removed_at IS NULL",
             (payload.newOwnerId,),
         )
@@ -192,11 +225,23 @@ async def transfer_ownership(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="can only transfer ownership to a human user",
         )
+    if item_type == "report" and target[2] is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="a report runs as its owner, and this person's account is disabled",
+        )
     new_owner_name = target[1]
 
     # Move the OpenFGA owner tuple (fail-safe: new owner written before the old is dropped). For a
     # web_map, also update the mutable owner_id column (drives the Owned list). created_by untouched.
-    previous_owner = await transfer_object_owner(object_ref, payload.newOwnerId)
+    # A report is asked about before it moves, so that nothing has changed if that cannot be answered.
+    blocked = await hand_over_report(conn, item_id, payload.newOwnerId) if item_type == "report" else None
+    renamed = None
+    if item_type == "picklist":
+        previous_owner = current_owner
+        renamed = await hand_over_picklist(conn, item_id, payload.newOwnerId)
+    else:
+        previous_owner = await transfer_object_owner(object_ref, payload.newOwnerId)
     if item_type == "layer":
         # decision-sql-source-pull.md §11.2 L4: a layer kept up to date from a database pull is DETACHED when it
         # changes hands — the pull ran under the previous owner's personal connection, which cannot follow the
@@ -230,4 +275,5 @@ async def transfer_ownership(
     return TransferResult(
         itemType=item_type, itemId=item_id, newOwnerId=payload.newOwnerId,
         newOwnerName=new_owner_name, previousOwnerId=previous_owner,
+        renamedTo=renamed.new if renamed else None, blockedReport=blocked,
     )

@@ -93,6 +93,7 @@ import { buildLegendEntries, captureMapPng, defaultExportName, exportScreenshotB
 import GeocodeSearch from '@/features/map/GeocodeSearch'
 import LocatePanel, { type LocateLayer } from '@/features/map/LocatePanel'
 import LayerInspector, { InspectorDock, type InspectorTab } from '@/features/map/LayerInspector'
+import { shownTab } from '@/features/map/inspectorTab'
 import VisibilityPanel from '@/features/map/VisibilityPanel'
 import FormPanel from '@/features/map/FormPanel'
 import {
@@ -110,6 +111,7 @@ import {
   SquareDashedMousePointer,
 } from 'lucide-react'
 import CloseButton from '@/components/CloseButton'
+import Dialog, { DialogActions, DialogError } from '@/components/Dialog'
 import {
   hasRange,
   inRange,
@@ -125,7 +127,8 @@ import {
 } from '@/features/map/zoomRange'
 import { IDENTIFY_TOLERANCE_PX, keepIdentifyHits } from '@/features/map/identifyHits'
 import { afterNextDraw } from '@/features/map/tileAddress'
-import { clearDraft, readDraft, writeDraft, type MapDraft } from '@/features/map/mapDraft'
+import { clearDraft, keepsDraft, readDraft, writeDraft, type MapDraft } from '@/features/map/mapDraft'
+import { goingAnyway, holdsWork } from '@/components/unsavedWork'
 import useConfirm from '@/components/useConfirm'
 import LabelsPanel, { LABEL_DEFAULTS } from '@/features/map/LabelsPanel'
 import PopupsPanel from '@/features/map/PopupsPanel'
@@ -1795,10 +1798,13 @@ export default function AssetMap({
   // Add from file (decision-add-from-file.md): a picked file, previewed and held for the post-Finish
   // ingest; non-null opens the seeded create wizard.
   const [filePrep, setFilePrep] = useState<PreparedFile | null>(null)
+  const addLayersButton = useRef<HTMLButtonElement | null>(null)
   const [fileBusy, setFileBusy] = useState(false)
   const [fileError, setFileError] = useState<string | null>(null)
-  // The refusal's way forward is Catalog → Import data: the panel offers it as a button.
+  // The refusal's way forward is Import in the Catalog: the panel offers it as a button.
   const [fileErrorOffersImport, setFileErrorOffersImport] = useState(false)
+  const [fileErrorSeen, setFileErrorSeen] = useState(false) // it has been read on Add layers' File
+  const seeFileError = useCallback(() => setFileErrorSeen(true), [])
   // Live import status ("Importing… 10,000 of 34,924") with a spinner — separate from mapNotice so the
   // in-flight state animates and can't be dismissed mid-run; the final result lands in mapNotice.
   const [importProgress, setImportProgress] = useState<string | null>(null)
@@ -1899,6 +1905,8 @@ export default function AssetMap({
   // F5 "N layers unavailable" message after opening a map with layers the caller can't view.
   const [savedMap, setSavedMap] = useState<{ id: string; title: string; canManage: boolean } | null>(null)
   const [saveOpen, setSaveOpen] = useState(false)
+  // Why the first save was refused: said in the Save map dialog, since the map's notices lie under it.
+  const [saveRefused, setSaveRefused] = useState<string | null>(null)
   // Map bookmarks (saved named viewpoints) — live inside the definition, persisted by the existing Save.
   // `bookmarksDirty` tracks unsaved edits so the panel can nudge "save the map to keep your bookmarks".
   const [bookmarks, setBookmarks] = useState<WebMapBookmark[]>([])
@@ -3816,6 +3824,7 @@ export default function AssetMap({
     setFileBusy(true)
     setFileError(null)
     setFileErrorOffersImport(false)
+    setFileErrorSeen(false)
     void (async () => {
       try {
         const prep = await prepareFile(file, accessToken ?? '')
@@ -3827,11 +3836,14 @@ export default function AssetMap({
           prep.featureCount > prep.featureCap
         ) {
           throw new UseImportDataError(
-            `This file has ${prep.featureCount.toLocaleString()} features. Add from file takes a ` +
+            `This file has ${prep.featureCount.toLocaleString()} features. Add layers takes a ` +
               `${prep.format === 'shapefile' ? 'Shapefile' : 'GeoPackage'} of up to ${prep.featureCap.toLocaleString()}; ` +
-              'Import data in the Catalog takes up to 2,000,000.',
+              'Import in the Catalog takes up to 2,000,000.',
           )
         }
+        // The panel that held the keyboard closes as the wizard opens. The keyboard goes to the button
+        // that opened the panel first, so that the wizard has something on the page to give it back to.
+        addLayersButton.current?.focus()
         setFilePrep(prep)
         setAddOpen(false)
       } catch (e) {
@@ -4215,6 +4227,7 @@ export default function AssetMap({
     const token = auth.user?.access_token
     if (!token) return
     setSaving(true)
+    setSaveRefused(null)
     setMapNotice(null)
     try {
       const wm = await createWebMap(
@@ -4227,7 +4240,7 @@ export default function AssetMap({
       flashSaved()
       navigate(`/map/${wm.id}`) // reflect the saved map in the URL (deep-linkable + refresh-safe)
     } catch (err) {
-      setMapNotice(err instanceof ApiError ? `Save failed: ${err.message}` : 'Save failed')
+      setSaveRefused(err instanceof ApiError ? `Save failed: ${err.message}` : 'Save failed')
     } finally {
       setSaving(false)
     }
@@ -5160,7 +5173,7 @@ export default function AssetMap({
         )
         if (fromDraft) {
           baselineSigRef.current = '__draft__' // never equal to a real signature: dirty until saved
-        } else if (accessToken && wm.canManage) {
+        } else if (keepsDraft({ embed, saved: true, editable: wm.canManage, signedIn: !!accessToken })) {
           const d = readDraft(person, wm.id)
           if (d && defSignature(d.definition) !== baselineSigRef.current) setDraftOffer(d)
           else if (d) clearDraft(person, wm.id) // a draft that matches what's saved is just noise
@@ -5267,36 +5280,42 @@ export default function AssetMap({
   const mapEditable = !savedMap || savedMap.canManage
   // Unsaved-work guard: dirty = the map's SAVEABLE content differs from the captured baseline (viewport
   // excluded — defSignature). Only warns when the user could actually save (mapEditable); a read-only
-  // viewer toggling things loses nothing that was theirs to keep.
+  // viewer toggling things loses nothing that was theirs to keep. Nor does a map drawn inside a story or
+  // a dashboard: what changes on it there (a step's layers, a filter) is the page's doing, and it has no Save.
   dirtyCheckRef.current = () =>
-    mapEditable && baselineSigRef.current !== null && defSignature(currentDefinition()) !== baselineSigRef.current
+    !embed && mapEditable && baselineSigRef.current !== null && defSignature(currentDefinition()) !== baselineSigRef.current
   // The native leave warning (reload / tab close / navigating off-site) — the AGO "Reload site?" parity.
   // In-app route changes unmount this component (listener removed by the cleanup); blocking THOSE needs
   // the data-router migration (queued — roadmap-backlog.md). Browsers show their own generic text.
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent): void => {
-      if (!dirtyCheckRef.current()) return
+      // Not again for a person who was just asked, by Sign out, and chose to go.
+      if (!dirtyCheckRef.current() || goingAnyway()) return
       e.preventDefault()
       e.returnValue = '' // legacy Chromium requirement for the dialog to appear
     }
     window.addEventListener('beforeunload', onBeforeUnload)
-    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+    // Sign out takes the page away without the router, so it asks the map too before it does.
+    const off = holdsWork('map', () => dirtyCheckRef.current())
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload)
+      off()
+    }
   }, [])
   // The IN-APP guard on the same dirty rule (decision-nav-blocker.md): a router navigation that would
   // unmount a dirty map (nav-bar click, SPA back/forward) is held while the Stay/Leave modal asks.
   // Same-path navigations never block — the post-save navigate('/map/<id>') is clean by then anyway,
   // and a search-param change isn't leaving the map. beforeunload (above) covers reload/close/off-site.
-  const navBlocker = useBlocker(
-    ({ currentLocation, nextLocation }) =>
-      currentLocation.pathname !== nextLocation.pathname && dirtyCheckRef.current(),
-  )
+  // The guard itself is MapLeaveGuard, drawn below for the map page only: the router asks one guard, the
+  // one registered last, so a map drawn inside a story or a dashboard must register none, or its guard
+  // (which never has anything to ask) would stand in front of the editor's around it.
   // Draft autosave (G4.2): a couple of seconds after the saveable inputs settle, snapshot a dirty saved
   // map to this browser; a clean one clears its draft. Same dirty rule as the leave guards.
   useEffect(() => {
     // While an offer is showing, the just-loaded (clean) server state must NOT clear the draft the
     // user is being asked about — found live 2026-09-18: the load's own settle wiped it before Restore.
-    if (!savedMap || !mapEditable || !accessToken || draftOffer !== null) return
-    const id = savedMap.id
+    if (!keepsDraft({ embed, saved: savedMap !== null, editable: mapEditable, signedIn: !!accessToken }) || draftOffer !== null) return
+    const id = savedMap!.id
     const t = window.setTimeout(() => {
       if (dirtyCheckRef.current()) writeDraft(person, id, currentDefinition())
       else clearDraft(person, id)
@@ -5304,7 +5323,7 @@ export default function AssetMap({
     return () => window.clearTimeout(t)
     // currentDefinition reads the same inputs listed here; it is a stable closure over refs + state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [basemap, selected, visible, rasterMeta, externals, layerFilters, layerLabels, layerPopups, layerTitles, layerZoomRanges, mapTables, bookmarks, sketch, fieldReady, savedMap, mapEditable, accessToken, draftOffer])
+  }, [embed, basemap, selected, visible, rasterMeta, externals, layerFilters, layerLabels, layerPopups, layerTitles, layerZoomRanges, mapTables, bookmarks, sketch, fieldReady, savedMap, mapEditable, accessToken, draftOffer])
   function restoreDraft(): void {
     if (!savedMap || !draftOffer) return
     pendingDraftRef.current = draftOffer.definition
@@ -5686,6 +5705,7 @@ export default function AssetMap({
             />
           }
           addOpen={addOpen}
+          addLayersRef={addLayersButton}
           onAddLayers={() => {
             setAddOpen((o) => !o)
             setExportOpen(false)
@@ -5722,7 +5742,11 @@ export default function AssetMap({
           saveDisabled={(selected.length === 0 && mapTables.length === 0 && sketch.length === 0) || saving}
           saving={saving}
           saveTitle={savedMap ? `Save “${savedMap.title}”` : 'Save map'}
-          onSave={() => (savedMap ? void updateSavedMap() : setSaveOpen(true))}
+          onSave={() => {
+            if (savedMap) return void updateSavedMap()
+            setSaveRefused(null)
+            setSaveOpen(true)
+          }}
         />
       )}
       {/* The body splits into the map main area and the docked inspector (handoff-map-2a §1);
@@ -6170,6 +6194,8 @@ export default function AssetMap({
           fileBusy={fileBusy}
           fileError={fileError}
           fileErrorOffersImport={fileErrorOffersImport}
+          fileErrorSeen={fileErrorSeen}
+          onFileErrorSeen={seeFileError}
           onAddExternal={addExternal}
           references={addableRefs}
           onAddReference={addReference}
@@ -6302,10 +6328,10 @@ export default function AssetMap({
           <p>Drag the highlighted feature to its new location, then save.</p>
           {formError !== null && <p className="sign-form__error">{formError}</p>}
           <div className="sign-form__actions">
-            <button className="btn btn--sm" onClick={() => exitMove()} disabled={busy}>
+            <button className="btn btn--sm btn--ghost" onClick={() => exitMove()} disabled={busy}>
               Cancel
             </button>
-            <button className="btn btn--sm" onClick={() => void saveMove()} disabled={busy}>
+            <button className="btn btn--sm btn--primary" onClick={() => void saveMove()} disabled={busy}>
               {busy ? 'Saving…' : 'Save location'}
             </button>
           </div>
@@ -6322,7 +6348,7 @@ export default function AssetMap({
           </p>
           {formError !== null && <p className="sign-form__error">{formError}</p>}
           <div className="sign-form__actions">
-            <button className="btn btn--sm" onClick={() => exitEditShape()} disabled={busy}>
+            <button className="btn btn--sm btn--primary" onClick={() => exitEditShape()} disabled={busy}>
               Done
             </button>
           </div>
@@ -6350,7 +6376,7 @@ export default function AssetMap({
                   {discardLabel}
                 </button>
                 <button
-                  className={conflict.kind === 'delete' ? 'btn btn--sm btn--danger' : 'btn btn--sm'}
+                  className={conflict.kind === 'delete' ? 'btn btn--sm btn--primary btn--danger' : 'btn btn--sm btn--primary'}
                   onClick={() => void resolveConflict('overwrite')}
                   disabled={busy}
                 >
@@ -6652,14 +6678,13 @@ export default function AssetMap({
       {saveOpen && (
         <SaveMapDialog
           busy={saving}
+          error={saveRefused}
           onCancel={() => setSaveOpen(false)}
           onSave={(t, d) => void createSavedMap(t, d)}
         />
       )}
 
-      {navBlocker.state === 'blocked' && (
-        <LeaveMapDialog onStay={() => navBlocker.reset()} onLeave={() => navBlocker.proceed()} />
-      )}
+      {!embed && <MapLeaveGuard isDirty={() => dirtyCheckRef.current()} />}
 
       {renamingLayerId &&
         (() => {
@@ -6728,7 +6753,7 @@ export default function AssetMap({
           <button type="button" className="btn btn--sm" onClick={exportWholeRaster}>
             Whole raster
           </button>
-          <button type="button" className="btn btn--sm" onClick={cancelRasterExport}>
+          <button type="button" className="btn btn--sm btn--ghost" onClick={cancelRasterExport}>
             Cancel
           </button>
         </div>
@@ -6762,10 +6787,10 @@ export default function AssetMap({
           // its Visibility panel alone — this map's own range, since a raster carries no style to hold
           // a default (decision-layer-zoom-range.md §3.1).
           const rasterSel = !sketchSel && selectedLayerId && rasterMeta[selectedLayerId] ? selectedLayerId : null
-          // A layer the user can't style never lands on a disabled Style tab (the default) —
-          // display-coerce to Filter; their explicit tab choices stand everywhere else.
-          const tab: InspectorTab =
-            cfg && (inspectorTab === 'style' || inspectorTab === 'form') && !cfg.canManage ? 'filter' : inspectorTab
+          // A layer never lands on a tab it does not have for this person (Style or Form on a layer
+          // they do not manage; Form on a view): the nearest tab it does have is shown. Their own
+          // choice of tab stands everywhere else.
+          const tab: InspectorTab = shownTab(inspectorTab, cfg ? { canManage: cfg.canManage, canForm: cfg.canManage && isSlotId(cfg.id) } : null)
           return (
             <InspectorDock
               hasContent={!!sketchSel || !!cfg || !!rasterSel}
@@ -6961,36 +6986,33 @@ export default function AssetMap({
 
 /** Talus 20 — the "name your map" step on first save. Title required, description optional;
  * subsequent saves update in place with no dialog. Reuses the modal + sign-form styles. */
+/** The map page's guard on a move to another page of the portal: holds it while the map has unsaved
+ * changes, and asks. A part of its own, so that only a map that is the page registers it (see where it
+ * is drawn). */
+function MapLeaveGuard({ isDirty }: { isDirty: () => boolean }) {
+  const navBlocker = useBlocker(
+    ({ currentLocation, nextLocation }) => currentLocation.pathname !== nextLocation.pathname && isDirty(),
+  )
+  return navBlocker.state === 'blocked' ? (
+    <LeaveMapDialog onStay={() => navBlocker.reset()} onLeave={() => navBlocker.proceed()} />
+  ) : null
+}
+
 /** In-app leave confirm (decision-nav-blocker.md) — shown while useBlocker holds a navigation away
- * from a dirty map. Stay (the safe default — backdrop/× land here) resets the blocker; Leave proceeds
+ * from a dirty map. Stay (the safe default — Escape and × land here, and the keyboard starts on it) resets the blocker; Leave proceeds
  * and the unsaved changes are discarded by the unmount. */
 function LeaveMapDialog({ onStay, onLeave }: { onStay: () => void; onLeave: () => void }) {
   return (
-    <div className="modal__backdrop" role="presentation" onClick={onStay}>
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Leave this map?"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal__header">
-          <h2 className="modal__title">Leave this map?</h2>
-          <CloseButton onClick={onStay} />
-        </div>
-        <section className="modal__section">
-          <p>You have unsaved changes — they’ll be lost if you leave.</p>
-        </section>
-        <div className="sign-form__actions">
-          <button type="button" className="btn btn--sm btn--danger" onClick={onLeave}>
-            Leave
-          </button>
-          <button type="button" className="btn btn--sm" autoFocus onClick={onStay}>
-            Stay
-          </button>
-        </div>
-      </div>
-    </div>
+    <Dialog title="Leave this map?" role="alertdialog" onClose={onStay} cancelLabel="Stay">
+      <section className="modal__section">
+        <p>You have unsaved changes — they’ll be lost if you leave.</p>
+      </section>
+      <DialogActions>
+        <button type="button" className="btn btn--primary btn--danger" onClick={onLeave}>
+          Leave
+        </button>
+      </DialogActions>
+    </Dialog>
   )
 }
 
@@ -7014,60 +7036,50 @@ function RenameLayerDialog({
   const trimmed = name.trim()
   const invalid = trimmed === '' || trimmed.length > 80
   return (
-    <div className="modal__backdrop" role="presentation" onClick={onCancel}>
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Rename layer on this map"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal__header">
-          <h2 className="modal__title">Rename on this map</h2>
-          <CloseButton onClick={onCancel} />
-        </div>
-        <section className="modal__section">
-          <label className="sign-form__field">
-            <span>Display name (this map only)</span>
-            <input
-              type="text"
-              value={name}
-              maxLength={80}
-              autoFocus
-              onChange={(e) => setName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !invalid) onSave(trimmed)
-              }}
-            />
-          </label>
-          <p className="styles-panel__muted">
-            Layer rename only applies to this map.
-          </p>
-        </section>
-        <div className="sign-form__actions">
-          {hasOverride && (
-            <button type="button" className="btn btn--sm labels-panel__remove" onClick={onReset}>
-              Reset to original name
-            </button>
-          )}
-          <button type="button" className="btn btn--sm" onClick={onCancel}>
-            Cancel
+    <Dialog title="Rename on this map" onClose={onCancel} dirty={name !== currentName}>
+      <section className="modal__section">
+        <label className="sign-form__field">
+          <span>Display name (this map only)</span>
+          <input
+            type="text"
+            value={name}
+            maxLength={80}
+            autoFocus
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !invalid) onSave(trimmed)
+            }}
+          />
+        </label>
+        <p className="styles-panel__muted">
+          Layer rename only applies to this map.
+        </p>
+      </section>
+      {hasOverride && (
+        <DialogActions lead>
+          <button type="button" className="btn" onClick={onReset}>
+            Reset to original name
           </button>
-          <button type="button" className="btn btn--sm" disabled={invalid} onClick={() => onSave(trimmed)}>
-            Save
-          </button>
-        </div>
-      </div>
-    </div>
+        </DialogActions>
+      )}
+      <DialogActions>
+        <button type="button" className="btn btn--primary" disabled={invalid} onClick={() => onSave(trimmed)}>
+          Save
+        </button>
+      </DialogActions>
+    </Dialog>
   )
 }
 
 function SaveMapDialog({
   busy,
+  error,
   onCancel,
   onSave,
 }: {
   busy: boolean
+  /** Why the last try was refused, if it was. */
+  error: string | null
   onCancel: () => void
   onSave: (title: string, description: string) => void
 }) {
@@ -7076,54 +7088,45 @@ function SaveMapDialog({
   const [touched, setTouched] = useState(false)
   const missing = title.trim() === ''
   return (
-    <div className="modal__backdrop" role="presentation" onClick={onCancel}>
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Save map"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal__header">
-          <h2 className="modal__title">Save map</h2>
-          <CloseButton onClick={onCancel} />
-        </div>
-        <section className="modal__section">
-          <label className="sign-form__field">
-            <span>Title *</span>
-            <input
-              type="text"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              onBlur={() => setTouched(true)}
-              autoFocus
-            />
-          </label>
-          {touched && missing && <p className="modal__field-error">Title is required</p>}
-          <label className="sign-form__field">
-            <span>Description</span>
-            <input
-              type="text"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-            />
-          </label>
-        </section>
-        <div className="sign-form__actions">
-          <button type="button" className="btn btn--sm" onClick={onCancel} disabled={busy}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="btn btn--sm"
-            disabled={busy || missing}
-            onClick={() => (missing ? setTouched(true) : onSave(title.trim(), description.trim()))}
-          >
-            {busy ? 'Saving…' : 'Save'}
-          </button>
-        </div>
-      </div>
-    </div>
+    <Dialog
+      title="Save map"
+      onClose={onCancel}
+      busy={busy}
+      dirty={title.trim() !== '' || description.trim() !== ''}
+    >
+      <section className="modal__section">
+        <label className="sign-form__field">
+          <span>Title *</span>
+          <input
+            type="text"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            onBlur={() => setTouched(true)}
+            autoFocus
+          />
+        </label>
+        {touched && missing && <p className="modal__field-error">Title is required</p>}
+        <label className="sign-form__field">
+          <span>Description</span>
+          <input
+            type="text"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+          />
+        </label>
+      </section>
+      <DialogError>{error}</DialogError>
+      <DialogActions>
+        <button
+          type="button"
+          className="btn btn--primary"
+          disabled={busy || missing}
+          onClick={() => (missing ? setTouched(true) : onSave(title.trim(), description.trim()))}
+        >
+          {busy ? 'Saving…' : 'Save'}
+        </button>
+      </DialogActions>
+    </Dialog>
   )
 }
 

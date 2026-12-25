@@ -8,6 +8,7 @@ import {
   type BannerLevel,
   type OrgSettings,
 } from '@/lib/api'
+import AdminHead from '@/features/admin/AdminHead'
 
 /**
  * Admin → Notices (handoff-admin-1a §3.1, split out of the Settings catch-all). The
@@ -100,11 +101,10 @@ export default function NoticesView() {
 
   return (
     <div className="admin">
-      <h1 className="admin__title">Notices</h1>
-      <p className="admin__note">
-        The information banner shown at the top of the portal to everyone signed in — for
-        maintenance windows, read-only mode, or status alerts.
-      </p>
+      <AdminHead
+        page="notices"
+        intro="The information banner shown at the top of the portal to everyone signed in — for maintenance windows, read-only mode, or status alerts."
+      />
 
       {error !== null && <p className="sa__error">{error}</p>}
 
@@ -168,7 +168,7 @@ export default function NoticesView() {
             </span>
             <button
               type="button"
-              className="btn btn--sm"
+              className="btn btn--sm btn--primary"
               onClick={() => void save()}
               disabled={busy || !dirty || messageMissing}
             >

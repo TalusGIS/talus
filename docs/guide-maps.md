@@ -32,7 +32,7 @@ A publisher can bring a public ArcGIS web map into Talus. Talus reads the map in
 Talus map with the same layers in the same order, and gives you a report of what came across and what
 did not.
 
-1. In **Catalog**, choose **+ Import an ArcGIS web map**.
+1. In **Catalog**, choose **Import**, then **An ArcGIS web map** and **Next**.
 2. Paste the map's address (its item page or its Map Viewer link) and choose **Read the map**. Or choose
    the map's JSON file, if you have saved one.
 3. Talus lists the servers the map's layers are on. Check the list, then choose **Continue: ask these
@@ -45,7 +45,7 @@ did not.
    layers are ticked. Then choose **Open the map**.
 
 **What a layer becomes.** Each layer starts as a reference: it stays on its own server and is drawn live
-from there, in one color, like a layer added with **Add from URL**. Feature layers, map and image
+from there, in one color, like a layer added from a **Web address** in **Add layers**. Feature layers, map and image
 services, tiled services and GeoJSON layers come across this way. A layer you copy becomes a new Talus
 layer that you own. The copy keeps a single-symbol, unique-value or number-range style, and the pop-up
 and labels the map gave it. Its fields go by their own names, not by the display names ArcGIS gives them, and
@@ -71,7 +71,7 @@ Good to know:
 - A copy is put together in your browser. The map uses a copy only if it is whole. If Talus refuses some
   of its features, the map keeps the ArcGIS layer, and the report says how many were refused and why. The
   features that were accepted stay in the **Catalog** as a layer of your own, which you can keep or delete.
-- Import a very large layer from a file instead, with **Import data** (see `guide-layers.md`).
+- Import a very large layer from a file instead: in the Catalog, **Import**, then **A file** (see `guide-layers.md`).
 - A copied date keeps its day, read in UTC, so an evening time can show the next day. The time of day is
   not kept. Attachments are not copied.
 - Your browser does the reading. The Talus server fetches nothing, and Talus never stores an ArcGIS
@@ -80,15 +80,15 @@ Good to know:
 ## Add layers
 
 1. Choose **Add layers** in the header bar.
-2. Under **Browse catalog**, search with **Search layers…** or use **All**, **Owned by me**, **Shared with
+2. Under **Catalog**, search with **Search layers…** or use **All**, **Owned by me**, **Shared with
    me** or **Favorites**. You see only layers you may view.
-3. Choose **+ Add** on an item; it changes to **✓ Added**. Rasters, references and standalone tables
+3. Choose **Add** on an item; it changes to **Added**. Rasters, references and standalone tables
    are listed in their own groups (**Rasters**, **References**, **Tables**).
 4. Choose **Done**.
 
-**Add from URL** takes an ArcGIS feature or image service, a GeoJSON URL, or an XYZ tile template:
-paste it, choose **Check**, then **+ Add to map**. The data stays on the remote server. **Add from file**
-(publishers) creates a new layer; see `guide-layers.md`. **Sketch layer** opens the sketch toolbar.
+**Web address** takes an ArcGIS feature or image service, a GeoJSON URL, or an XYZ tile template:
+paste it, choose **Check**, then **Add to map**. The data stays on the remote server. **File**
+(publishers) creates a new layer; see `guide-layers.md`. **Sketch**, then **Start sketching**, opens the sketch toolbar.
 
 A map holds up to 200 layers and 20 tables. Tables draw nothing: they are listed under **Tables** in the
 Layers panel, and choosing one opens its rows.
@@ -139,7 +139,7 @@ the layer; **Form** applies to hosted layers only.
      circles; default 14).
    - Lines: **Line width** and **Line style** (**Solid**, **Dashed**, **Dotted**).
    - Polygons: **Fill opacity**, **Outline color**, **Outline width**.
-4. Choose **Save**. **Reset to default** returns the layer to a single symbol.
+4. Choose **Save to layer**. **Reset to default** returns the layer to a single symbol.
 
 Style is saved on the layer immediately, not on the map, so every map showing the layer changes. Unique
 values are capped at 200, with a warning above 50.
@@ -188,7 +188,7 @@ thumbnails or file chips; "+N more — view in details" and the **Details** icon
 ## Filter a layer
 
 1. Select the layer and open **Filter**.
-2. Choose **+ Add condition**, then a field, an operator (for example **is**, **is not**, **contains**,
+2. Choose **Add condition**, then a field, an operator (for example **is**, **is not**, **contains**,
    **is any of**, **is between**, **is at least**) and a value. Features show only where every condition
    is true.
 3. Choose **Apply**. **Clear all** removes the filter.
@@ -205,13 +205,13 @@ An inbox is a list in Talus Field (Talus+) of the records a crew should work thr
 person holding the phone. It belongs to the layer, so it shows on every Field-ready map that holds the layer.
 
 1. Select the layer and open **Form**. You need manage rights on the layer.
-2. Under **Inboxes**, choose **+ Inbox**, name it, and choose **Edit**.
+2. Under **Inboxes**, choose **Add inbox**, name it, and choose **Edit**.
 3. Add conditions: a field, an operator (**is**, **is any of**, **is filled in**, **is empty**, or **is the signed-in
    person** for a text or picklist field that holds usernames) and a value. A record is listed when every condition
    holds.
 4. Optionally choose **Order by**, for example a due date, earliest first, and a **Second line** to show under each
    record's name.
-5. Choose **Save**.
+5. Choose **Save to layer**.
 
 Up to 5 inboxes per layer and 5 conditions per inbox. Conditions use text, picklist and yes/no fields. An inbox is not a
 permission: anyone who can see the layer can see every record on it.
@@ -242,7 +242,7 @@ zoomed out. Leaving a busy layer off the zoomed-out view also keeps the map quic
 4. Choose **Apply**, and save the map to keep the range.
 
 The layer's owner or an administrator also sees **The layer's default**: the range every map uses unless it sets its
-own. **Save default** saves it on the layer straight away. A map's own range replaces the default as a whole, and may
+own. **Save to layer** saves it on the layer straight away. A map's own range replaces the default as a whole, and may
 start further out than the default does; the panel warns that drawing the layer further out can be slow. A layer
 referenced from another service, and a raster, take only a map's own range.
 
@@ -256,7 +256,7 @@ same at any zoom. Don't rely on it to keep a layer from anyone.
 ## Save bookmarks
 
 1. Choose **Bookmarks** in the right-hand rail.
-2. Type a name in **Name this view…** and choose **+ Bookmark**.
+2. Type a name in **Name this view…** and choose **Add bookmark**.
 3. Click a bookmark to fly to it. The pencil renames it or updates it to the current view; arrows
    reorder; the trash can deletes.
 
@@ -303,7 +303,7 @@ map. The header shows **Editing on** and an editing toolbar opens at the top.
   dense to snap to at this zoom.
 - **Add**: choose **+** and follow the hint (click to place a point; click vertices and double-click to
   finish a line or polygon). Polygons also offer **Rectangle**, **Circle** and **Freehand** under **More
-  shapes**. Fill in the form, attach files with **+ Add** under **Attachments** if offered, and choose
+  shapes**. Fill in the form, attach files with **Add** under **Attachments** if offered, and choose
   **Save**. Esc cancels.
 - **Attributes**: click a feature and choose **Attributes** in its pop-up.
 - **Move** (points): choose **Move**, drag, then **Save location**.

@@ -109,9 +109,16 @@ export function MakeTasksAction(_props: { assetLayerId: string; assetIds: string
   return null
 }
 
-/** Admin → Users → "Devices" (Talus Field f5c). Inert here: no field module, no devices. */
+/** Admin → Users → ⋯ → "Devices" (Talus Field f5c): the act in a person's row menu. Inert here: no
+ *  field module, no devices. */
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
-export function FieldDevicesAction(_props: { userId: string; userLabel: string }): ReactNode {
+export function FieldDevicesAction(_props: { userId: string; seen?: number; onOpen: () => void }): ReactNode {
+  return null
+}
+
+/** The dialog that act opens, drawn by the Users page and never inside the menu. Inert here. */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+export function FieldDevicesDialog(_props: { userId: string; userLabel: string; onClose: () => void }): ReactNode {
   return null
 }
 

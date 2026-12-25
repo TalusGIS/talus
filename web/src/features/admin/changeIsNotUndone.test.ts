@@ -50,7 +50,10 @@ for (const [name, l] of Object.entries(LISTS)) {
       props.accessToken = 't2'
       await settle(draw)
       hold = null
-      act(findAll(draw(), (n) => n.type === 'button' && textOf(n) === l.button)[0], 'onClick')
+      // a button in the row, or (for a person) an act in the row's menu
+      const [inMenu] = findAll(draw(), (n) => (n.type as { name?: string }).name === 'MenuItem' && textOf(n) === l.button)
+      if (inMenu) act(inMenu, 'onSelect')
+      else act(findAll(draw(), (n) => n.type === 'button' && textOf(n) === l.button)[0], 'onClick')
       act(parts(await settle(draw), 'ConfirmDialog')[0], 'onConfirm')
       assert.equal(state(await settle(draw)), l.is)
       slow.give(late === 'lost' ? 'lost' : undefined)

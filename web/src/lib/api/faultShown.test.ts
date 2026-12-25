@@ -15,7 +15,7 @@ const SRC = fileURLToPath(new URL('../../', import.meta.url))
 const ALLOWED: [string, string, string][] = [
   ['features/map/addFromUrl.ts', 'throw new Error(`HTTP ${res.status}`)', "another server's answer, at an address a person pasted"],
   ['features/map/addFromUrl.ts', 'throw new Error(`The server answered HTTP ${res.status}`)', "another server's answer, at an address a person pasted"],
-  ['features/catalog/ArcgisWebMapImportDialog.tsx', 'throw new Error(`HTTP ${res.status}`)', "another server's answer, at an address named by a web map being imported"],
+  ['features/catalog/ArcgisWebMapFlow.tsx', 'throw new Error(`HTTP ${res.status}`)', "another server's answer, at an address named by a web map being imported"],
   ['lib/api/errorCode.ts', 'return code ? `HTTP ${err.status}, error code ${code}` : `HTTP ${err.status}`', 'httpNote itself, which writes the status with the code'],
   ['features/map/rangeEditorModel.ts', '${reason} (HTTP ${err.status})', "the server's own words, which carry the code, are shown before the status"],
 ]
@@ -37,7 +37,7 @@ function looksForStatusInText(line: string): boolean {
 }
 // [file under src/, a piece of the line, why it may look for a status in a text]
 const STATUS_ALLOWED: [string, string, string][] = [
-  ['features/catalog/ImportDataDialog.tsx', '/token required|invalid token|499|498/i.test(msg)', "another server's ArcGIS error words, which never carry this api's code"],
+  ['features/catalog/ImportDataFlow.tsx', '/token required|invalid token|499|498/i.test(msg)', "another server's ArcGIS error words, which never carry this api's code"],
 ]
 
 function sources(dir: string): string[] {

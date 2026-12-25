@@ -11,12 +11,20 @@ deployment current). Talus+ rides on top of both.
 
 ## 1. What you receive
 
-Two things, each delivered to you directly — never fetched by the server:
+Two things. Talus emails you your license file and a download link for the bundle; your server
+never fetches either by itself:
 
 | Item | Looks like | Where it goes |
 |---|---|---|
 | **The Talus+ bundle** | `talus-plus-<version>.tar.gz` — a signed archive with the Talus+ api image and web app | Copied to the server; applied by one command (§4) |
 | **Your license file** | One `.json` file — your signed license, which names your organization, the modules, and the term. When your subscription includes the AI assists it is an **activation file**: the same signed license plus a one-time AI activation code | Uploaded once at Admin → Talus+ → **License**, or placed by the same command (§4). The license is stored on the storage volume and stays in place through upgrades. **It is not part of a backup set: keep the file Talus sent you**, because a server rebuilt from backups needs it applied again (`dr-restore-runbook.md`, "Talus+ after a restore"). The code is used once and never stored |
+
+**How the bundle reaches you.** We email you at each release, with a download link that works for
+seven days. You do not have to catch it in time: your license file fetches the bundle from
+[download.talusgis.com](https://download.talusgis.com) whenever you need it, in a browser or with one
+command (§3). That is the only Talus+ download address. An activation file works there too, even after
+its code has been used. Keep the file private, because anyone who has it can download with it. For a
+site with no internet connection, we ship a USB drive instead.
 
 **About the activation code.** It works once. On upload, your server exchanges it with Talus's AI
 service for this installation's own credential, which is stored encrypted on your server and
@@ -57,9 +65,18 @@ it off entirely.
 2. **Check which bundle goes with your release:** the top entry of `CHANGELOG.md` in your
    install directory names it when it is not simply the bundle of the same version (§1). The
    installer enforces the match either way.
-3. **Copy the bundle and the license to the server**, anywhere readable by the user who runs
+3. **Get the bundle.** Use the link in the release email. Or open
+   [download.talusgis.com](https://download.talusgis.com), choose your license file, and download the
+   version you need. Or use one command, in the folder that holds your license file:
+   ```
+   curl -fL --data-binary @licence.json -o talus-plus-<version>.tar.gz https://download.talusgis.com/v1/bundles/<version>
+   ```
+   Write the version with its `v`, as in `v1.5.1`, and put your license file's own name after the `@`.
+   The bundle is about 300 MB. The computer you download on must be able to reach
+   `download.talusgis.com` and `storage.googleapis.com` over HTTPS.
+4. **Copy the bundle and the license to the server**, anywhere readable by the user who runs
    Talus (a home directory is fine). Free disk: a few gigabytes for the image.
-4. **Dry-run the verification**, from your Talus install directory:
+5. **Dry-run the verification**, from your Talus install directory:
    ```
    ./scripts/talus-setup.sh --plus /path/to/talus-plus-<version>.tar.gz --check
    ```
@@ -158,14 +175,14 @@ Two steps, both re-runnable, always in this order:
 
 1. **Core first** — `upgrade-runbook.md`, unchanged (back up, unpack the new release, re-run
    the installer with the same flags).
-2. **Then the matching bundle:**
+2. **Then the matching bundle,** downloaded as in §3 with the license file you already have:
    ```
    ./scripts/talus-setup.sh --plus /path/to/talus-plus-<new-version>.tar.gz
    ```
    The license is already in place; do not pass it again unless it changed.
 
 Between the two steps the api keeps running the previous Talus+ image. Do step 2 in the same
-sitting.
+sitting, so download the bundle before you start.
 
 ## 8. Renewal and lapse
 
@@ -176,6 +193,9 @@ plain banner on the Talus+ pages — *Talus+ entitlement expired <date> — inst
 continue to work; new releases and support require renewal* — with an **Upload renewal
 license…** button and a link to the License page. Pick the renewed `licence.json` in either
 place; the banner clears. No restart, no command.
+
+The versions released during your term stay available to your license file at `download.talusgis.com`,
+so you can download one again after the term has ended. Once you have renewed, use the renewed file.
 
 ## 9. Going back to Community
 
@@ -197,13 +217,32 @@ later (§4) restores the modules with their data.
 ## 10. If something goes wrong
 
 - **`SIGNATURE INVALID`** — the bundle is not one Talus signed, or was altered in transit.
-  Do not install it. Re-download from your delivery link; if it repeats, contact support with
-  the delivery details.
-- **`CHECKSUM MISMATCH`** — a member is corrupted. Re-download.
+  Do not install it. Download it again from `download.talusgis.com` with your license file; if it
+  repeats, contact support and say where the file came from.
+- **`CHECKSUM MISMATCH`** — a member is corrupted. Download it again.
 - **`this release tree is too old for Talus+ bundles`** — your install predates bundle
   signing. Upgrade the core first (§7 step 1).
 - **`loaded image id does not match`** — the image tar inside the bundle is not the one the
   signed manifest describes. Treat as a bad download; re-download.
+- **The link in the release email has expired** — it works for seven days. Use your license file at
+  `download.talusgis.com` instead (§3).
+- **The download command stops with `The requested URL returned error: 403`** (or 404, 429 or 503) —
+  the address refused the request, and `-f` hides the reason. Run it again without `-fL` and without
+  `-o` and its file name, and it prints the reason:
+  ```
+  curl --data-binary @licence.json https://download.talusgis.com/v1/bundles/<version>
+  ```
+  - *This license's term ended …* — that version came out after your term. The message names the newest
+    version your file can download. Renew to get later ones.
+  - *That is not a license file Talus issued* — the file was changed, or is a different file. Use the
+    one Talus sent you, exactly as it arrived.
+  - *This license file is no longer accepted for downloads* — use the newest file Talus sent you, or
+    write to support. Nothing on your server is affected.
+  - *There is no Talus+ bundle with that version* — check the number and its `v`. A release that
+    changes no image keeps the previous bundle, and `CHANGELOG.md` names it (§1).
+  - *Too many requests* — wait ten minutes. *Today's download limit* or *paused for today* — try again
+    tomorrow, or write to support if you cannot wait.
+  - *Cannot serve bundles right now* — the fault is ours. Try again in a few minutes.
 - **`api did not come up`** — `docker compose logs api`. Re-running the §4 command is safe.
 - **The web app looks unchanged after applying** — reload it twice: the first reload can still show
   the old one; if it persists, `docker compose --profile edge up -d --force-recreate caddy`.

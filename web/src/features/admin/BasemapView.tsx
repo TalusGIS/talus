@@ -1,4 +1,5 @@
 import BasemapSection from '@/features/admin/BasemapSection'
+import AdminHead from '@/features/admin/AdminHead'
 
 /**
  * Admin → Map data → Basemap (handoff-admin-1a §3.5): BasemapSection promoted from a card
@@ -10,12 +11,16 @@ import BasemapSection from '@/features/admin/BasemapSection'
 export default function BasemapView() {
   return (
     <div className="admin">
-      <h1 className="admin__title">Basemap</h1>
-      <p className="admin__note">
-        What maps in this portal draw behind your data. A streamed map comes straight from its
-        publisher over the internet; a downloaded area is stored on this server and works with
-        no internet connection.
-      </p>
+      <AdminHead
+        page="basemap"
+        intro="What maps in this portal draw behind your data."
+        more={
+          <p>
+            A streamed map comes straight from its publisher over the internet; a downloaded area is stored on this
+            server and works with no internet connection.
+          </p>
+        }
+      />
       <BasemapSection />
     </div>
   )

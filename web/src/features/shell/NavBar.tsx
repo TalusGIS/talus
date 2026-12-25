@@ -1,9 +1,11 @@
-import { useRef, useState } from 'react'
-import { ChevronDown, Map as MapIcon, Moon, Sun, Database } from 'lucide-react'
+import { useLayoutEffect, useRef, useState } from 'react'
+import { ChevronDown, Map as MapIcon, Moon, Sun, Database, FileUp, Layers } from 'lucide-react'
 import { Link, NavLink, useNavigate } from 'react-router'
 import { PaidHelpAction, PaidNavLinks, usePaidCreateEntries } from '@paid'
 import { useAuth } from 'react-oidc-context'
 
+import ConfirmDialog from '@/components/ConfirmDialog'
+import { letGoOfWork, unsavedNow } from '@/components/unsavedWork'
 import LayerContextMenu from '@/features/map/LayerContextMenu'
 import { hasAdminRole, primaryRoleLabel, useIsPublisher } from '@/lib/auth/roles'
 import { dropSignOutCaches } from '@/lib/offline/signOutCaches'
@@ -11,6 +13,7 @@ import { LICENSES_URL, SOURCE_URL } from '@/lib/release'
 import { userDisplayName } from '@/lib/auth/user'
 import { useTheme } from '@/lib/theme'
 
+import { followBarHeight } from './barHeight'
 import { useReleaseCheck } from './releaseCheck'
 import SyncIndicator from './SyncIndicator'
 
@@ -68,6 +71,9 @@ export default function NavBar() {
   // The `New ▾` menu (design-handoff-nav-new-menu.md): Map, plus whichever Talus+ create actions the
   // deployment is entitled to (the paid seam runs the module probes — the stub returns none). With
   // nothing but Map there is no menu: a dropdown of one is worse than the link it replaced.
+  // A publisher also finds the Catalog's two ways in here, so that making a layer or importing
+  // does not start with finding the right tab: Layer (the New layer wizard) among the things made,
+  // and Import beside Database pull among the things brought in.
   const paidCreate = usePaidCreateEntries()
   // Database pull (decision-sql-source-pull.md, F11 amended 2026-10-01): a core create action for
   // publishers — it opens the pull wizard under Catalog → Database sources.
@@ -75,6 +81,7 @@ export default function NavBar() {
   const hasNewMenu = isAuthed && (paidCreate.length > 0 || isPublisher)
   const [newMenu, setNewMenu] = useState<{ x: number; y: number } | null>(null)
   const newTrigger = useRef<HTMLButtonElement>(null)
+  const userTrigger = useRef<HTMLButtonElement>(null)
   // Escape / click-away close the menu; return focus to the trigger so the keyboard user isn't
   // dropped at <body> (§7). The positioned-menu primitive doesn't own focus; the trigger does.
   function closeNewMenu(refocus: boolean): void {
@@ -94,6 +101,14 @@ export default function NavBar() {
     await dropSignOutCaches()
     void auth.signoutRedirect()
   }
+  // Signing out takes the sign-in away at once and the page with it, so the browser's own "Leave site?"
+  // comes too late: its Cancel keeps neither. With unsaved work on the page the portal asks first.
+  const [signOutLoses, setSignOutLoses] = useState<string | null>(null)
+  function askSignOut(): void {
+    const what = unsavedNow()
+    if (what === null) void logout()
+    else setSignOutLoses(what)
+  }
 
   const tabs = isAuthed ? AUTHED_TABS : ANON_TABS
   const isAdmin = isAuthed && hasAdminRole(auth.user)
@@ -103,8 +118,13 @@ export default function NavBar() {
     : ''
   const role = primaryRoleLabel(auth.user)
 
+  // What is placed under the bar reads the bar's own height, which changes with the window's width and
+  // with what the person has in the bar.
+  const bar = useRef<HTMLElement>(null)
+  useLayoutEffect(() => (bar.current ? followBarHeight(bar.current) : undefined), [])
+
   return (
-    <header className="navbar">
+    <header className="navbar" ref={bar}>
       <Link to="/" className="navbar__brand">
         Talus GIS
       </Link>
@@ -141,15 +161,22 @@ export default function NavBar() {
             y={newMenu.y}
             items={[
               { label: 'Map', to: '/map', icon: <MapIcon size={16} aria-hidden="true" /> },
-              ...(isPublisher
-                ? [{ label: 'Database pull', to: '/catalog?tab=databases', icon: <Database size={16} aria-hidden="true" /> }]
-                : []),
+              ...(isPublisher ? [{ label: 'Layer', to: '/catalog?new=layer', icon: <Layers size={16} aria-hidden="true" /> }] : []),
               ...paidCreate,
+              ...(isPublisher
+                ? [
+                    { label: 'Import', to: '/catalog?import=choose', icon: <FileUp size={16} aria-hidden="true" /> },
+                    { label: 'Database pull', to: '/catalog?tab=databases', icon: <Database size={16} aria-hidden="true" /> },
+                  ]
+                : []),
             ].map((e) => ({
               label: e.label,
               icon: e.icon,
+              // The keyboard goes to the New button, which stays in the bar on every page: the entry that
+              // was chosen is taken away with the menu, and a wizard the choice opens gives the keyboard
+              // back, when it closes, to whatever had it.
               onSelect: () => {
-                closeNewMenu(false)
+                closeNewMenu(true)
                 navigate(e.to)
               },
             }))}
@@ -202,6 +229,7 @@ export default function NavBar() {
         {isAuthed ? (
           <>
             <button
+              ref={userTrigger}
               type="button"
               className="navbar__user-chip"
               aria-haspopup="menu"
@@ -253,7 +281,9 @@ export default function NavBar() {
                     label: 'Sign out',
                     onSelect: () => {
                       setUserMenu(null)
-                      void logout()
+                      // The entry goes with the menu; the question gives the keyboard back to the button.
+                      userTrigger.current?.focus()
+                      askSignOut()
                     },
                   },
                 ]}
@@ -277,7 +307,7 @@ export default function NavBar() {
               Licenses
             </a>
             <button
-              className="btn btn--sm"
+              className="btn btn--sm btn--primary"
               onClick={() => {
                 // A rejected redirect (the auth address unreachable or its certificate refused) used
                 // to be swallowed: the button did nothing, silently. Now the pill says what to open.
@@ -290,6 +320,20 @@ export default function NavBar() {
           </>
         )}
       </div>
+      {signOutLoses !== null && (
+        <ConfirmDialog
+          title="Sign out without saving?"
+          consequence={`Your changes to this ${signOutLoses} are not saved. They will be lost if you sign out.`}
+          confirmLabel="Sign out"
+          tone="danger"
+          onCancel={() => setSignOutLoses(null)}
+          onConfirm={() => {
+            setSignOutLoses(null)
+            letGoOfWork() // asked and answered here: the browser is not made to ask again as the page leaves
+            void logout()
+          }}
+        />
+      )}
     </header>
   )
 }

@@ -14,7 +14,7 @@ to Talus Community and Talus+ alike.
 |---|---|
 | Viewer | Open layers and tables shared with them: the data table, filters, export, record detail and edit history |
 | Editor | Everything a viewer can, plus add, change and delete features and rows, import features into an existing layer, run **Calculate**, and add attachments, on layers shared with them for editing and within the owner's editing settings |
-| Publisher | Everything an editor can, plus create layers, tables, references and picklist domains, and use **Import data**. You own what you create and manage it from its **Manage** dialog |
+| Publisher | Everything an editor can, plus create layers, tables, references and picklist domains, and use **Import**. You own what you create and manage it from its **Manage** dialog |
 | Administrator | Manage any layer, and edit a layer even when its owner has turned editing off |
 
 Anyone signed in can reuse any picklist domain; creating a new one needs the Publisher or Administrator role. Sharing
@@ -22,10 +22,11 @@ is covered in `guide-portal.md`.
 
 ## Create a layer or a table
 
-1. In **Catalog**, open the **Layers** tab and click **+ New layer**, or the **Tables** tab and click **+ New table**.
-2. **Define:** enter a **Title** and pick a **Geometry**: **Point**, **Line**, **Polygon**, or **Table — no geometry**.
+1. In **Catalog**, open the **Layers** tab and click **New layer**, or the **Tables** tab and click **New table**.
+2. **Kind:** choose **Blank layer** or **Table**. **New table** starts at the next step.
+3. **Details:** enter a **Title** and, for a layer, pick a **Geometry**: **Point**, **Line** or **Polygon**.
    Under **Schema**, choose **Define fields manually** or **Import a schema**.
-3. **Spatial Reference** (layers only): search by name or EPSG code and click the coordinate system your data uses.
+4. **Coordinate system** (layers only): search by name or EPSG code and click the coordinate system your data uses.
    If you pick anything other than WGS 84, you can tick **Advanced — keep the layer in this coordinate system**. Normally Talus
    stores geometry in WGS 84 and converts to and from your system. Native storage keeps coordinates exactly as entered
    in your projected system, which matters for survey-grade data. The map looks the same either way, and this choice is
@@ -35,12 +36,13 @@ is covered in `guide-portal.md`.
    NAD27). If your data is on NAD83(HARN) or NAD83(2011), choose that system, not the plain NAD83 one of the same
    name. Layers on NAD83(HARN) and NAD83(2011) are drawn where their coordinates put them; the difference between
    those two adjustments (a few centimetres) is not modelled.
-4. **Fields:** add fields (next section). If you chose **Import a schema**, click **Import schema file** and pick a CSV,
+5. **Fields:** add fields (next section). If you chose **Import a schema**, click **Import schema file** and pick a CSV,
    GeoPackage, or Esri XML Workspace file.
-5. **Sharing:** choose who can see it, then click **Finish**. Nothing is saved until you click **Finish**.
+6. **Sharing:** choose who can see it, then click **Create layer** or **Create table**. Nothing is saved until you
+   click it.
 
-You can also start from a file on a map: **Add layers** → **Add from file** opens this wizard already filled in from a
-zipped Shapefile, GeoPackage, GeoJSON or CSV file, and imports the features after **Finish**.
+You can also start from a file on a map: **Add layers** → **File** opens this wizard already filled in from a
+zipped Shapefile, GeoPackage, GeoJSON or CSV file, and imports the features after **Create layer**.
 
 ## Design fields
 
@@ -50,23 +52,23 @@ row) → **Fields**.
 
 In **Add a field**:
 
-- **Field Name**: lowercase letters, digits and underscores, starting with a letter. It can't change later.
-- **Field Alias**: the label people see.
-- **Type**: **Short Integer**, **Long Integer**, **Float**, **Double**, **Text** or **Date**. The type can't change later.
+- **Field name**: lowercase letters, digits and underscores, starting with a letter. It can't change later.
+- **Field alias**: the label people see.
+- **Type**: **Short Integer**, **Long Integer**, **Float**, **Double**, **Text**, **Date** or **Date and time**. The type can't change later.
   Use **Text** for long identifiers such as parcel numbers: a browser cannot hold every whole number of more than about 16
   digits exactly, and Talus refuses one it would have to round.
 - **Format** (optional): for text, a preset (phone, ZIP, email, URL) or **Custom pattern (advanced)…**; for text and
   numbers, **Picklist (coded values)** or **Yes / No**.
   Some custom patterns are checked only when the record is saved, not while you type. A pattern applies to new and
   changed values: a value stored before it does not stop the rest of the record from being edited.
-- **Required**, a **Default Value**, and **Rules**: a **Minimum**/**Maximum** for numbers and dates, **Min length**/**Max
+- **Required**, a **Default value**, and **Rules**: a **Minimum**/**Maximum** for numbers and dates, **Min length**/**Max
   length** for text. Date fields have **Default new features to today’s date**, ticked by default.
   A today or now default fills in on a new record. When an existing record is opened in a form, an empty field with
   that default stays empty, unless the field is required and the form makes it read-only; then it is filled with the
   current date or time, so the record can be saved. Calculate, and an edit from another program that leaves the field
   out, still fill an empty today or now field on existing records with the date or time of that change.
 
-Click **+ Field** to add it. Values are checked whenever a record is saved.
+Click **Add field** to add it. Values are checked whenever a record is saved.
 
 On an existing field, use the arrows to reorder, **Rules** to change its rules (**Check impact** first shows how many
 rows already break the new rule; those rows keep their values until next edited), **Retire** to hide it from forms
@@ -102,9 +104,10 @@ schema are flagged; add them yourself and bind a domain.
 ## Create and reuse picklists (domains)
 
 A domain is a reusable list of codes and labels. A publisher or an administrator creates one from the **Domains** page
-(**+ New domain**) or inside **Add a field** (**Picklist values** → **Create new**). Anyone can reuse one: choose **Use
+(**New domain**) or inside **Add a field** (**Picklist values** → **Create new**). Anyone can reuse one: choose **Use
 existing**. Editing a domain updates every field that uses it. On the **Domains** page, a domain's owner or an
-administrator can add values (**+ value**), reorder, and **Retire**/**Restore** them.
+administrator can add values (**Add value**), reorder, and **Retire**/**Restore** them, and can hand the domain to
+another owner with **Transfer ownership…**.
 
 **Used by** lists the fields that use a domain on the layers you can view; an administrator sees all of them. A domain
 that is used anywhere can't be deleted, even where the layers using it are ones you can't see, and a value in use must
@@ -123,20 +126,21 @@ deleting it changes no data.
 
 Both live in **Manage** → **Settings**.
 
-- **Allow attachments on this layer** is off by default. While on, editors can attach images, PDFs, Office documents,
+- **Attachments** is off by default. While on, editors can attach images, PDFs, Office documents,
   plain text and CSV files, up to 25 MB each and 50 per feature. Turning it off blocks new attachments for everyone
   and keeps existing ones.
-- **Enable editing on this layer**: while off, the layer is read-only for everyone except administrators. Under it,
+- **Editing**: while off, the layer is read-only for everyone except administrators. Under it,
   **Add features**, **Edit attributes**, **Move or reshape** and **Delete features** set what anyone with edit access
   may do, administrators included.
-- **Protect this layer from deletion**: while on, nobody can delete it, administrators included.
+- **Delete protection**: while on, nobody can delete it, administrators included.
 
 ## Track tasks for a crew
 
 Talus can hold a list of tasks for a crew to work through. A task layer is an ordinary point layer: who sees and edits
 its tasks is its sharing, as for any layer.
 
-1. In the **Catalog**, choose **+ New task layer** (publishers) and name it. Talus makes the layer with its fields:
+1. In the **Catalog**, choose **New layer**, then **Task layer** (publishers), name it and click **Create task
+   layer**. Talus makes the layer with its fields:
    **Task**, **Status** (Unassigned, Assigned, In progress, Paused, Completed, Declined, Cancelled), **Assigned to**,
    **Due date**, **Priority**, **Notes**, **Reason** (shown and required only when a task is declined), **Asset layer**
    and **Asset ID** (the asset a task is for), and **Assigned at** and **Completed at**, which the server fills when the
@@ -181,7 +185,8 @@ An XLSForm is a form written as a spreadsheet: a **survey** sheet with one row p
 the answers a question offers, and a **settings** sheet. Several field data apps use the format. Talus can read one and
 make, in one step, the layer you would otherwise set up by hand.
 
-1. In the **Catalog**, choose **New** → **Layer from an XLSForm** (publishers) and pick the `.xlsx` file, up to 5 MB.
+1. In the **Catalog**, choose **Import** on the **Layers** tab, then **An XLSForm** and **Next** (publishers), and
+   pick the `.xlsx` file, up to 5 MB.
 2. Talus shows what it will make and a report of every row: converted, changed on the way, or not converted. A row that
    changed or did not convert says why, what to do in Talus instead, and links to the part of this section that
    explains it. Nothing has been made yet.
@@ -266,19 +271,20 @@ most 2,000 choices.
 
 There are two import paths:
 
-- **Catalog → Layers → Import data** (publishers): built for large files, in three steps. **Source**: choose **File**
-  or **Web address**. **Target**: **New layer**, or **Existing layer** to add the features to a layer of
+- **Catalog → Layers → Import** (publishers): built for large files, in four steps. **Source**: choose **A file**
+  or **A web address**. **File** or **Address**: pick the file, or paste the address and click **Check**.
+  **Target**: **New layer**, or **Existing layer** to add the features to a layer of
   the same geometry type. **Options**: read the summary and click **Import**. The upload runs as a background job,
   and the dialog shows rows processed, inserted and refused. Closing the dialog does not stop the job, but progress
   is only shown in the dialog. **Cancel import** stops it at the next batch, and rows already imported stay. Rows that
   fail are refused with a reason, a sample is listed (`row …: reason`), and the rest are imported. New layers from this
   path are stored in WGS 84.
-- **Import** in a layer's data table (editors): for smaller files. Talus first runs a dry run showing how many features
+- **Import features** in a layer's data table (editors): for smaller files. Talus first runs a dry run showing how many features
   are ready, which rows will be skipped and why, and which columns match no field. Click **Import … features** to
   insert the valid rows. Geometry is reprojected to the layer's coordinate system, and columns are matched to fields by
   name.
 
-**Keep a layer up to date from a web address.** On the **Web address** tab, paste the address of a public ArcGIS
+**Keep a layer up to date from a web address.** In **Import**, choose **A web address**, paste the address of a public ArcGIS
 feature layer or a GeoJSON file and click **Check**. **Copy once** imports the layer as before, and the copy doesn't
 change afterwards. If the service gives fewer features than it counted, nothing is imported and Talus says so; try again. **Keep up to date** has the Talus server read the address on a schedule: nightly at an hour, every so
 many hours (one hour is the shortest), or only when you click **Refresh now**. The schedule keeps a time zone, your
@@ -290,7 +296,7 @@ leaves an ordinary layer you can edit. Only public sources work: no sign-in, and
 is inside your organization's network, an administrator must approve that host first. If a refresh fails, the layer
 keeps its last good copy and the list says why.
 
-| Format | Import data | Import (data table) | Needs |
+| Format | Import (Catalog) | Import features (data table) | Needs |
 |---|---|---|---|
 | Shapefile | Yes | Yes | All parts in one .zip. Choose the coordinate system if the .prj has no EPSG code |
 | GeoPackage (.gpkg) | Yes | Yes | |
@@ -298,9 +304,9 @@ keeps its last good copy and the list says why.
 | CSV | Yes | Yes, point layers only | A lon/lat pair (WGS 84), or an x/y or easting/northing pair plus a chosen coordinate system |
 | KML / KMZ | Yes | No | Coordinates. Overlays and network links are skipped |
 | GeoParquet | No | Yes | WKB geometry and an EPSG coordinate system |
-| ArcGIS feature layer or GeoJSON URL | Yes | No | A public service that allows browser access. A one-time copy, not a link. ArcGIS date fields are copied as dates (the day in UTC); the time of day is not kept |
+| ArcGIS feature layer or GeoJSON URL | Yes | No | A public service that allows browser access. A copy, not a link. ArcGIS date fields are copied as dates (the day in UTC); the time of day is not kept |
 
-A geometry-less table can't take a file import. Add rows with **+ Add row**.
+A geometry-less table can't take a file import. Add rows with **Add row**.
 
 ## Work in the data table
 
@@ -315,7 +321,7 @@ Click a layer's name in **Catalog** to open it, with **Table** and **Fields** vi
 - **Calculate** writes into one owner-defined field: **X coordinate**/**Y coordinate** for points, **Length** for
   lines, **Area** or **Perimeter** for polygons (geodesic, in the unit you pick), or **Set value** for any layer. It
   applies to the selected rows, or to all filtered rows. Click **Preview count**, then **Apply**.
-- For a table, **+ Add row** opens the row form. Open a row and use **Edit this row** to change it, or **Delete row**.
+- For a table, **Add row** opens the row form. Open a row and use **Edit this row** to change it, or **Delete row**.
   Features on a layer are edited on a map (`guide-maps.md`).
 
 ## Read a record's detail
@@ -344,8 +350,8 @@ can't be edited, and the view itself can't be changed after creation: to change 
 ## Add a reference
 
 A reference points at a service another organization hosts: an ArcGIS feature or image service, a GeoJSON URL, or XYZ
-tiles. In **Catalog** → **References**, click **+ New reference**, paste the URL, click **Check**, then **Create
-reference**. Nothing is copied. To copy the data into Talus instead, use **Import data**.
+tiles. In **Catalog** → **References**, click **New reference**, paste the URL, click **Check**, then **Create
+reference**. Nothing is copied. To copy the data into Talus instead, use **Import**.
 
 ## Delete and recover
 
@@ -356,10 +362,10 @@ sharing; its attachments and its change history do not come back (`dr-restore-ru
 
 ## Limits, and what Talus deliberately does not do
 
-- **Import data** limits on a standard install: a 2 GiB upload, 4 GiB unpacked, 2 million features per job. A URL
+- The Catalog's **Import**, on a standard install: a 2 GiB upload, 4 GiB unpacked, 2 million features per job. A URL
   copy is built in your browser and refused past 512 MB.
-- **Import** in the data table: 50 MB per file, 50,000 features per upload. **Add from file** has the same limits for a
-  Shapefile or GeoPackage. A zipped Shapefile may unpack to at most 256 MB, and a GeoPackage's layer must be an
+- **Import features** in the data table: 50 MB per file, 50,000 features per upload. On a map, **Add layers** →
+  **File** has the same limits for a Shapefile or GeoPackage. A zipped Shapefile may unpack to at most 256 MB, and a GeoPackage's layer must be an
   ordinary table, not a view or a table with computed columns. It sends GeoJSON and CSV in batches.
 - Exports stop at 250,000 features, and an export too large to build at once is refused with a request to
   filter it. **Calculate** works on up to 50,000 rows and has no formulas or expressions. It can't write a field that is
@@ -375,15 +381,15 @@ sharing; its attachments and its change history do not come back (`dr-restore-ru
 
 ## If something goes wrong
 
-- *"This file doesn't say which coordinate system it uses. …"*: the **Options** step of **Import data** shows the
+- *"This file doesn't say which coordinate system it uses. …"*: the **Options** step of **Import** shows the
   coordinate-system search. Pick the system and click **Import** again.
 - *"source geometry is …; the target layer is …"*: append to a layer of the same geometry type, or import as a new
   layer.
 - *"these coordinates look like longitude/latitude degrees …"*: the chosen system is wrong. Choose WGS 84 (EPSG:4326).
 - *"This service needs a sign-in. Talus holds no ArcGIS token …"*: only public services can be copied. Export a
   Shapefile or GeoPackage from the source and import the file.
-- *"file too large (max 50 MB)"*: use **Import data** instead. On a map, **Add from file** shows an **Open Import
-  data** button when a file is too large, or has too many features, for it.
+- *"file too large (max 50 MB)"*: use **Import** in the Catalog instead. On a map, **Add layers** → **File** shows an
+  **Open Import in the Catalog** button when a file is too large, or has too many features, for it.
 - *"field '…' has data; retire it (set active=false) instead of deleting"*: click **Retire**.
 - *"field '…' is used by view layer(s): …"* or *"… view layer(s) depend on this layer. Delete them first, then release
   this layer."*: delete those views first.

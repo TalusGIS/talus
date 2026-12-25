@@ -153,3 +153,20 @@ export function startBoxDraw(
 
   return cleanup
 }
+
+/**
+ * While a box is being drawn inside something that has an Escape of its own (a dialog closes on an
+ * Escape nobody used), say that this Escape is used. The draw above still hears the key and cancels;
+ * this only marks it, on the way down, before a listener on the document can act on it. Gives back
+ * what takes the claim off again.
+ *
+ * Not part of `startBoxDraw` itself: on the map page a box session can be live for as long as a tool
+ * is armed, and a dialog opened over the map must still close on its first Escape.
+ */
+export function claimEscape(): () => void {
+  const claim = (ev: KeyboardEvent): void => {
+    if (ev.key === 'Escape') ev.preventDefault()
+  }
+  window.addEventListener('keydown', claim, true)
+  return () => window.removeEventListener('keydown', claim, true)
+}

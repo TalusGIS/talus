@@ -5,6 +5,8 @@ import { NewerRelease, ReleaseCheckSwitch, ReleaseQuestion } from '@/features/ad
 import { issueDestination, useAdminStatus } from '@/features/shell/adminStatus'
 import { useReleaseCheck } from '@/features/shell/releaseCheck'
 import type { SystemProbe } from '@/lib/api'
+import Callout from '@/components/Callout'
+import AdminHead from '@/features/admin/AdminHead'
 
 /**
  * Admin → Health (decision-system-health.md; reworked per
@@ -87,7 +89,7 @@ export default function HealthView() {
   // requires BOTH no down services AND no issues (see the header comment for why).
   const level: 'ok' | 'warn' | 'bad' =
     down.length > 0 || critical.length > 0 ? 'bad' : issues.length > 0 ? 'warn' : 'ok'
-  const tone = { ok: 'success', warn: 'warning', bad: 'danger' }[level]
+  const tone = ({ ok: 'success', warn: 'warning', bad: 'danger' } as const)[level]
 
   // The tile's callout follows the server's verdict rather than a second, client-side
   // staleness rule — one source of truth, and it is interval-aware (a hardcoded 2 days was
@@ -104,23 +106,20 @@ export default function HealthView() {
 
   return (
     <div className="admin">
-      <div className="sa__head">
-        <div>
-          <h1 className="admin__title">Health</h1>
-          <p className="admin__note">
-            Live service checks and the operational state your portal already records. Status
-            only, apart from the release check — each issue links to the page that fixes it.
+      <AdminHead
+        page="health"
+        intro="Live service checks and the operational state your portal already records."
+        more={<p>Status only, apart from the release check — each issue links to the page that fixes it.</p>}
+        actions={
+          <p className="health-meta">
+            checked {fmtAgo(data.generatedAt)} · refreshes every 30 s
           </p>
-        </div>
-        <p className="health-meta">
-          checked {fmtAgo(data.generatedAt)} · refreshes every 30 s
-        </p>
-      </div>
+        }
+      />
 
       <ReleaseQuestion rc={release} />
 
-      <div role="status" className={`callout callout--${tone}`}>
-        <p className="callout__headline">{headline}</p>
+      <Callout tone={tone} role="status" title={headline}>
         {issues.length > 0 ? (
           // Named, not just counted — a number tells you to go hunting, a sentence tells you what
           // is wrong. Summaries are server-composed from fixed strings (never failure detail).
@@ -143,7 +142,7 @@ export default function HealthView() {
             })}
           </ul>
         ) : null}
-      </div>
+      </Callout>
 
       <div className="stat-tiles">
         <div className="stat-tile">

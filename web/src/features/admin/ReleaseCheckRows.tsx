@@ -3,6 +3,7 @@ import { useAuth } from 'react-oidc-context'
 
 import { announceReleaseCheckChanged } from '@/features/shell/releaseCheck'
 import { ApiError, updateReleaseCheck, type ReleaseCheck } from '@/lib/api'
+import Callout from '@/components/Callout'
 
 /**
  * The release check on Admin → Health: the one-time question, the "newer release" note on the
@@ -40,8 +41,7 @@ export function ReleaseQuestion({ rc }: { rc: ReleaseCheck | null }) {
   const { busy, error, send } = useReleaseCheckWrite()
   if (!rc?.askToEnable) return null
   return (
-    <div role="region" aria-label="Release notices" className="callout callout--info release-question">
-      <p className="callout__headline">Turn on release notices?</p>
+    <Callout tone="info" role="region" ariaLabel="Release notices" className="release-question" title="Turn on release notices?">
       <p className="release-question__body">
         Once a day the server asks GitHub for the latest Talus release and sends nothing about this
         server. When a newer release is out, administrators see it here and on the Admin tab.
@@ -49,7 +49,7 @@ export function ReleaseQuestion({ rc }: { rc: ReleaseCheck | null }) {
       <div className="release-question__actions">
         <button
           type="button"
-          className="btn btn--sm"
+          className="btn btn--sm btn--primary"
           disabled={busy}
           onClick={() => void send({ enabled: true })}
         >
@@ -65,7 +65,7 @@ export function ReleaseQuestion({ rc }: { rc: ReleaseCheck | null }) {
         </button>
       </div>
       {error ? <p className="sa__error">{error}</p> : null}
-    </div>
+    </Callout>
   )
 }
 

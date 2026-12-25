@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, Minus, Star } from 'lucide-react'
+import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, Minus, Plus, Star } from 'lucide-react'
 import { useAuth } from 'react-oidc-context'
 
 import {
@@ -513,26 +513,15 @@ export default function TableView({
   return (
     <div className="dview__body">
       <div className="dtable__toolbar">
-        {/* Toolbar order: Columns first, Filters second. */}
+        {/* The order: what changes the view (Columns, Filters), then what changes the data and is
+            not the main action (Calculate, Import features), all outlined. The one filled button,
+            Add row, is last in the row, after the count and Export, so it is at the far right. */}
         <button className="btn btn--sm" onClick={() => setShowCols((v) => !v)}>
           Columns
         </button>
         <button className="btn btn--sm" onClick={openFiltersFlyout}>
           Filters{filterStrings.length ? ` (${filterStrings.length})` : ''}
         </button>
-        {layer.canEdit && ops.add && isTable && (
-          <button className="btn btn--sm" onClick={() => setRowForm('new')} title="Add a row to this table">
-            + Add row
-          </button>
-        )}
-        {/* Feature import needs geometry — a non-spatial table adds rows via + Add row (attribute-only
-            import is a queued follow-on), so don't offer a button the server would 422. hideImport:
-            the map-hosted panel never offers it (imports live in the Catalog). */}
-        {layer.canEdit && ops.add && !isTable && !hideImport && (
-          <button className="btn btn--sm" onClick={() => setShowImport(true)} title="Import features from GeoJSON">
-            Import
-          </button>
-        )}
         {/* Geometry calc + bulk set field value (decision-geometry-calc.md) — edit-gated, BOTH grid
             surfaces (a table gets the 'set' op only; the dialog gates ops by geometry). */}
         {layer.canEdit && ops.attributes && (
@@ -542,6 +531,15 @@ export default function TableView({
             title="Populate a field with X/Y, length, area — or set a value on the scoped rows"
           >
             Calculate
+          </button>
+        )}
+        {/* Feature import needs geometry — a non-spatial table adds rows via Add row (attribute-only
+            import is a queued follow-on), so don't offer a button the server would 422. hideImport:
+            the map-hosted panel never offers it (imports live in the Catalog). It is named for what
+            it brings in, as its dialog is, so it is not taken for the Catalog's Import. */}
+        {layer.canEdit && ops.add && !isTable && !hideImport && (
+          <button className="btn btn--sm" onClick={() => setShowImport(true)} title="Import features from GeoJSON">
+            Import features
           </button>
         )}
         <span className="signs__count">
@@ -620,6 +618,12 @@ export default function TableView({
             </div>
           )}
         </div>}
+        {layer.canEdit && ops.add && isTable && (
+          <button className="btn btn--sm btn--primary" onClick={() => setRowForm('new')} title="Add a row to this table">
+            <Plus size={14} aria-hidden="true" />
+            Add row
+          </button>
+        )}
       </div>
 
       {showCols && (
@@ -726,12 +730,12 @@ export default function TableView({
             >
               Clear all
             </button>
-            <button type="button" className="btn btn--sm" onClick={() => setShowFilters(false)}>
+            <button type="button" className="btn btn--sm btn--ghost" onClick={() => setShowFilters(false)}>
               Cancel
             </button>
             <button
               type="button"
-              className="btn btn--sm"
+              className="btn btn--sm btn--primary"
               onClick={() => {
                 commitFilters(draftFilters, draftPinned)
                 setShowFilters(false)

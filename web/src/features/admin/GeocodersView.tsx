@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useState } from 'react'
-import { ArrowDown, ArrowUp, X } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { ArrowDown, ArrowUp, Plus, X } from 'lucide-react'
 import { useAuth } from 'react-oidc-context'
 
+import Callout from '@/components/Callout'
 import ConfirmDialog from '@/components/ConfirmDialog'
+import Dialog, { DialogActions, DialogError } from '@/components/Dialog'
+import Fold from '@/components/Fold'
 import {
   ApiError,
   createGeocoder,
@@ -20,6 +23,7 @@ import {
   type GeocoderWrite,
   type MappableField,
 } from '@/lib/api'
+import AdminHead from '@/features/admin/AdminHead'
 
 /**
  * Admin → Geocoders (Talus 37). The in-portal replacement for editing the GEOCODERS env var +
@@ -64,6 +68,11 @@ interface FormState {
   clearToken: boolean
   replacingToken: boolean
 }
+
+/** Would closing lose something? Compared with the form as it opened, since half of its changes are made with
+ *  buttons. Showing the box for a new token is not a change; a token typed in it is. */
+const sameForm = (a: FormState, b: FormState): boolean =>
+  JSON.stringify({ ...a, replacingToken: false }) === JSON.stringify({ ...b, replacingToken: false })
 
 const EMPTY_FORM: FormState = {
   name: '',
@@ -134,6 +143,7 @@ export default function GeocodersView() {
   const [busy, setBusy] = useState(false)
   // The add/edit form: null = closed; { id: null } = adding; { id } = editing that row.
   const [form, setForm] = useState<FormState | null>(null)
+  const [openedForm, setOpenedForm] = useState<FormState | null>(null) // as it was when it opened
   const [editingId, setEditingId] = useState<string | null>(null)
   // The row being edited — the token never round-trips, so its presence/hint/health render from here.
   const editingRow = editingId && list ? (list.find((g) => g.id === editingId) ?? null) : null
@@ -186,22 +196,35 @@ export default function GeocodersView() {
     }
   }, [token, formType, formLayerId])
 
+  // The form's own Test result is drawn beside its Save button, where it reads as this form's verdict.
+  // So it belongs to one opening of the form: opening or closing forgets it, and an answer to a test
+  // begun in an earlier opening is dropped when it arrives.
+  const formOpening = useRef(0)
+  const forgetFormTest = () => {
+    formOpening.current += 1
+    setTests((t) => Object.fromEntries(Object.entries(t).filter(([key]) => key !== '__form__')))
+  }
   const openAdd = () => {
     setForm(EMPTY_FORM)
+    setOpenedForm(EMPTY_FORM)
     setEditingId(null)
     setFormError(null)
     setEligible(null) // refetch on open — a failed/early fetch must not cache an empty list
+    forgetFormTest()
   }
   const openEdit = (g: Geocoder) => {
     setForm(toForm(g))
+    setOpenedForm(toForm(g))
     setEditingId(g.id)
     setFormError(null)
     setEligible(null)
+    forgetFormTest()
   }
   const closeForm = () => {
     setForm(null)
     setEditingId(null)
     setFormError(null)
+    forgetFormTest()
   }
 
   /** Build the API body from the form, or set a form error and return null. */
@@ -316,11 +339,14 @@ export default function GeocodersView() {
   }
 
   const runTest = async (key: string, body: Parameters<typeof testGeocoder>[0]) => {
+    const opening = formOpening.current
+    const stillMine = () => key !== '__form__' || formOpening.current === opening
     setTests((t) => ({ ...t, [key]: 'running' }))
     try {
       const result = await testGeocoder(body, token)
-      setTests((t) => ({ ...t, [key]: result }))
+      if (stillMine()) setTests((t) => ({ ...t, [key]: result }))
     } catch (e) {
+      if (!stillMine()) return
       setTests((t) => ({
         ...t,
         [key]: { ok: false, sampleCount: 0, error: e instanceof ApiError ? e.message : 'Test failed' },
@@ -330,37 +356,45 @@ export default function GeocodersView() {
 
   const renderTest = (r: GeocoderTestResult | 'running' | undefined) => {
     if (!r) return null
-    if (r === 'running') return <span className="sa__muted"> testing…</span>
+    if (r === 'running') return <span className="row-acts__said">Testing…</span>
     return r.ok ? (
-      <span className="sa-badge sa-badge--on"> ✓ {r.sampleCount} result{r.sampleCount === 1 ? '' : 's'}</span>
+      <span className="sa-badge sa-badge--on" role="status">{r.sampleCount} result{r.sampleCount === 1 ? '' : 's'}</span>
     ) : (
-      <span className="sa-badge sa-badge--off" title={r.error ?? ''}> ✕ no response</span>
+      <span className="sa-badge sa-badge--off" role="status" title={r.error ?? ''}>No response</span>
     )
   }
 
   return (
     <div className="admin">
-      <h1 className="admin__title">Geocoders</h1>
-      <p className="admin__note">
-        The address-search locators your organization uses on the map. These are shared by everyone —
-        adding one here replaces editing the <code>GEOCODERS</code> setting and restarting the server.
-        Order sets the search fallback (top locator tried first). Disabled locators are hidden from the
-        map’s “Search in” picker.
-      </p>
+      <AdminHead
+        page="geocoders"
+        intro="The address-search locators your organization uses on the map, shared by everyone."
+        more={
+          <p>
+            Adding one here replaces editing the <code>GEOCODERS</code> setting and restarting the server. Order sets
+            the search fallback (top locator tried first). Disabled locators are hidden from the map’s “Search in”
+            picker.
+          </p>
+        }
+        actions={
+          <button type="button" className="btn btn--primary" onClick={openAdd} disabled={busy}>
+            <Plus size={14} aria-hidden="true" />
+            Add geocoder
+          </button>
+        }
+      />
 
       {error && <p className="sa__error" role="alert">{error}</p>}
 
-      {!form && (
-        <div className="sign-form__actions">
-          <button type="button" className="btn btn--sm" onClick={openAdd} disabled={busy}>
-            + Add geocoder
-          </button>
-        </div>
-      )}
-
       {form && (
-        <div className="org-settings__card">
-          <h3 className="org-settings__heading">{editingId ? 'Edit geocoder' : 'Add geocoder'}</h3>
+        <Dialog
+          title={editingRow ? <>Edit “{editingRow.name}”</> : 'Add geocoder'}
+          size="md"
+          onClose={closeForm}
+          busy={busy}
+          dirty={openedForm !== null && !sameForm(form, openedForm)}
+        >
+          <div className="modal__section">
           <label className="sign-form__field">
             <span>Name</span>
             <input
@@ -523,7 +557,7 @@ export default function GeocodersView() {
                       if (key) setForm({ ...form, addressFields: [...form.addressFields, key] })
                     }}
                   >
-                    <option value="">+ Add field…</option>
+                    <option value="">Add field…</option>
                     {(fields ?? [])
                       .filter((f) => !form.addressFields.includes(f.key) && !form.localityFields.includes(f.key))
                       .map((f) => (
@@ -561,7 +595,7 @@ export default function GeocodersView() {
                       if (key) setForm({ ...form, localityFields: [...form.localityFields, key] })
                     }}
                   >
-                    <option value="">+ Add locality field…</option>
+                    <option value="">Add locality field…</option>
                     {(fields ?? [])
                       .filter((f) => !form.addressFields.includes(f.key) && !form.localityFields.includes(f.key))
                       .map((f) => (
@@ -570,17 +604,20 @@ export default function GeocodersView() {
                   </select>
                 </div>
               )}
-              <p className="admin__note">
-                <strong>Address fields</strong> are the street address — house number and street, in
-                order, with the house number first (e.g. <em>address</em>, or <em>number</em> +
-                <em>street</em>). They are what a search is matched and scored against.{' '}
-                <strong>Locality fields</strong> (city, ZIP) are shown in the result and break ties
-                between the same street address in two towns, but never lower a score — leave them out of
-                the address fields, or a county-wide locator scores every correct match too low.{' '}
-                <strong>Heads-up:</strong> locators are org-wide —
-                every signed-in member will be able to search and see these addresses, regardless of
-                the layer’s sharing settings.
-              </p>
+              {/* Stays in view: it says who will be able to see these addresses once this is saved. */}
+              <Callout tone="warning">
+                Locators are org-wide: every signed-in member will be able to search and see these addresses,
+                regardless of the layer’s sharing settings.
+              </Callout>
+              <Fold lead="Address fields are what a search is matched against; locality fields only break ties.">
+                <p>
+                  <strong>Address fields</strong> are the street address — house number and street, in order, with
+                  the house number first (e.g. <em>address</em>, or <em>number</em> + <em>street</em>). They are what
+                  a search is matched and scored against. <strong>Locality fields</strong> (city, ZIP) are shown in
+                  the result and break ties between the same street address in two towns, but never lower a score —
+                  leave them out of the address fields, or a county-wide locator scores every correct match too low.
+                </p>
+              </Fold>
             </>
           )}
           <label className="sa-check">
@@ -592,15 +629,16 @@ export default function GeocodersView() {
             <span>Enabled</span>
           </label>
 
-          {formError && <p className="sign-form__error" role="alert">{formError}</p>}
+          {/* In the fixed line above the buttons: the form is longer than the window, and at its foot
+              the reason would be in the dialog and out of view. */}
+          <DialogError>{formError}</DialogError>
 
-          <div className="sign-form__actions">
-            <button type="button" className="btn btn--sm" onClick={submitForm} disabled={busy}>
-              {editingId ? 'Save changes' : 'Add'}
-            </button>
+          </div>
+          <DialogActions>
+            {renderTest(tests['__form__'])}
             <button
               type="button"
-              className="btn btn--sm"
+              className="btn"
               disabled={busy}
               onClick={() => {
                 const body = formBody(form)
@@ -627,12 +665,11 @@ export default function GeocodersView() {
             >
               Test
             </button>
-            <button type="button" className="btn btn--sm" onClick={closeForm} disabled={busy}>
-              Cancel
+            <button type="button" className="btn btn--primary" onClick={submitForm} disabled={busy}>
+              {editingId ? 'Save changes' : 'Add geocoder'}
             </button>
-            {renderTest(tests['__form__'])}
-          </div>
-        </div>
+          </DialogActions>
+        </Dialog>
       )}
 
       {list && list.length === 0 && (
@@ -659,7 +696,7 @@ export default function GeocodersView() {
                   <button type="button" className="btn btn--sm" disabled={busy || i === list.length - 1} onClick={() => move(i, 1)} aria-label="Move down"><ArrowDown size={13} aria-hidden="true" /></button>
                 </td>
                 <td>{g.name}</td>
-                <td>{g.type}</td>
+                <td>{TYPES.find((t) => t.value === g.type)?.label ?? g.type}</td>
                 <td
                   className="sa__muted"
                   style={{ maxWidth: '22rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
@@ -670,15 +707,18 @@ export default function GeocodersView() {
                     : g.url}
                 </td>
                 <td>
-                  <button
-                    type="button"
-                    className={`sa-badge ${g.enabled ? 'sa-badge--on' : 'sa-badge--off'}`}
-                    onClick={() => toggleEnabled(g)}
-                    disabled={busy}
-                    title="Toggle enabled"
-                  >
-                    {g.enabled ? 'Enabled' : 'Disabled'}
-                  </button>
+                  {/* A switch: it takes effect at once, for everyone's map search. */}
+                  <label className="switch geocoders__on">
+                    <input
+                      type="checkbox"
+                      checked={g.enabled}
+                      disabled={busy}
+                      onChange={() => void toggleEnabled(g)}
+                      aria-label={`${g.name} is offered in the map’s search`}
+                    />
+                    <span className="switch__track" aria-hidden="true" />
+                    <span>{g.enabled ? 'Enabled' : 'Disabled'}</span>
+                  </label>
                   {g.hasToken && (
                     g.tokenUnavailable ? (
                       <span
@@ -699,11 +739,13 @@ export default function GeocodersView() {
                     )
                   )}
                 </td>
-                <td className="sa-actions">
-                  <button type="button" className="btn btn--sm" disabled={busy} onClick={() => void runTest(g.id, { id: g.id })}>Test</button>
-                  <button type="button" className="btn btn--sm" disabled={busy} onClick={() => openEdit(g)}>Edit</button>
-                  <button type="button" className="btn btn--sm btn--danger" disabled={busy} onClick={() => setConfirmRemove(g)}>Remove</button>
-                  {renderTest(tests[g.id])}
+                <td>
+                  <div className="row-acts">
+                    {renderTest(tests[g.id])}
+                    <button type="button" className="btn btn--sm" disabled={busy} onClick={() => void runTest(g.id, { id: g.id })}>Test</button>
+                    <button type="button" className="btn btn--sm" disabled={busy} onClick={() => openEdit(g)}>Edit</button>
+                    <button type="button" className="btn btn--sm btn--danger" disabled={busy} onClick={() => setConfirmRemove(g)}>Remove</button>
+                  </div>
                 </td>
               </tr>
             ))}

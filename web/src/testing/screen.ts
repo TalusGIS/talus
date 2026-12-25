@@ -72,6 +72,10 @@ export function useEffect(effect: () => void | (() => void), deps?: unknown[]): 
   }, deps)
 }
 export const useLayoutEffect = useEffect
+/** What a part hands to whoever holds its ref, there once the part is drawn. */
+export function useImperativeHandle<T>(ref: { current: T | null } | null, make: () => T, deps?: unknown[]): void {
+  base.useEffect(() => { if (ref) ref.current = make() }, deps)
+}
 
 function kept<T>(work: () => T, deps?: unknown[]): T {
   const last = base.useRef<{ deps?: unknown[]; value: T } | null>(null)
@@ -82,8 +86,27 @@ export const useMemo = kept
 export const useCallback = <T>(f: T, deps?: unknown[]): T => kept(() => f, deps)
 export const useSyncExternalStore = <T>(_subscribe: unknown, now: () => T): T => now()
 
+let keyboardOn: object | null = null
+/** Is the keyboard on this part, which has a ref of its own? */
+export const hasKeyboard = (part: Drawn | undefined): boolean => {
+  const el = (part?.props.ref as { current: unknown } | undefined)?.current
+  return el != null && el === keyboardOn
+}
+
+const elementAt = (place: string): object => {
+  const el = { place, focus: () => { keyboardOn = el } }
+  return el
+}
+
+/** The keyboard goes somewhere else on the page. */
+export const leaveKeyboard = (): void => {
+  keyboardOn = null
+}
+
 /** Start a screen afresh. Each call of what comes back draws it once, as its state is at that moment. */
 export function mount<P>(component: (props: P) => unknown, props: P): () => Drawn {
+  keyboardOn = null
+  startOnAPage()
   let there = new Map<string, object>() // the elements on the page that a ref holds, by their place in it
   let filled: { current: unknown }[] = []
   return base.mount((p: P) => {
@@ -96,7 +119,7 @@ export function mount<P>(component: (props: P) => unknown, props: P): () => Draw
       const { props: given, type } = n as Drawn
       const ref = given.ref as { current: unknown } | undefined
       if (ref && typeof ref === 'object' && typeof type === 'string') {
-        const el = there.get(place) ?? { place }
+        const el = there.get(place) ?? elementAt(place)
         now.set(place, el)
         ref.current = el
         refs.push(ref)
@@ -154,8 +177,64 @@ export const useParams = (): Record<string, string> => params
 export const goTo = (next: Record<string, string>): void => {
   params = next
 }
-export const useNavigate = () => (): void => {}
 export const Link = ({ children }: { children?: unknown }): unknown => children
+export const NavLink = Link
+
+// ---- leaving the page -------------------------------------------------------------------------------------
+// A screen may hold a move to another page while it asks whether unsaved work may be lost. Here a move is
+// `leaveFor(path)`, whoever makes it: a person following a link, or the screen itself after a save.
+
+interface Place {
+  pathname: string
+}
+type Holds = (move: { currentLocation: Place; nextLocation: Place }) => boolean
+
+let holds: Holds | null = null
+let waiting: string | null = null
+let here = '/'
+/** The pages gone to since the screen was started, in order. */
+export const wentTo: string[] = []
+const blocker = {
+  state: 'unblocked' as 'unblocked' | 'blocked',
+  /** "Leave": the held move goes ahead. */
+  proceed(): void {
+    if (waiting === null) return
+    here = waiting.split('?')[0]
+    wentTo.push(waiting)
+    waiting = null
+    blocker.state = 'unblocked'
+  },
+  /** "Stay": the held move is dropped. */
+  reset(): void {
+    waiting = null
+    blocker.state = 'unblocked'
+  },
+}
+function startOnAPage(): void {
+  holds = null
+  waiting = null
+  here = '/'
+  wentTo.length = 0
+  blocker.state = 'unblocked'
+}
+
+export function useBlocker(should: Holds): typeof blocker {
+  holds = should
+  return blocker
+}
+/** Head for another page. True if the screen let go; false if it held the move, to ask. */
+export function leaveFor(path: string): boolean {
+  const next = path.split('?')[0]
+  if (holds?.({ currentLocation: { pathname: here }, nextLocation: { pathname: next } })) {
+    waiting = path
+    blocker.state = 'blocked'
+    return false
+  }
+  here = next
+  wentTo.push(path)
+  return true
+}
+export const useNavigate = () => (to: string): void => void leaveFor(String(to))
 
 // ---- the server -------------------------------------------------------------------------------------------
 

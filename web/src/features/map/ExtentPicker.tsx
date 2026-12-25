@@ -14,7 +14,7 @@ import {
   streamedRasterSource,
   whenStyleReady,
 } from '@/features/map/basemapRuntime'
-import { startBoxDraw, type DrawBbox } from '@/features/map/drawBox'
+import { claimEscape, startBoxDraw, type DrawBbox } from '@/features/map/drawBox'
 import GeocodeSearch from '@/features/map/GeocodeSearch'
 
 /**
@@ -192,6 +192,10 @@ export default function ExtentPicker({
     const src = map.getSource(VALUE_SRC) as maplibregl.GeoJSONSource | undefined
     src?.setData(value !== null && !drawing ? bboxPolygon(value) : EMPTY_FC)
   }, [value, styleReady, drawing])
+
+  // "Esc cancels" the draw, and only the draw: where this picker is inside a dialog, the dialog must
+  // not close on the same press and take the form around the picker with it.
+  useEffect(() => (drawing ? claimEscape() : undefined), [drawing])
 
   function startDraw(): void {
     const map = mapRef.current

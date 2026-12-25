@@ -174,7 +174,8 @@ def test_google_my_maps_address_only_export_is_refused_with_the_csv_path_named(t
         svc.sniff_kml(p, jail)
     assert e.value.status_code == 422
     assert "4 Placemarks" in e.value.detail and "3 of them carry a Google Maps <address>" in e.value.detail
-    assert "Batch geocode addresses" in e.value.detail
+    # the way forward names the door as the Catalog has it: Import, then its source for addresses
+    assert "Catalog → Import → A list of addresses and choose this file" in e.value.detail
     rows = list(svc._iter_kml(p, jail))
     assert len(rows) == 4 and all(r["error"] == "Placemark has no geometry" for r in rows)
     assert rows[0]["props"]["unnamed (1)"] == "v"   # attributes are read even when nothing can be imported

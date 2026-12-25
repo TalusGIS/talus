@@ -928,12 +928,14 @@ def test_a_group_route_checks_who_is_asking_before_the_id(monkeypatch):
 def test_a_kind_the_route_does_not_serve_keeps_its_answer():
     from app.routers import metadata
 
-    for kind in ("story_map", "dashboard", "report", "user", "no-such-kind"):
+    for kind in ("user", "group", "no-such-kind"):
         for typed in ("not-an-id", _ID.upper()):
             reply = _run(through_door(ownership.transfer_ownership, item_type=kind, item_id=typed,
                                       payload=ownership.TransferRequest(newOwnerId=_NEW),
                                       conn=_Conn(lambda sql, params: []), claims={}, user=_ADMIN))
             assert isinstance(reply, HTTPException) and reply.status_code == 400 and "unknown item type" in reply.detail
+    for kind in ("story_map", "dashboard", "report", "user", "no-such-kind"):
+        for typed in ("not-an-id", _ID.upper()):
             reply = _run(through_door(metadata.get_metadata, item_type=kind, item_id=typed,
                                       conn=_Conn(lambda sql, params: []), claims={}, user=_ADMIN))
             assert isinstance(reply, HTTPException) and reply.status_code == 404 and "unknown item type" in reply.detail

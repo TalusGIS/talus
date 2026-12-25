@@ -20,7 +20,11 @@ import {
 } from '@/features/map/slotFormModel'
 import type { FormConfig } from '@/lib/api'
 import type { AssetFormProps } from '@/features/map/types'
+import { DialogActions, DialogError } from '@/components/Dialog'
 import { isBlank, isServerOnly, readsLocation } from '@/features/map/calcModel'
+
+/** How many of these forms have been drawn: each needs a name for its Save button to submit. */
+let forms = 0
 
 /**
  * Feature form for a publisher slot (assets.tal_<8hex>). Notes + the layer's owner-defined custom
@@ -64,7 +68,12 @@ export default function SlotForm({
   noun,
   editViaAdmin,
   attachmentsEnabled = false,
+  inDialog = false,
+  onDirty,
 }: AssetFormProps<SlotProperties, SlotUpdate>) {
+  // Save is drawn in the dialog's footer, outside the <form> element, and names the form it submits.
+  const formId = useRef('')
+  if (!formId.current) formId.current = `slot-form-${++forms}`
   const featureNoun = noun ?? 'feature' // line/polygon slice c6a: title reflects the geometry, not always "point"
   const [staged, setStaged] = useState<File[]>([])
   const [notes, setNotes] = useState(initial?.notes ?? '')
@@ -197,7 +206,8 @@ export default function SlotForm({
   }
 
   return (
-    <form className="sign-form" onSubmit={(e) => void submit(e)}>
+    // Every control's change passes through the form on its way up: one place to learn that something was entered.
+    <form id={formId.current} className="sign-form" onSubmit={(e) => void submit(e)} onChange={onDirty}>
       {editViaAdmin && (
         <div className="info-banner info-banner--info" role="status">
           <span className="info-banner__text">
@@ -205,7 +215,7 @@ export default function SlotForm({
           </span>
         </div>
       )}
-      <h2 className="sign-form__title">{mode === 'create' ? `New ${featureNoun}` : `Edit ${featureNoun}`}</h2>
+      {!inDialog && <h2 className="sign-form__title">{mode === 'create' ? `New ${featureNoun}` : `Edit ${featureNoun}`}</h2>}
 
       {coord && (
         <fieldset className="sign-form__field" style={{ border: 'none', padding: 0, margin: 0 }}>
@@ -320,20 +330,36 @@ export default function SlotForm({
 
       {attachmentsEnabled && <AttachmentStage staged={staged} onChange={setStaged} disabled={busy} />}
 
-      {fieldsError !== null && <p className="sign-form__error">{fieldsError}</p>}
-      {error !== null && <p className="sign-form__error">{error}</p>}
-
-      <div className="sign-form__actions">
-        {/* A row-scoped destructive action (Delete row) belongs IN the action row, not in a second
-            actions div tacked on below it (handoff-record-table-3 §4.5). It leads, away from Save. */}
-        {extraAction}
-        <button type="button" className="btn btn--sm" onClick={onCancel} disabled={busy}>
-          Cancel
-        </button>
-        <button type="submit" className="btn btn--sm" disabled={busy || blockSave}>
-          {busy ? 'Saving…' : 'Save'}
-        </button>
-      </div>
+      {inDialog ? (
+        <>
+          {/* Why it was not saved, beside the button in the dialog's footer: a layer can have many fields. */}
+          <DialogError>{fieldsError}</DialogError>
+          <DialogError>{error}</DialogError>
+          {/* The row-scoped action stands beside Cancel, away from Save. */}
+          {extraAction != null && <DialogActions lead>{extraAction}</DialogActions>}
+          <DialogActions>
+            <button type="submit" form={formId.current} className="btn btn--primary" disabled={busy || blockSave}>
+              {busy ? 'Saving…' : 'Save'}
+            </button>
+          </DialogActions>
+        </>
+      ) : (
+        <>
+          {fieldsError !== null && <p className="sign-form__error">{fieldsError}</p>}
+          {error !== null && <p className="sign-form__error">{error}</p>}
+          <div className="sign-form__actions">
+            {/* A row-scoped destructive action (Delete row) belongs IN the action row, not in a second
+                actions div tacked on below it (handoff-record-table-3 §4.5). It leads, away from Save. */}
+            {extraAction}
+            <button type="button" className="btn btn--sm btn--ghost" onClick={onCancel} disabled={busy}>
+              Cancel
+            </button>
+            <button type="submit" className="btn btn--sm btn--primary" disabled={busy || blockSave}>
+              {busy ? 'Saving…' : 'Save'}
+            </button>
+          </div>
+        </>
+      )}
     </form>
   )
 }

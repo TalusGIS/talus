@@ -21,6 +21,7 @@ import {
 import type { LucideIcon } from 'lucide-react'
 
 import { basemapIsStale } from '@/features/admin/BasemapSection'
+import { ADMIN_GROUPS, ADMIN_PAGES, type AdminPage } from '@/features/shell/adminPages'
 import { issueDestination, type AdminStatus } from '@/features/shell/adminStatus'
 import {
   ApiError,
@@ -47,48 +48,22 @@ import {
  */
 const REFRESH_MS = 30_000
 
-interface RailItem {
-  to: string
-  label: string
-  icon: LucideIcon
+const ICONS: Record<AdminPage, LucideIcon> = {
+  health: Activity,
+  backups: DatabaseBackup,
+  export: PackageOpen,
+  maintenance: BrushCleaning,
+  usage: ChartNoAxesColumn,
+  users: Users,
+  'service-accounts': KeyRound,
+  notices: Megaphone,
+  sharing: Globe,
+  home: House,
+  connections: Plug,
+  basemap: Layers,
+  geocoders: MapPin,
+  'database-sources': Database,
 }
-
-const GROUPS: ReadonlyArray<{ label: string; items: RailItem[] }> = [
-  {
-    label: 'Operations',
-    items: [
-      { to: 'health', label: 'Health', icon: Activity },
-      { to: 'backups', label: 'Backups & recovery', icon: DatabaseBackup },
-      { to: 'export', label: 'Export everything', icon: PackageOpen },
-      { to: 'maintenance', label: 'Maintenance', icon: BrushCleaning },
-      { to: 'usage', label: 'Usage', icon: ChartNoAxesColumn },
-    ],
-  },
-  {
-    label: 'People',
-    items: [
-      { to: 'users', label: 'Users', icon: Users },
-      { to: 'service-accounts', label: 'Service accounts', icon: KeyRound },
-    ],
-  },
-  {
-    label: 'Organization',
-    items: [
-      { to: 'notices', label: 'Notices', icon: Megaphone },
-      { to: 'sharing', label: 'Sharing & access', icon: Globe },
-      { to: 'home', label: 'Home page', icon: House },
-      { to: 'connections', label: 'Connections', icon: Plug },
-    ],
-  },
-  {
-    label: 'Map data',
-    items: [
-      { to: 'basemap', label: 'Basemap', icon: Layers },
-      { to: 'geocoders', label: 'Geocoders', icon: MapPin },
-      { to: 'database-sources', label: 'Data sources', icon: Database },
-    ],
-  },
-]
 
 export default function AdminView() {
   const auth = useAuth()
@@ -162,21 +137,21 @@ export default function AdminView() {
     <div className="admin-shell">
       <nav className="admin-rail" aria-label="Admin sections">
         <div className="admin-rail__brand">Administration</div>
-        {GROUPS.map((g) => (
+        {ADMIN_GROUPS.map((g) => (
           <div key={g.label}>
             <div className="admin-rail__group">{g.label}</div>
-            {g.items.map((it) => {
-              const Icon = it.icon
-              const count = counts[it.to]
+            {g.pages.map((page) => {
+              const Icon = ICONS[page]
+              const count = counts[page]
               return (
                 <NavLink
-                  key={it.to}
-                  to={it.to}
+                  key={page}
+                  to={page}
                   className={({ isActive }) => `admin-rail__item${isActive ? ' is-active' : ''}`}
                 >
                   <Icon size={16} aria-hidden="true" />
-                  <span className="admin-rail__label">{it.label}</span>
-                  {attention[it.to] ? (
+                  <span className="admin-rail__label">{ADMIN_PAGES[page].label}</span>
+                  {attention[page] ? (
                     <span className="admin-rail__dot" role="img" aria-label="Needs attention" />
                   ) : count != null ? (
                     <span className="admin-rail__count">{count}</span>

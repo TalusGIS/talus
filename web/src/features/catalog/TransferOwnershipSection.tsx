@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 
 import useConfirm from '@/components/useConfirm'
+import { useIsAdmin } from '@/lib/auth/roles'
 import { ApiError, fetchTransferTargets, transferOwnership } from '@/lib/api'
-import type { FavoriteItemType, TransferTarget } from '@/lib/api'
+import type { TransferableItemType, TransferResult, TransferTarget } from '@/lib/api'
 
 /**
  * Talus 26 — the "Transfer ownership" control shared by the map and layer Manage dialogs. Hands an
@@ -23,16 +24,25 @@ export default function TransferOwnershipSection({
   itemNoun,
   currentOwnerId,
   accessToken,
+  alsoSay,
+  newOwnerOnly = false,
   onTransferred,
 }: {
-  itemType: FavoriteItemType
+  itemType: TransferableItemType
   itemId: string
-  itemNoun: 'map' | 'layer' | 'raster' | 'reference' | 'field project'
+  itemNoun: 'map' | 'layer' | 'raster' | 'reference' | 'field project' | 'dashboard' | 'story' | 'report' | 'domain'
   currentOwnerId?: string | null
   accessToken: string
-  onTransferred: () => void
+  /** What else changes hands with this kind of item, said before it does. */
+  alsoSay?: (newOwner: string) => string
+  /** For a kind of item that only its owner's own row shares and transfers: afterwards no screen lets
+   *  an administrator transfer it back, so the words here must not promise that. */
+  newOwnerOnly?: boolean
+  /** The result says whether something is left to be read or done; see handedOver.ts. */
+  onTransferred: (result: TransferResult) => void
 }) {
   const { confirm, confirmDialog } = useConfirm()
+  const isAdmin = useIsAdmin()
   const [targets, setTargets] = useState<TransferTarget[] | null>(null)
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<TransferTarget | null>(null)
@@ -68,14 +78,21 @@ export default function TransferOwnershipSection({
       // Broad but not destructive — an administrator can always transfer it back, so this is the
       // reversible tone, not `danger`.
       tone: 'primary',
-      consequence: `${target.display_name} becomes the owner and you’ll no longer manage this ${itemNoun}. An administrator still can, and can transfer it back.`,
+      consequence: `${target.display_name} becomes the owner${
+        newOwnerOnly
+          ? isAdmin
+            ? `. Sharing it and transferring it again are then ${target.display_name}’s to do.`
+            : ` and you’ll no longer manage this ${itemNoun}.`
+          : isAdmin
+            ? '. As an administrator you still manage it, and can transfer it back.'
+            : ` and you’ll no longer manage this ${itemNoun}. An administrator still can, and can transfer it back.`
+      }${alsoSay ? ` ${alsoSay(target.display_name)}` : ''}`,
       confirmLabel: `Transfer ${itemNoun}`,
       onConfirm: async () => {
         setBusy(true)
         setError(null)
         try {
-          await transferOwnership(itemType, itemId, target.id, accessToken)
-          onTransferred()
+          onTransferred(await transferOwnership(itemType, itemId, target.id, accessToken))
         } catch (e) {
           setError(e instanceof ApiError ? e.message : String(e))
           setBusy(false)
@@ -89,11 +106,16 @@ export default function TransferOwnershipSection({
   const searching = selected === null && query.trim() !== ''
 
   return (
-    <section className="modal__section">
+    <section className="modal__section transfer">
       <p className="modal__section-title">Transfer ownership</p>
       <p className="share-dialog__hint">
-        Hand this {itemNoun} to another member — they become the owner and you’ll no longer manage
-        it. An administrator can always transfer it back.
+        {newOwnerOnly
+          ? isAdmin
+            ? `Hand this ${itemNoun} to another member, who becomes its owner. Sharing it and transferring it again are then theirs to do.`
+            : `Hand this ${itemNoun} to another member — they become the owner and you’ll no longer manage it.`
+          : isAdmin
+            ? `Hand this ${itemNoun} to another member, who becomes its owner. You still manage it as an administrator.`
+            : `Hand this ${itemNoun} to another member — they become the owner and you’ll no longer manage it. An administrator can always transfer it back.`}
       </p>
       {targets === null && loadError === null ? (
         <p className="modal__muted">Loading…</p>
@@ -114,7 +136,7 @@ export default function TransferOwnershipSection({
             />
             <button
               type="button"
-              className="btn btn--sm"
+              className="btn btn--sm btn--primary"
               disabled={busy || !selected}
               onClick={() => transfer()}
             >

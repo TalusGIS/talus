@@ -11,6 +11,8 @@ import {
   type CurationStatus,
 } from '@/lib/api'
 
+import Callout from '@/components/Callout'
+
 /**
  * Talus 33 c4b — the "Open Data" tab of the layer Manage dialog: the staff-facing publish control.
  *
@@ -152,11 +154,13 @@ export default function CurateSection({
   if (status.curated) {
     body = (
       <>
-        <p className="curate__status curate__status--on">✓ Published to Open Data</p>
-        <p className="share-dialog__hint">
-          This dataset is publicly listed and downloadable. Removing it takes it out of the public
-          catalog but does <strong>not</strong> make it private — change that under Sharing.
-        </p>
+        <Callout tone="success">
+          <p className="callout__headline">Published to Open Data</p>
+          <p>
+            This dataset is publicly listed and downloadable. Removing it takes it out of the public
+            catalog but does <strong>not</strong> make it private — change that under Sharing.
+          </p>
+        </Callout>
         <button type="button" className="btn btn--sm" disabled={busy} onClick={() => void run('uncurate')}>
           {busy ? 'Removing…' : 'Remove from Open Data'}
         </button>
@@ -189,16 +193,17 @@ export default function CurateSection({
   } else if (confirming) {
     body = (
       <>
-        <p className="curate__warn">
-          ⚠ Publishing makes this dataset <strong>public on the internet</strong> — anyone can view
+        {/* Guards the act under it, so it is never folded away. */}
+        <Callout tone="warning">
+          Publishing makes this dataset <strong>public on the internet</strong> — anyone can view
           and download it ({downloadsCopy}) with no sign-in. Editor names and internal
           references are stripped from public downloads. This is recorded in the audit log.
-        </p>
+        </Callout>
         <div className="sign-form__actions">
-          <button type="button" className="btn btn--sm" disabled={busy} onClick={() => setConfirming(false)}>
+          <button type="button" className="btn btn--sm btn--ghost" disabled={busy} onClick={() => setConfirming(false)}>
             Cancel
           </button>
-          <button type="button" className="btn btn--sm" disabled={busy} onClick={() => void run('curate')}>
+          <button type="button" className="btn btn--sm btn--primary" disabled={busy} onClick={() => void run('curate')}>
             {busy ? 'Publishing…' : 'Yes, publish publicly'}
           </button>
         </div>

@@ -136,9 +136,11 @@ export default function ChangePasswordSection({ accessToken }: { accessToken: st
           </p>
         )}
 
-        <button type="submit" className="btn btn--sm" disabled={!canSubmit}>
-          {busy ? 'Changing…' : 'Change password'}
-        </button>
+        <div className="sign-form__actions" style={{ justifyContent: 'flex-start' }}>
+          <button type="submit" className="btn btn--sm btn--primary" disabled={!canSubmit}>
+            {busy ? 'Changing…' : 'Change password'}
+          </button>
+        </div>
       </form>
     </div>
   )

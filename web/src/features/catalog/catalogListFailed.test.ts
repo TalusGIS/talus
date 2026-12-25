@@ -32,7 +32,7 @@ test('every list that can fail is cleared by its next good read', () => {
 
 test('the dialogs are drawn once, after every early return', () => {
   const last = screen.lastIndexOf('if (layerId)')
-  for (const dialog of ['ArcgisWebMapImportDialog', 'ImportDataDialog', 'BatchGeocodeDialog', 'ManageLayerDialog']) {
+  for (const dialog of ['ImportWizard', 'ManageLayerDialog']) {
     const at = [...screen.matchAll(new RegExp(`<${dialog}\\b`, 'g'))].map((m) => m.index)
     assert.equal(at.length, 1, dialog)
     assert.ok(at[0] > last, dialog)

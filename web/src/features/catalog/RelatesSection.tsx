@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 
 import {
@@ -11,10 +11,13 @@ import {
 } from '@/lib/api'
 import type { LayerColumn, LayerRelate, MyLayer } from '@/lib/api'
 import { colLabel } from './format'
+import Fold from '@/components/Fold'
 import ReadFailed from '@/components/ReadFailed'
 import useConfirm from '@/components/useConfirm'
 import { LatestRead } from '@/lib/latestRead'
 import { readFault } from '@/lib/readFault'
+
+import { FormWatch, useUnsaved } from './ManageFrame'
 
 /**
  * Relates authoring (decision-relates-and-join-views.md PR A) — the **Relates** tab of a spatial
@@ -66,6 +69,10 @@ export default function RelatesSection({
   const [cardinality, setCardinality] = useState<'1:1' | '1:M'>('1:M')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const { settle } = useUnsaved()
+  // This form's own name for the frame, new each time the section is opened: a save that answers after the
+  // person has left settles the form it saved, and nothing typed since, here or in another section.
+  const form = useId()
 
   const [reads] = useState(() => new LatestRead())
   useEffect(() => {
@@ -144,6 +151,7 @@ export default function RelatesSection({
       )
       setRelates((prev) => [...(prev ?? []).filter((r) => r.id !== created.id), created])
       changedHere()
+      settle(form) // the form is empty again: nothing in it to lose
       setTableId('')
       setOriginKey('')
       setRelatedKey('')
@@ -189,11 +197,12 @@ export default function RelatesSection({
     <>
       {readFailed}
       <section className="modal__section">
-        <p className="modal__muted">
-          Relate “{layerName}” to a table on a matching key — clicking a feature then shows its
-          related rows in the record detail. Navigation only: no constraint is created and related
-          rows stay read-through-the-table.
-        </p>
+        <Fold lead={<>Relate “{layerName}” to a table on a matching key.</>}>
+          <p className="modal__muted">
+            Clicking a feature then shows its related rows in the record detail. Navigation only: no constraint is
+            created and related rows stay read-through-the-table.
+          </p>
+        </Fold>
       </section>
 
       {/* Existing relates. */}
@@ -230,7 +239,7 @@ export default function RelatesSection({
             No tables available — create a standalone table in the catalog first (Catalog → Tables).
           </p>
         ) : (
-          <>
+          <FormWatch name={form}>
             <label className="sign-form__field">
               <span>Table *</span>
               <select value={tableId} onChange={(e) => setTableId(e.target.value)}>
@@ -295,14 +304,14 @@ export default function RelatesSection({
             <div className="sign-form__actions">
               <button
                 type="button"
-                className="btn btn--sm"
+                className="btn btn--sm btn--primary"
                 onClick={() => void submit()}
                 disabled={busy || incomplete}
               >
                 {busy ? 'Saving…' : 'Add relate'}
               </button>
             </div>
-          </>
+          </FormWatch>
         )}
       </section>
       {confirmDialog}

@@ -5,25 +5,27 @@ import {
   ApiError,
   fetchExternalRef,
   fetchExternalRefShares,
-  fetchOrgSettings,
-  fetchShareableGroups,
   setExternalRefShares,
   updateExternalRef,
 } from '@/lib/api'
-import type { ExternalRefSummary, ShareGroup, ShareLevel } from '@/lib/api'
-import { useIsAdmin } from '@/lib/auth/roles'
+import type { ExternalRef, ExternalRefSummary, ShareLevel } from '@/lib/api'
 
 import { refEdit, type RefForm } from './externalRefEdit'
-import SharingSection, { shareBadgeLevel } from './SharingSection'
-import { asShown, groupsOf, SHARING_MOVED, sharingMoved, tierOf, type StoredShares } from './sharesEdit'
+import ManageAbout from './ManageAbout'
+import ManageFrame, { Saved } from './ManageFrame'
+import { sectionsFor, type ManageSectionId } from './manageSections'
+import SharingPanel from './SharingPanel'
+import { shareBadgeLevel } from './SharingSection'
 import TransferOwnershipSection from './TransferOwnershipSection'
-import CloseButton from '@/components/CloseButton'
-import ReadFailed from '@/components/ReadFailed'
-import { readFault } from '@/lib/readFault'
+import { useSharing } from './useSharing'
+import { DialogActions, DialogError } from '@/components/Dialog'
+
+/** Said when the address was edited while it was being checked. */
+const ADDRESS_CHANGED = 'The address was changed while it was being checked, so nothing was saved. Press Save details again.'
 
 /**
- * Manage dialog for a reference item (decision-external-catalog-items.md): Details (title,
- * description, URL, where, color) · Sharing (org/group/public, the layer parity set) · Transfer.
+ * Manage dialog for a reference item (decision-external-catalog-items.md): Sharing (org/group/public,
+ * the layer parity set) · Details (title, description, URL, where, color) · Settings (Transfer).
  * Editing the URL/where is the POINT of the hybrid model — a central fix here propagates to every
  * referencing map on its next open (ops fall back to their snapshot only when this item is gone).
  * The kind is immutable (a different protocol is a different reference). No delete-protection —
@@ -40,17 +42,17 @@ export default function ManageExternalRefDialog({
 }: {
   refItem: ExternalRefSummary
   accessToken: string
-  /** Details saved — patch the catalog row live (title/description/color/url/where). */
-  onUpdated?: (r: ExternalRefSummary) => void
+  /** Details saved: what the server answered, for the Catalog to lay over its row as that row is now.
+   *  Never the row this was opened with, which may be older than a change made here since. */
+  onUpdated?: (r: ExternalRef) => void
   onSharesChange?: (level: ShareLevel) => void
   onTransferred?: () => void
   onClose: () => void
 }) {
-  const isAdmin = useIsAdmin()
   const isVector = refItem.externalKind === 'arcgis-feature' || refItem.externalKind === 'geojson'
 
   // Details (the mutable spec surface).
-  const [opened] = useState<RefForm>(() => ({
+  const [opened, setOpened] = useState<RefForm>(() => ({
     title: refItem.title,
     description: refItem.description ?? '',
     url: refItem.url,
@@ -63,67 +65,65 @@ export default function ManageExternalRefDialog({
   const [where, setWhere] = useState(opened.where)
   const [color, setColor] = useState(opened.color)
   const [detailsSaving, setDetailsSaving] = useState(false)
-  const [detailsError, setDetailsError] = useState<string | null>(null)
-
-  // Sharing (the ManageLayerDialog pattern: level radio + additive groups + gated public tier).
-  const [groups, setGroups] = useState<ShareGroup[] | null>(null)
-  const [level, setLevel] = useState<'owner' | 'org' | 'public'>('owner')
-  const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [publicEnabled, setPublicEnabled] = useState(false) // F6 deploy switch
-  const [nonadminMayPublic, setNonadminMayPublic] = useState(false)
-  const [nonadminMayTransfer, setNonadminMayTransfer] = useState(false)
-  const [shareError, setShareError] = useState<string | null>(null)
-  const [shared, setShared] = useState<StoredShares | null>(null) // the sharing as it stood when this dialog read it
-  const [loadError, setLoadError] = useState<string | null>(null) // why that read failed; cleared by the next good one
-  const [attempt, setAttempt] = useState(0) // raised by Try again
-  const [shareSaving, setShareSaving] = useState(false)
-
-  const loadedFor = useRef<string | null>(null)
+  // A save first asks the reference's own server whether the new address answers, and that server may
+  // take as long as it likes. Nothing is written while it is asked, so Manage is not held meanwhile:
+  // it can be closed, or the change discarded, and an answer that comes after that saves nothing.
+  // Nor is anything written while Manage is asking "Discard what you entered?": the question says the
+  // change has not been saved, so the save waits for the person's answer. And if the address in the
+  // form is by then not the one that was checked, it is not the one to save.
+  const [checking, setChecking] = useState(false)
+  const saveNo = useRef(0)
+  const here = useRef(true)
   useEffect(() => {
-    if (loadedFor.current === refItem.id) return // a renewed sign-in must not undo a choice not yet saved
-    let active = true
-    Promise.all([
-      fetchExternalRefShares(refItem.id, accessToken),
-      fetchShareableGroups(accessToken),
-      fetchOrgSettings(accessToken),
-    ])
-      .then(([shares, available, org]) => {
-        if (!active) return
-        loadedFor.current = refItem.id
-        setLoadError(null)
-        setShared(shares)
-        setLevel(shares.publicAccess ? 'public' : shares.organizationOnly ? 'org' : 'owner')
-        setSelected(new Set(shares.groups.map((g) => g.group_id)))
-        setGroups(available)
-        setPublicEnabled(org.publicAnonAccessEnabled)
-        setNonadminMayPublic(org.nonadminCanSharePublic)
-        setNonadminMayTransfer(org.nonadminCanTransferOwnership)
-      })
-      .catch((e) => active && setLoadError(readFault(e)))
+    here.current = true
     return () => {
-      active = false
+      here.current = false
     }
-  }, [refItem.id, accessToken, attempt])
-
-  const mayTogglePublic = isAdmin || nonadminMayPublic
-  const canTransfer = isAdmin || nonadminMayTransfer
-
-  function toggleGroup(id: string): void {
-    setSelected((prev) => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
+  }, [])
+  const asking = useRef(false)
+  const waiting = useRef<(() => void)[]>([]) // more than one: a check given up may still be waiting too
+  function onAsking(now: boolean): void {
+    asking.current = now
+    if (!now) waiting.current.splice(0).forEach((go) => go())
   }
+  // The form and the sign-in as they are when a slow check is over, not as they were at the press.
+  const latest = useRef({ title, description, url, where, color, accessToken })
+  latest.current = { title, description, url, where, color, accessToken }
+  const [detailsError, setDetailsError] = useState<string | null>(null)
+  const [detailsSaved, setDetailsSaved] = useState(false)
+  const detailsDirty =
+    title !== opened.title || description !== opened.description || url !== opened.url || where !== opened.where || color !== opened.color
+
+  const sharing = useSharing({
+    id: refItem.id,
+    accessToken,
+    read: fetchExternalRefShares,
+    write: setExternalRefShares,
+    onSharesChange,
+  })
+  const sections = sectionsFor({ details: true })
+  const [tab, setTab] = useState<ManageSectionId>('sharing')
 
   async function saveDetails(): Promise<void> {
     setDetailsSaving(true)
+    setDetailsSaved(false)
     setDetailsError(null)
+    const mine = ++saveNo.current
+    const givenUp = (): boolean => !here.current || mine !== saveNo.current
+    const form: RefForm = { title, description, url, where, color }
+    const addressMoved = (): boolean =>
+      latest.current.url.trim() !== url.trim() || latest.current.where.trim() !== where.trim()
+    // The address that was checked is not the one in the form any more: nothing is saved. That is said
+    // while something in the form is still unsaved; if all of it was put back there is nothing to say.
+    function stopForNewAddress(): void {
+      setDetailsSaving(false)
+      const left = (Object.keys(form) as (keyof RefForm)[]).some((k) => latest.current[k] !== opened[k])
+      if (left) setDetailsError(ADDRESS_CHANGED)
+    }
     try {
       // The reference as it stands now, not as the Catalog's list had it (externalRefEdit says why).
       const now = await fetchExternalRef(refItem.id, accessToken)
-      const next = refEdit(opened, { title, description, url, where, color }, now, isVector)
+      let next = refEdit(opened, form, now, isVector)
       // Re-probe when the CONNECTION spec changed — the same honest paste-time check create runs
       // (browser-side only, the no-proxy fence), so a typo'd URL/where fails HERE instead of
       // silently blanking every referencing map. The kind is immutable (a different protocol is a
@@ -135,103 +135,135 @@ export default function ManageExternalRefDialog({
           refItem.externalKind === 'arcgis-feature' && next.where
             ? `${next.url}/query?where=${encodeURIComponent(next.where)}`
             : next.url
-        const probe = await probeExternalUrl(probeInput)
+        setChecking(true)
+        let probe
+        let since = now
+        try {
+          probe = await probeExternalUrl(probeInput)
+          // The check, and the person's answer, may take minutes: what others changed meanwhile stays, so
+          // the reference is read again, last. A question that comes up during that read is waited for too.
+          do {
+            if (asking.current) await new Promise<void>((go) => waiting.current.push(go))
+            if (givenUp()) return
+            since = await fetchExternalRef(refItem.id, latest.current.accessToken)
+          } while (asking.current && !givenUp())
+        } catch (e) {
+          // What is wrong with an address the person has since taken away is of no use to them.
+          if (!givenUp() && addressMoved()) return stopForNewAddress()
+          throw e
+        } finally {
+          if (!givenUp()) setChecking(false)
+        }
+        if (givenUp()) return
+        if (addressMoved()) return stopForNewAddress()
         if (probe.externalKind !== refItem.externalKind) {
           throw new Error(
             `That URL is a ${EXT_KIND_LABEL[probe.externalKind]}, but this reference is a ` +
               `${EXT_KIND_LABEL[refItem.externalKind]} — create a new reference for a different service kind.`,
           )
         }
+        // Somebody else changed the half of the address that was not changed here: the two together are not
+        // what was checked.
+        const checked = next
+        next = refEdit(opened, form, since, isVector)
+        if (next.url !== checked.url || (next.where ?? '') !== (checked.where ?? '')) return stopForNewAddress()
         if (probe.geometryType) next.geometryType = probe.geometryType
       }
-      const updated = await updateExternalRef(refItem.id, next, accessToken)
-      onUpdated?.({ ...refItem, ...updated })
-      onClose()
+      const updated = await updateExternalRef(refItem.id, next, latest.current.accessToken)
+      onUpdated?.(updated)
+      setOpened(form) // what a later save, and "unsaved", are measured from
+      setDetailsSaved(true)
+      setDetailsSaving(false)
     } catch (e) {
+      if (givenUp()) return
       setDetailsError(e instanceof ApiError ? e.message : e instanceof Error ? e.message : String(e))
       setDetailsSaving(false)
     }
   }
 
-  function showSharing(shares: StoredShares): void {
-    setShared(shares)
-    setLevel(tierOf(shares))
-    setSelected(groupsOf(shares))
-  }
-
-  async function saveShares(): Promise<void> {
-    if (shared === null) return
-    setShareSaving(true)
-    setShareError(null)
-    try {
-      const now = await fetchExternalRefShares(refItem.id, accessToken)
-      if (sharingMoved(shared, level, selected, now)) {
-        showSharing(now)
-        onSharesChange?.(shareBadgeLevel(now))
-        setShareError(SHARING_MOVED)
-        setShareSaving(false)
-        return
-      }
-      const updated = await setExternalRefShares(refItem.id, asShown(level, selected), accessToken)
-      onSharesChange?.(shareBadgeLevel(updated))
-      onClose()
-    } catch (e) {
-      setShareError(e instanceof ApiError ? e.message : String(e))
-      setShareSaving(false)
-    }
-  }
-
   return (
-    <div className="modal__backdrop" role="presentation" onClick={onClose}>
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Manage reference"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal__header">
-          <h2 className="modal__title">Manage “{refItem.title}”</h2>
-          <CloseButton onClick={onClose} />
-        </div>
+    <ManageFrame
+      // The name as last saved here: what this was opened with is older once a rename is saved.
+      title={<>Manage “{opened.title}”</>}
+      about={
+        <ManageAbout
+          kind={EXT_KIND_LABEL[refItem.externalKind]}
+          mine={refItem.owner}
+          ownerName={refItem.ownerName}
+          sharedAs={sharing.shared ? shareBadgeLevel(sharing.shared) : (refItem.shareLevel ?? null)}
+        />
+      }
+      sections={sections}
+      active={tab}
+      onChange={setTab}
+      onClose={onClose}
+      busy={sharing.saving || (detailsSaving && !checking)}
+      dirty={sharing.dirty || detailsDirty}
+      onAsking={onAsking}
+      onDiscard={() => {
+        saveNo.current += 1 // a check still out no longer leads to a save
+        setDetailsSaving(false)
+        setChecking(false)
+        sharing.reset()
+        setTitle(opened.title)
+        setDescription(opened.description)
+        setUrl(opened.url)
+        setWhere(opened.where)
+        setColor(opened.color)
+        setDetailsError(null)
+      }}
+    >
+      {tab === 'sharing' && (
+        <SharingPanel
+          itemNoun="reference"
+          sharing={sharing}
+          onSave={() => void sharing.save()}
+        />
+      )}
 
+      {tab === 'details' && (
         <section className="modal__section">
-          <p className="modal__section-title">Details</p>
           <p className="modal__muted">
-            {EXT_KIND_LABEL[refItem.externalKind]} — a read-only pointer to a remote service.
-            Fixing the URL here updates every map that references this item.
+            A read-only pointer to a remote service. Fixing the URL here updates every map that references
+            this item.
           </p>
-          <input
-            type="text"
-            value={title}
-            maxLength={80}
-            onChange={(e) => setTitle(e.target.value)}
-            aria-label="Reference title"
-          />
-          <textarea
-            value={description}
-            maxLength={2000}
-            rows={2}
-            placeholder="Description (optional)"
-            onChange={(e) => setDescription(e.target.value)}
-            aria-label="Description"
-          />
-          <input
-            type="url"
-            value={url}
-            maxLength={2000}
-            onChange={(e) => setUrl(e.target.value)}
-            aria-label="Service URL"
-          />
-          {refItem.externalKind === 'arcgis-feature' && (
+          <label className="sign-form__field">
+            <span>Title</span>
             <input
               type="text"
-              value={where}
-              maxLength={2000}
-              placeholder="Filter (ArcGIS where-clause, optional)"
-              onChange={(e) => setWhere(e.target.value)}
-              aria-label="Where-clause filter"
+              value={title}
+              maxLength={80}
+              onChange={(e) => setTitle(e.target.value)}
             />
+          </label>
+          <label className="sign-form__field">
+            <span>Description</span>
+            <textarea
+              value={description}
+              maxLength={2000}
+              rows={2}
+              onChange={(e) => setDescription(e.target.value)}
+            />
+          </label>
+          <label className="sign-form__field">
+            <span>Service URL</span>
+            <input
+              type="url"
+              value={url}
+              maxLength={2000}
+              onChange={(e) => setUrl(e.target.value)}
+            />
+          </label>
+          {refItem.externalKind === 'arcgis-feature' && (
+            <label className="sign-form__field">
+              <span>Filter</span>
+              <input
+                type="text"
+                value={where}
+                maxLength={2000}
+                onChange={(e) => setWhere(e.target.value)}
+                />
+            </label>
           )}
           {isVector && (
             <div className="modal__swatches">
@@ -248,65 +280,24 @@ export default function ManageExternalRefDialog({
               ))}
             </div>
           )}
-          {detailsError && <p className="modal__field-error">{detailsError}</p>}
-          <div className="sign-form__actions">
+          <DialogError>{detailsError}</DialogError>
+          <DialogActions>
+            {detailsSaved && !detailsDirty && <Saved />}
             <button
               type="button"
-              className="btn btn--sm"
+              className="btn btn--primary"
               disabled={detailsSaving || !title.trim() || !url.trim()}
               onClick={() => void saveDetails()}
             >
-              {detailsSaving ? 'Saving…' : 'Save details'}
+              {checking ? 'Checking the address…' : detailsSaving ? 'Saving…' : 'Save details'}
             </button>
-          </div>
+          </DialogActions>
         </section>
+      )}
 
-        <section className="modal__section">
-          {/* No choices until the sharing has been read: shown without, they would be untrue. */}
-          {groups === null ? (
-            loadError !== null ? (
-              <ReadFailed
-                what="The sharing"
-                why={loadError}
-                onRetry={() => {
-                  setLoadError(null)
-                  setAttempt((n) => n + 1)
-                }}
-              />
-            ) : (
-              <p className="modal__muted">Loading sharing…</p>
-            )
-          ) : (
-            <SharingSection
-              itemNoun="reference"
-              groups={groups}
-              sharedWith={shared?.groups}
-              busy={shareSaving}
-              level={level}
-              onLevelChange={setLevel}
-              selected={selected}
-              onToggleGroup={toggleGroup}
-              publicEnabled={publicEnabled}
-              mayTogglePublic={mayTogglePublic}
-            />
-          )}
-          {shareError && <p className="modal__field-error">{shareError}</p>}
-          <div className="sign-form__actions">
-            <button type="button" className="btn btn--sm" onClick={onClose} disabled={shareSaving}>
-              Cancel
-            </button>
-            <button
-              type="button"
-              className="btn btn--sm"
-              onClick={() => void saveShares()}
-              disabled={shareSaving || groups === null}
-            >
-              {shareSaving ? 'Saving…' : 'Save sharing'}
-            </button>
-          </div>
-        </section>
-
-        {canTransfer && (
+      {/* A reference has no delete protection: deleting one is harmless, as maps keep their own copy. */}
+      {tab === 'settings' &&
+        (sharing.canTransfer ? (
           <section className="modal__section">
             <TransferOwnershipSection
               itemType="external"
@@ -320,8 +311,11 @@ export default function ManageExternalRefDialog({
               }}
             />
           </section>
-        )}
-      </div>
-    </div>
+        ) : (
+          // Whether a member may transfer is the organization's rule, read with the sharing: not said
+          // of this person until it is known.
+          sharing.ready && <p className="modal__muted">An administrator can transfer this reference to another owner.</p>
+        ))}
+    </ManageFrame>
   )
 }

@@ -55,6 +55,7 @@ What each release added, and where it is described. `CHANGELOG.md`, beside the r
 
 | New | Since | Read |
 |---|---|---|
+| One Import and one New layer in the Catalog; Manage with its sections down the left; Transfer moves everything a departing person owns | 1.6.0 | `guide-layers.md`, "Create a layer or a table"; `guide-administration.md`, "Users" |
 | Talus Field (Talus+): Sign out in Settings with or without a signal, and a question before anybody's unsynced edits are removed | 1.5.1 | `talus-field-runbook.md`, "Settings" |
 | Import a public ArcGIS web map, with a report of what did not come across; copy its feature layers into Talus | 1.5.0 | `guide-maps.md`, "Import a map from ArcGIS" |
 | Color a layer by number range | 1.4.0 | `guide-maps.md` |

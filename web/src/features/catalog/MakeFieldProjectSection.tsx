@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 
+import Fold from '@/components/Fold'
+
 import {
   ApiError,
   fetchMyLayers,
@@ -143,17 +145,15 @@ export default function MakeFieldProjectSection({
         </>
       ) : (
         <>
-          <p className="modal__muted">Compile this map into a ready-to-collect QField project:</p>
-          <details className="modal__muted">
-            <summary>More about generated projects</summary>
-            <p>
+          <Fold lead="Compile this map into a ready-to-collect QField project." label="More about generated projects">
+            <p className="modal__muted">
               Live layers over the network, GNSS capture pre-wired, photos where attachments
               are on. The map stays the source of truth — when it changes, Regenerate the
               project from its Manage dialog (Talus never edits the .qgz; it recompiles it).
               A dedicated access token is created in your token list and embedded in the
               project; deleting the item revokes it. The item is not shared until you share it.
             </p>
-          </details>
+          </Fold>
           {previewError && <p className="modal__field-error">{previewError}</p>}
           {preview && (
             <ul className="modal__muted" style={{ margin: '0 0 8px', paddingLeft: 18 }}>
@@ -165,22 +165,21 @@ export default function MakeFieldProjectSection({
               ))}
             </ul>
           )}
-          <label className="modal__label" htmlFor="fp-gen-title">
-            Project title
+          <label className="sign-form__field">
+            <span>Project title</span>
+            <input
+              type="text"
+              value={title}
+              maxLength={80}
+              onChange={(e) => setTitle(e.target.value)}
+              disabled={busy}
+            />
           </label>
-          <input
-            id="fp-gen-title"
-            className="modal__input"
-            value={title}
-            maxLength={80}
-            onChange={(e) => setTitle(e.target.value)}
-            disabled={busy}
-          />
           {error && <p className="modal__field-error">{error}</p>}
           <div className="sign-form__actions">
             <button
               type="button"
-              className="btn btn--sm"
+              className="btn btn--sm btn--primary"
               onClick={() => void generate()}
               disabled={busy || (preview !== null && included.length === 0)}
             >

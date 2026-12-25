@@ -13,10 +13,11 @@ import {
   type SaGroup,
   type ServiceAccount,
 } from '@/lib/api'
-import CloseButton from '@/components/CloseButton'
 import ReadFailed from '@/components/ReadFailed'
 import { LatestRead } from '@/lib/latestRead'
 import { readFault } from '@/lib/readFault'
+import Dialog, { DialogActions, DialogError } from '@/components/Dialog'
+import AdminHead from '@/features/admin/AdminHead'
 
 /**
  * Admin → Service accounts (Talus 19 c4). The thin in-portal flow for non-interactive API
@@ -98,18 +99,20 @@ export default function ServiceAccountsView() {
 
   return (
     <div className="admin">
-      <div className="sa__head">
-        <div>
-          <h1 className="admin__title">Service accounts</h1>
-          <p className="admin__note">
-            Non-interactive API credentials for scripts and integrations. Each is scoped to the
-            groups you choose and is read-only unless granted read-write — never an admin.
+      <AdminHead
+        page="service-accounts"
+        intro="Non-interactive API credentials for scripts and integrations."
+        more={
+          <p>
+            Each is scoped to the groups you choose and is read-only unless granted read-write — never an admin.
           </p>
-        </div>
-        <button type="button" className="btn" onClick={() => setShowCreate(true)}>
-          New service account
-        </button>
-      </div>
+        }
+        actions={
+          <button type="button" className="btn btn--primary" onClick={() => setShowCreate(true)}>
+            New service account
+          </button>
+        }
+      />
 
       {error !== null && <p className="sa__error">{error}</p>}
 
@@ -167,23 +170,25 @@ export default function ServiceAccountsView() {
                     <span className="sa__muted">unknown</span>
                   )}
                 </td>
-                <td className="sa-actions">
-                  <button
-                    type="button"
-                    className="btn btn--sm"
-                    disabled={actingOn === sa.client_id || sa.enabled === false}
-                    onClick={() => void rotate(sa.client_id)}
-                  >
-                    Rotate secret
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn--sm btn--danger"
-                    disabled={actingOn === sa.client_id || sa.enabled === false}
-                    onClick={() => setConfirmDisable(sa.client_id)}
-                  >
-                    Disable
-                  </button>
+                <td>
+                  <div className="row-acts">
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      disabled={actingOn === sa.client_id || sa.enabled === false}
+                      onClick={() => void rotate(sa.client_id)}
+                    >
+                      Rotate secret
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--sm btn--danger"
+                      disabled={actingOn === sa.client_id || sa.enabled === false}
+                      onClick={() => setConfirmDisable(sa.client_id)}
+                    >
+                      Disable
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))}
@@ -272,95 +277,79 @@ function CreateServiceAccountModal({
   }
 
   return (
-    <div className="modal__backdrop" role="presentation" onClick={onClose}>
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Create service account"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal__header">
-          <h2 className="modal__title">New service account</h2>
-          <CloseButton onClick={onClose} />
-        </div>
+    <Dialog
+      title="New service account"
+      onClose={onClose}
+      busy={busy}
+      dirty={name.trim() !== '' || selected.size > 0}
+    >
+      <section className="modal__section">
+        <h3 className="modal__section-title">Name</h3>
+        <label className="sign-form__field">
+          <span>Name *</span>
+          <input
+            type="text"
+            value={name}
+            placeholder="e.g. Weather bot"
+            onChange={(e) => setName(e.target.value)}
+            onBlur={() => setTouched(true)}
+            autoFocus
+          />
+        </label>
+        {touched && nameMissing && <p className="modal__field-error">Name is required</p>}
+      </section>
 
-        <section className="modal__section">
-          <h3 className="modal__section-title">Name</h3>
-          <label className="sign-form__field">
-            <span>Name *</span>
-            <input
-              type="text"
-              value={name}
-              placeholder="e.g. Weather bot"
-              onChange={(e) => setName(e.target.value)}
-              onBlur={() => setTouched(true)}
-              autoFocus
-            />
-          </label>
-          {touched && nameMissing && <p className="modal__field-error">Name is required</p>}
-        </section>
+      <section className="modal__section">
+        <h3 className="modal__section-title">Access</h3>
+        <label className="sa-check">
+          <input
+            type="radio"
+            name="sa-mode"
+            checked={mode === 'read-only'}
+            onChange={() => setMode('read-only')}
+          />
+          <span>Read-only — can read its granted layers</span>
+        </label>
+        <label className="sa-check">
+          <input
+            type="radio"
+            name="sa-mode"
+            checked={mode === 'read-write'}
+            onChange={() => setMode('read-write')}
+          />
+          <span>Read-write — can also edit features (data-editor)</span>
+        </label>
+      </section>
 
-        <section className="modal__section">
-          <h3 className="modal__section-title">Access</h3>
-          <label className="sa-check">
-            <input
-              type="radio"
-              name="sa-mode"
-              checked={mode === 'read-only'}
-              onChange={() => setMode('read-only')}
-            />
-            <span>Read-only — can read its granted layers</span>
-          </label>
-          <label className="sa-check">
-            <input
-              type="radio"
-              name="sa-mode"
-              checked={mode === 'read-write'}
-              onChange={() => setMode('read-write')}
-            />
-            <span>Read-write — can also edit features (data-editor)</span>
-          </label>
-        </section>
+      <section className="modal__section">
+        <h3 className="modal__section-title">Groups</h3>
+        <p className="modal__muted">The account can touch only layers shared to these groups.</p>
+        {groups.length === 0 ? (
+          <p className="modal__muted">No groups exist yet — create one via the publisher tools first.</p>
+        ) : (
+          <div className="sa-checklist">
+            {groups.map((g) => (
+              <label key={g.group_id} className="sa-check">
+                <input
+                  type="checkbox"
+                  checked={selected.has(g.group_id)}
+                  onChange={() => toggle(g.group_id)}
+                />
+                <span>{g.display_name}</span>
+              </label>
+            ))}
+          </div>
+        )}
+      </section>
 
-        <section className="modal__section">
-          <h3 className="modal__section-title">Groups</h3>
-          <p className="modal__muted">The account can touch only layers shared to these groups.</p>
-          {groups.length === 0 ? (
-            <p className="modal__muted">No groups exist yet — create one via the publisher tools first.</p>
-          ) : (
-            <div className="sa-checklist">
-              {groups.map((g) => (
-                <label key={g.group_id} className="sa-check">
-                  <input
-                    type="checkbox"
-                    checked={selected.has(g.group_id)}
-                    onChange={() => toggle(g.group_id)}
-                  />
-                  <span>{g.display_name}</span>
-                </label>
-              ))}
-            </div>
-          )}
-        </section>
+      <DialogError>{error}</DialogError>
 
-        {error !== null && <p className="sign-form__error">{error}</p>}
-
-        <div className="sign-form__actions">
-          <button type="button" className="btn btn--sm" onClick={onClose} disabled={busy}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="btn btn--sm"
-            onClick={() => void submit()}
-            disabled={busy || nameMissing}
-          >
-            {busy ? 'Creating…' : 'Create'}
-          </button>
-        </div>
-      </div>
-    </div>
+      <DialogActions>
+        <button type="button" className="btn btn--primary" onClick={() => void submit()} disabled={busy || nameMissing}>
+          {busy ? 'Creating…' : 'Create'}
+        </button>
+      </DialogActions>
+    </Dialog>
   )
 }
 
@@ -374,29 +363,25 @@ function SecretReveal({
   onDone: () => void
 }) {
   return (
-    <div className="modal__backdrop" role="presentation">
-      <div className="modal" role="dialog" aria-modal="true" aria-label={reveal.title}>
-        <div className="modal__header">
-          <h2 className="modal__title">{reveal.title}</h2>
-        </div>
-        <p className="sa-warn">
-          Copy the secret now — it is shown once and cannot be retrieved. If lost, rotate it.
-        </p>
-        <section className="modal__section">
-          <h3 className="modal__section-title">Client ID</h3>
-          <CopyRow value={reveal.clientId} />
-          <h3 className="modal__section-title" style={{ marginTop: '0.75rem' }}>
-            Client secret
-          </h3>
-          <CopyRow value={reveal.secret} mono />
-        </section>
-        <div className="sign-form__actions">
-          <button type="button" className="btn btn--sm" onClick={onDone}>
-            Done
-          </button>
-        </div>
-      </div>
-    </div>
+    // Shown once: no close button and no Escape, so it cannot be dismissed before the secret is copied.
+    <Dialog title={reveal.title} onClose={onDone} closable={false} cancelLabel={null}>
+      <p className="sa-warn">
+        Copy the secret now — it is shown once and cannot be retrieved. If lost, rotate it.
+      </p>
+      <section className="modal__section">
+        <h3 className="modal__section-title">Client ID</h3>
+        <CopyRow value={reveal.clientId} />
+        <h3 className="modal__section-title" style={{ marginTop: '0.75rem' }}>
+          Client secret
+        </h3>
+        <CopyRow value={reveal.secret} mono />
+      </section>
+      <DialogActions>
+        <button type="button" className="btn btn--primary" onClick={onDone}>
+          Done
+        </button>
+      </DialogActions>
+    </Dialog>
   )
 }
 

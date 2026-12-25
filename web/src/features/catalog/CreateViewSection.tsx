@@ -1,5 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { X } from 'lucide-react'
+
+import Callout from '@/components/Callout'
+import { DialogActions, DialogError } from '@/components/Dialog'
+import Fold from '@/components/Fold'
 
 import {
   ApiError,
@@ -19,6 +23,8 @@ import type {
 } from '@/lib/api'
 import ReadFailed from '@/components/ReadFailed'
 import { readFault } from '@/lib/readFault'
+
+import { FormWatch, useUnsaved } from './ManageFrame'
 
 /**
  * Talus 38 — the "Create view" builder, mounted as the **Views** tab of a layer's Manage dialog
@@ -65,15 +71,11 @@ export default function CreateViewSection({
   source,
   accessToken,
   onCreated,
-  onDone,
 }: {
   source: MyLayer
   accessToken: string
   /** Refresh the catalog behind the dialog so the new view row appears. */
   onCreated: (layerId: string, name: string) => void
-  /** Close the hosting dialog. After a successful create the ONLY offered action is "Done" →
-   *  this — re-submitting the pristine reset form would mint a near-duplicate view. */
-  onDone: () => void
 }) {
   const sourceName = source.displayName ?? source.id
 
@@ -91,6 +93,10 @@ export default function CreateViewSection({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [created, setCreated] = useState<string | null>(null)
+  const { settle } = useUnsaved()
+  // This form's own name for the frame, new each time the section is opened: a save that answers after the
+  // person has left settles the form it saved, and nothing typed since, here or in another section.
+  const form = useId()
 
   // --- join a table (V080, optional). Lazy: nothing fetched until the author opts in. ---
   const [joinEnabled, setJoinEnabled] = useState(false)
@@ -294,6 +300,7 @@ export default function CreateViewSection({
       )
       setCreated(resp.display_name)
       resetForm()
+      settle(form) // made: the form holds nothing left to lose
       onCreated(resp.layer_id, resp.display_name)
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Create failed')
@@ -309,13 +316,15 @@ export default function CreateViewSection({
   if (columns === null) return readFailed || <p className="modal__muted">Loading columns…</p>
 
   return (
-    <>
+    <FormWatch name={form} onTouch={() => setCreated(null)}>
       {readFailed}
       <section className="modal__section">
-        <p className="modal__muted">
-          Create a sanitized, read-only view of “{sourceName}” — choose what it exposes, then share it
-          separately from its own catalog row.
-        </p>
+        <Fold lead={<>A read-only view of “{sourceName}” that shows only what you choose.</>}>
+          <p className="modal__muted">
+            Choose the columns and the rows it exposes. The view gets its own row in the Catalog, and is shared from
+            there, separately from this layer.
+          </p>
+        </Fold>
       </section>
 
       {/* ① Columns — the allow-list. id + geom are always included. */}
@@ -387,7 +396,7 @@ export default function CreateViewSection({
           </div>
         ))}
         <button type="button" className="btn btn--sm" onClick={addFilter}>
-          + Add filter
+          Add filter
         </button>
       </section>
 
@@ -404,12 +413,17 @@ export default function CreateViewSection({
         </label>
         {joinEnabled && (
           <>
-            <p className="modal__muted">
-              One table, matched on a key pair. When several rows match, the FIRST by the sort
-              below is joined. Joined columns are read-only and prefixed with the alias. You must
-              own the table (or be an admin) — joining republishes its columns under this view’s
-              own sharing.
-            </p>
+            {/* Stays in view: it says who will see the table's columns once they are joined. */}
+            <Callout tone="info">
+              You must own the table, or be an administrator: joining republishes its columns under this view’s own
+              sharing.
+            </Callout>
+            <Fold lead="One table, matched on a key pair." label="How joining works">
+              <p className="modal__muted">
+                When several rows match, the first by the sort below is joined. Joined columns are read-only, and
+                their names start with the alias.
+              </p>
+            </Fold>
             <div className="viewbuilder__filter">
               <select
                 aria-label="Table to join"
@@ -533,24 +547,37 @@ export default function CreateViewSection({
       </section>
 
       {created && <p className="modal__muted">Created view “{created}”. Find it in the catalog to share it.</p>}
-      {error !== null && <p className="sign-form__error">{error}</p>}
+      <DialogError>{error}</DialogError>
 
-      <div className="sign-form__actions">
-        {created ? (
-          <button type="button" className="btn btn--sm" onClick={onDone}>
-            Done
+      {/* In the dialog's footer. Once a view is made the form is as it was at the start, and pressing
+          Create again would make a near-copy of it: so the button gives way to one that has to be
+          pressed first, or the form changed, before another view can be made. That one is drawn at
+          the other end of the footer: in Create's own place, the second press of a double-click on it
+          would land on Create as it came back, and make the near-copy after all. A footer can be too
+          short to keep the two ends apart (a narrow window), so Create also takes no second click of
+          a double-click, wherever it stands; a press from the keyboard is never one and always counts. */}
+      {created && (
+        <DialogActions lead>
+          <button type="button" className="btn" onClick={() => setCreated(null)}>
+            Create another view
           </button>
-        ) : (
+        </DialogActions>
+      )}
+      <DialogActions>
+        {created ? null : (
           <button
             type="button"
-            className="btn btn--sm"
-            onClick={() => void submit()}
+            className="btn btn--primary"
+            onClick={(e) => {
+              if (e.detail > 1) return
+              void submit()
+            }}
             disabled={busy || nameMissing || incompleteFilter || joinIncomplete}
           >
             {busy ? 'Creating…' : 'Create view'}
           </button>
         )}
-      </div>
-    </>
+      </DialogActions>
+    </FormWatch>
   )
 }

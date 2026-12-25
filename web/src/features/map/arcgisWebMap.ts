@@ -608,8 +608,8 @@ const LEFT_OUT_KINDS: Record<string, string> = {
   WMS: 'a WMS layer. Talus does not read WMS.',
   WFS: 'a WFS layer. Talus does not read WFS.',
   WCS: 'a WCS layer. Talus does not read WCS as a reference layer.',
-  KML: 'a KML layer. Import the KML file from Import data instead.',
-  CSV: 'a CSV file by address. Import the file from Import data instead.',
+  KML: 'a KML layer. Import the KML file instead (Catalog → Import → A file).',
+  CSV: 'a CSV file by address. Import the file instead (Catalog → Import → A file).',
   GeoRSS: 'a GeoRSS feed. Talus does not read GeoRSS.',
   OGCFeatureLayer: 'an OGC API Features layer. Talus has no reference layer for it.',
   StreamLayer: 'a stream layer. Talus does not draw live streams.',
@@ -719,7 +719,7 @@ function pickBasemap(baseMap: unknown, lines: ReportLine[]): string {
   }
   const [, key, label] = BASEMAP_RULES.find(([re]) => re.test(title)) ?? [null, 'light', 'Light']
   const own = ownBasemapService(baseMap)
-  const more = own === null ? '' : ` This one is a service of its own, which you could add as a layer with Add from URL: ${cleanText(own, 300)}`
+  const more = own === null ? '' : ` This one is a service of its own, which you could add to the map from a web address in Add layers: ${cleanText(own, 300)}`
   lines.push({ kind: 'changed', text: `Basemap ${quote(title)}: a basemap does not come across. The map is saved on Talus's ${label} basemap.${more}` })
   return key
 }
@@ -1403,7 +1403,7 @@ export function finishWebMapImport(plan: WebMapPlan, facts: Record<string, Layer
       // and labels there are.
       const fields = ok?.fields ?? []
       op.geometryType = familyOf(ok?.geometryType) ?? 'point'
-      op.color = readColour(l.raw.renderer, vectorIndex++, lines, 'bring it into Talus with Import data and style that layer')
+      op.color = readColour(l.raw.renderer, vectorIndex++, lines, 'bring it into Talus with Import in the Catalog (choose A web address) and style that layer')
       if (l.raw.filter) {
         const filters = simpleConditions(l.raw.filter, fields)
         if (filters) op.filters = filters

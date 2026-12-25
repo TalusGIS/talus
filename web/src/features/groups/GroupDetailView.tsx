@@ -229,7 +229,7 @@ function OverviewTab({
             </span>
           </label>
           <div className="sign-form__actions">
-            <button type="button" className="btn btn--sm" disabled={busy || name.trim() === ''}
+            <button type="button" className="btn btn--sm btn--primary" disabled={busy || name.trim() === ''}
               onClick={() => void save()}>
               {busy ? 'Saving…' : 'Save'}
             </button>
@@ -255,7 +255,7 @@ function OverviewTab({
           {confirmDelete && (
             <>
               <span className="modal__muted">Delete this group? Members lose access to its shared content.</span>
-              <button type="button" className="btn btn--danger btn--sm" disabled={busy}
+              <button type="button" className="btn btn--sm btn--primary btn--danger" disabled={busy}
                 onClick={() => void run(() => deleteGroup(group.groupId, token)).then((deleted) => { if (deleted) onDeleted() })}>
                 {busy ? 'Deleting…' : 'Confirm delete'}
               </button>
@@ -338,7 +338,7 @@ function MembersTab({
                     <div className="cf-field__actions">
                       <button type="button" className="btn btn--xs" disabled={busy}
                         onClick={() => void run(() => addGroupMembers(group.groupId, [c.id], token))}>
-                        + Add
+                        Add
                       </button>
                     </div>
                   </li>
@@ -346,13 +346,13 @@ function MembersTab({
               </ul>
             )}
             <div className="sign-form__actions">
-              <button type="button" className="btn btn--ghost btn--sm" onClick={() => setAdding(false)}>Done</button>
-              <button type="button" className="btn btn--danger btn--sm" onClick={() => setAdding(false)}>Cancel</button>
+              <button type="button" className="btn btn--sm" onClick={() => setAdding(false)}>Done</button>
+              <button type="button" className="btn btn--sm btn--ghost" onClick={() => setAdding(false)}>Cancel</button>
             </div>
           </div>
         ) : (
           <div className="sign-form__actions" style={{ marginTop: '0.75rem' }}>
-            <button type="button" className="btn btn--success btn--sm" onClick={openAdd}>+ Add members</button>
+            <button type="button" className="btn btn--sm btn--primary" onClick={openAdd}>Add members</button>
           </div>
         )
       )}
@@ -428,7 +428,7 @@ function ContentTab({
                     <div className="cf-field__actions">
                       <button type="button" className="btn btn--xs" disabled={busy}
                         onClick={() => void run(() => addGroupItems(group.groupId, [{ itemType: i.itemType, id: i.id }], token))}>
-                        + Add
+                        Add
                       </button>
                     </div>
                   </li>
@@ -436,13 +436,13 @@ function ContentTab({
               </ul>
             )}
             <div className="sign-form__actions">
-              <button type="button" className="btn btn--ghost btn--sm" onClick={() => setAdding(false)}>Done</button>
-              <button type="button" className="btn btn--danger btn--sm" onClick={() => setAdding(false)}>Cancel</button>
+              <button type="button" className="btn btn--sm" onClick={() => setAdding(false)}>Done</button>
+              <button type="button" className="btn btn--sm btn--ghost" onClick={() => setAdding(false)}>Cancel</button>
             </div>
           </div>
         ) : (
           <div className="sign-form__actions" style={{ marginTop: '0.75rem' }}>
-            <button type="button" className="btn btn--success btn--sm" onClick={openAdd}>+ Add items</button>
+            <button type="button" className="btn btn--sm btn--primary" onClick={openAdd}>Add items</button>
           </div>
         )
       )}

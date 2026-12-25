@@ -12,6 +12,7 @@ import { ApiError, makeSlotApi, uploadFeatureAttachment, editOpsOf } from '@/lib
 import type { MyLayer, SlotProperties, SlotUpdate } from '@/lib/api'
 import SlotForm from '@/features/map/SlotForm'
 import useConfirm from '@/components/useConfirm'
+import Dialog from '@/components/Dialog'
 
 export interface RowFormDialogProps {
   layer: MyLayer
@@ -32,6 +33,7 @@ export default function RowFormDialog({
   const api = useMemo(() => makeSlotApi(layer.id), [layer.id])
   const { confirm, confirmDialog } = useConfirm()
   const [busy, setBusy] = useState(false)
+  const [dirty, setDirty] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const mode = editing ? 'edit' : 'create'
@@ -65,6 +67,7 @@ export default function RowFormDialog({
         }
       }
       onSaved() // the row is saved — refresh the grid even if an attachment upload failed
+      setDirty(false) // and nothing typed here is left unsaved: closing now loses nothing
       if (failed) {
         setError(`Saved. Couldn't upload: ${failed} — check the file type/size and Save again.`)
         setBusy(false)
@@ -118,41 +121,35 @@ export default function RowFormDialog({
   }
 
   return (
-    <div className="modal__backdrop" role="presentation" onClick={onClose}>
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={mode === 'create' ? 'Add row' : 'Edit row'}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <SlotForm
-          mode={mode}
-          initial={initial}
-          busy={busy}
-          error={error}
-          onSubmit={(attrs, attachments) => void submit(attrs, attachments)}
-          onCancel={onClose}
-          extraAction={
-            editing && editOpsOf(layer).delete ? ( // V109: Delete row follows the Delete-features flag
-              <button
-                type="button"
-                className="btn btn--sm btn--danger sign-form__actions-lead"
-                onClick={() => remove()}
-                disabled={busy}
-              >
-                Delete row
-              </button>
-            ) : undefined
-          }
-          layerId={layer.id}
-          accessToken={accessToken}
-          noun="row"
-          editViaAdmin={layer.editViaAdmin}
-          attachmentsEnabled={layer.attachmentsEnabled}
-        />
-        {confirmDialog}
-      </div>
-    </div>
+    <Dialog title={mode === 'create' ? 'New row' : 'Edit row'} onClose={onClose} busy={busy} dirty={dirty}>
+      <SlotForm
+        mode={mode}
+        initial={initial}
+        busy={busy}
+        error={error}
+        onSubmit={(attrs, attachments) => void submit(attrs, attachments)}
+        onCancel={onClose}
+        inDialog
+        onDirty={() => setDirty(true)}
+        extraAction={
+          editing && editOpsOf(layer).delete ? ( // V109: Delete row follows the Delete-features flag
+            <button
+              type="button"
+              className="btn btn--danger"
+              onClick={() => remove()}
+              disabled={busy}
+            >
+              Delete row
+            </button>
+          ) : undefined
+        }
+        layerId={layer.id}
+        accessToken={accessToken}
+        noun="row"
+        editViaAdmin={layer.editViaAdmin}
+        attachmentsEnabled={layer.attachmentsEnabled}
+      />
+      {confirmDialog}
+    </Dialog>
   )
 }

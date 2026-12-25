@@ -7,7 +7,7 @@
  * floating panels. The embed renders no header bar at all (ruled 2026-08-25).
  */
 
-import type { ReactNode } from 'react'
+import type { ReactNode, RefObject } from 'react'
 
 export default function MapHeaderBar({
   title,
@@ -21,6 +21,7 @@ export default function MapHeaderBar({
   packs,
   addOpen,
   onAddLayers,
+  addLayersRef,
   sketchOpen,
   onSketch,
   exportOpen,
@@ -49,6 +50,8 @@ export default function MapHeaderBar({
   packs?: ReactNode
   addOpen: boolean
   onAddLayers: () => void
+  /** The Add layers button itself, for the page to give the keyboard to when the panel it opens closes itself. */
+  addLayersRef?: RefObject<HTMLButtonElement | null>
   sketchOpen: boolean
   onSketch: () => void
   exportOpen: boolean
@@ -82,7 +85,8 @@ export default function MapHeaderBar({
       <div className="map-header__actions">
         <button
           type="button"
-          className={`btn btn--sm btn--secondary${addOpen ? ' is-active' : ''}`}
+          ref={addLayersRef}
+          className={`btn btn--sm${addOpen ? ' is-active' : ''}`}
           aria-pressed={addOpen}
           onClick={onAddLayers}
         >
@@ -126,7 +130,7 @@ export default function MapHeaderBar({
       {canSave && (
         <button
           type="button"
-          className="btn btn--sm"
+          className="btn btn--sm btn--primary"
           disabled={saveDisabled}
           title={saveTitle}
           onClick={onSave}

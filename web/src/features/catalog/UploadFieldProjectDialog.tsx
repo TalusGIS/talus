@@ -1,7 +1,8 @@
 import { type ChangeEvent, useEffect, useState } from 'react'
 
 import { ApiError, uploadFieldProject } from '@/lib/api'
-import CloseButton from '@/components/CloseButton'
+import FilePicker from '@/components/FilePicker'
+import Dialog, { DialogActions, DialogError } from '@/components/Dialog'
 
 interface UploadFieldProjectDialogProps {
   open: boolean
@@ -75,75 +76,63 @@ export default function UploadFieldProjectDialog({
   }
 
   return (
-    <div className="modal__backdrop" role="presentation" onClick={onClose}>
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Upload field project"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal__header">
-          <h2 className="modal__title">Upload field project</h2>
-          <CloseButton onClick={onClose} />
-        </div>
+    <Dialog
+      title="Upload field project"
+      onClose={onClose}
+      busy={busy}
+      dirty={file !== null || title.trim() !== '' || description.trim() !== ''}
+    >
+      {/* ① Type — a fixed fact: a phone-bound QField project, stored as-is, never opened here. */}
+      <section className="modal__section">
+        <h3 className="modal__section-title">Type</h3>
+        <p className="modal__muted">Field project · a QGIS/QField project file (.qgz)</p>
+      </section>
 
-        {/* ① Type — a fixed fact: a phone-bound QField project, stored as-is, never opened here. */}
-        <section className="modal__section">
-          <h3 className="modal__section-title">Type</h3>
-          <p className="modal__muted">Field project · a QGIS/QField project file (.qgz)</p>
-        </section>
+      {/* ② File */}
+      <section className="modal__section">
+        <h3 className="modal__section-title">File</h3>
+        <FilePicker accept=".qgz" onChange={onPickFile} ariaLabel="field project file" />
+        {touched && fileMissing && <p className="modal__field-error">Choose a .qgz file to upload</p>}
+        <p className="modal__muted">
+          Export from QGIS as a single .qgz. Talus stores and shares it exactly as uploaded —
+          projects are never opened or edited here. To change one: download, edit in QGIS,
+          upload the replacement. If the project embeds an access token, treat it like a
+          credential: share narrowly, and revoke the token when the project retires.
+        </p>
+      </section>
 
-        {/* ② File */}
-        <section className="modal__section">
-          <h3 className="modal__section-title">File</h3>
-          <input type="file" accept=".qgz" onChange={onPickFile} />
-          {file && <p className="modal__muted">{file.name} · {(file.size / (1024 * 1024)).toFixed(1)} MB</p>}
-          {touched && fileMissing && <p className="modal__field-error">Choose a .qgz file to upload</p>}
-          <p className="modal__muted">
-            Export from QGIS as a single .qgz. Talus stores and shares it exactly as uploaded —
-            projects are never opened or edited here. To change one: download, edit in QGIS,
-            upload the replacement. If the project embeds an access token, treat it like a
-            credential: share narrowly, and revoke the token when the project retires.
-          </p>
-        </section>
+      {/* ③ Details */}
+      <section className="modal__section">
+        <h3 className="modal__section-title">Details</h3>
+        <label className="sign-form__field">
+          <span>Title *</span>
+          <input
+            type="text"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            onBlur={() => setTouched(true)}
+          />
+        </label>
+        {touched && nameMissing && <p className="modal__field-error">Title is required</p>}
 
-        {/* ③ Details */}
-        <section className="modal__section">
-          <h3 className="modal__section-title">Details</h3>
-          <label className="sign-form__field">
-            <span>Title *</span>
-            <input
-              type="text"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              onBlur={() => setTouched(true)}
-            />
-          </label>
-          {touched && nameMissing && <p className="modal__field-error">Title is required</p>}
+        <label className="sign-form__field">
+          <span>Description</span>
+          <input type="text" value={description} onChange={(e) => setDescription(e.target.value)} />
+        </label>
+      </section>
 
-          <label className="sign-form__field">
-            <span>Description</span>
-            <input type="text" value={description} onChange={(e) => setDescription(e.target.value)} />
-          </label>
-        </section>
+      <DialogError>{error}</DialogError>
 
-        {error !== null && <p className="sign-form__error">{error}</p>}
-
-        <div className="sign-form__actions">
-          <button type="button" className="btn btn--sm" onClick={onClose} disabled={busy}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="btn btn--sm"
-            onClick={() => void submit()}
-            disabled={busy || nameMissing || fileMissing}
-          >
-            {busy ? 'Uploading…' : 'Upload'}
-          </button>
-        </div>
-      </div>
-    </div>
+      <DialogActions>
+        <button
+          type="button"
+          className="btn btn--primary"
+          onClick={() => void submit()}
+          disabled={busy || nameMissing || fileMissing}
+        >
+          {busy ? 'Uploading…' : 'Upload'}
+        </button>
+      </DialogActions>
+    </Dialog>
   )
 }

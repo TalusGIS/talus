@@ -4,9 +4,9 @@ import { ApiError, calcFeatures, searchSpatialRefs } from '@/lib/api'
 import type { CalcOp, DomainValue, FeatureCalcPayload, LayerColumn, MyLayer, SpatialRef } from '@/lib/api'
 
 import { colLabel } from './format'
-import CloseButton from '@/components/CloseButton'
 import { formTimeToSend } from '@/lib/localTime'
 import { tooLongToKeep } from '@/features/map/slotFormChecks'
+import Dialog, { DialogActions } from '@/components/Dialog'
 
 /**
  * Calculate — the Pro "Calculate Geometry Attributes" analog (decision-geometry-calc.md), fenced
@@ -205,158 +205,152 @@ export default function CalculateDialog({
   }
 
   return (
-    <div className="modal__backdrop" role="presentation" onClick={onClose}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label="Calculate field" onClick={(e) => e.stopPropagation()}>
-        <div className="modal__header">
-          <h2 className="modal__title">Calculate</h2>
-          <CloseButton onClick={onClose} />
-        </div>
+    <Dialog
+      title="Calculate"
+      onClose={onClose}
+      busy={busy}
+      dirty={done === null && (targetField !== '' || valueText !== '')}
+      cancelLabel={done !== null ? 'Close' : 'Cancel'}
+    >
+      {columns.every((c) => !c.props) ? (
+        <p className="modal__muted" style={{ marginTop: 0 }}>
+          This layer has no fields to calculate into yet — define fields under Manage → Fields first.
+        </p>
+      ) : (
+        <>
+          <label className="sign-form__field">
+            <span>Calculation</span>
+            <select value={op} onChange={(e) => { setOp(e.target.value as CalcOp); setTargetField(''); setUnit(''); setValueText(''); setClearValue(false); touch() }}>
+              {ops.map((o) => (
+                <option key={o.op} value={o.op}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </label>
 
-        {columns.every((c) => !c.props) ? (
-          <p className="modal__muted" style={{ marginTop: 0 }}>
-            This layer has no fields to calculate into yet — define fields under Manage → Fields first.
-          </p>
-        ) : (
-          <>
-            <label className="sign-form__field">
-              <span>Calculation</span>
-              <select value={op} onChange={(e) => { setOp(e.target.value as CalcOp); setTargetField(''); setUnit(''); setValueText(''); setClearValue(false); touch() }}>
-                {ops.map((o) => (
-                  <option key={o.op} value={o.op}>
-                    {o.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="sign-form__field">
-              <span>Into field {geometryOp && <span className="modal__muted">(number fields)</span>}</span>
-              <select value={targetField} onChange={(e) => { setTargetField(e.target.value); setValueText(''); setClearValue(false); touch() }}>
-                <option value="">Choose a field…</option>
-                {targets.map((c) => (
-                  <option key={c.name} value={c.name}>
-                    {colLabel(c)}
-                  </option>
-                ))}
-              </select>
-              {targets.length === 0 && (
-                <span className="modal__muted" style={{ fontSize: '0.85em' }}>
-                  No {geometryOp ? 'number ' : ''}fields on this layer — define one under Manage → Fields.
-                </span>
-              )}
-            </label>
-
-            {(op === 'length' || op === 'perimeter' || op === 'area') && (
-              <label className="sign-form__field">
-                <span>Unit <span className="modal__muted">(geodesic — measured on the ellipsoid)</span></span>
-                <select value={unit} onChange={(e) => { setUnit(e.target.value); touch() }}>
-                  <option value="">Choose a unit…</option>
-                  {units.map((u) => (
-                    <option key={u.code} value={u.code}>
-                      {u.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+          <label className="sign-form__field">
+            <span>Into field {geometryOp && <span className="modal__muted">(number fields)</span>}</span>
+            <select value={targetField} onChange={(e) => { setTargetField(e.target.value); setValueText(''); setClearValue(false); touch() }}>
+              <option value="">Choose a field…</option>
+              {targets.map((c) => (
+                <option key={c.name} value={c.name}>
+                  {colLabel(c)}
+                </option>
+              ))}
+            </select>
+            {targets.length === 0 && (
+              <span className="modal__muted" style={{ fontSize: '0.85em' }}>
+                No {geometryOp ? 'number ' : ''}fields on this layer — define one under Manage → Fields.
+              </span>
             )}
+          </label>
 
-            {(op === 'x' || op === 'y') && (
-              <div className="sign-form__field">
-                <span>Coordinate system</span>
-                <div style={{ fontSize: '0.9em' }}>
-                  {srid == null ? (
-                    <>Layer’s working CRS <span className="modal__muted">(EPSG:{layer.workingSrid ?? 4326})</span></>
-                  ) : (
-                    <>
-                      {sridName} <span className="modal__muted">(EPSG:{srid})</span>{' '}
-                      <button
-                        type="button"
-                        style={{ fontSize: '0.85em' }}
-                        onClick={() => { setSrid(null); setSridName(''); setCrsQuery(''); setCrsResults([]); touch() }}
-                      >
-                        × use working CRS
-                      </button>
-                    </>
-                  )}
-                </div>
-                <input
-                  type="text"
-                  placeholder="Search CRS (e.g. State Plane, UTM, 3857)"
-                  value={crsQuery}
-                  onChange={(e) => void runCrsSearch(e.target.value)}
-                />
-                {crsResults.length > 0 && (
-                  <ul style={{ listStyle: 'none', margin: '0.25rem 0 0', padding: 0, maxHeight: '8rem', overflow: 'auto' }}>
-                    {crsResults.map((r) => (
-                      <li key={r.srid}>
-                        <button
-                          type="button"
-                          style={{ width: '100%', textAlign: 'left', fontSize: '0.85em' }}
-                          onClick={() => { setSrid(r.srid); setSridName(r.name); setCrsQuery(''); setCrsResults([]); touch() }}
-                        >
-                          {r.name} <span className="modal__muted">(EPSG:{r.srid})</span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
+          {(op === 'length' || op === 'perimeter' || op === 'area') && (
+            <label className="sign-form__field">
+              <span>Unit <span className="modal__muted">(geodesic — measured on the ellipsoid)</span></span>
+              <select value={unit} onChange={(e) => { setUnit(e.target.value); touch() }}>
+                <option value="">Choose a unit…</option>
+                {units.map((u) => (
+                  <option key={u.code} value={u.code}>
+                    {u.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          {(op === 'x' || op === 'y') && (
+            <div className="sign-form__field">
+              <span>Coordinate system</span>
+              <div style={{ fontSize: '0.9em' }}>
+                {srid == null ? (
+                  <>Layer’s working CRS <span className="modal__muted">(EPSG:{layer.workingSrid ?? 4326})</span></>
+                ) : (
+                  <>
+                    {sridName} <span className="modal__muted">(EPSG:{srid})</span>{' '}
+                    <button
+                      type="button"
+                      style={{ fontSize: '0.85em' }}
+                      onClick={() => { setSrid(null); setSridName(''); setCrsQuery(''); setCrsResults([]); touch() }}
+                    >
+                      × use working CRS
+                    </button>
+                  </>
                 )}
               </div>
-            )}
-
-            {op === 'set' && targetField && (
-              <div className="sign-form__field">
-                <span>Value</span>
-                {valueInput()}
-                {valueError !== null && <span className="modal__field-error">{valueError}</span>}
-                <label style={{ fontSize: '0.85em', fontWeight: 'normal' }}>
-                  <input type="checkbox" checked={clearValue} onChange={(e) => { setClearValue(e.target.checked); touch() }} /> Clear
-                  the field (set to empty)
-                </label>
-              </div>
-            )}
-
-            <p className="modal__muted" style={{ fontSize: '0.9em' }}>
-              Applies to <strong>{scopeLabel}</strong>.
-            </p>
-
-            {busy && <p className="modal__muted">Working…</p>}
-            {error && <p className="sign-form__error">{error}</p>}
-            {done !== null ? (
-              <p style={{ color: 'var(--success-600)', fontWeight: 600 }}>
-                Updated {done.toLocaleString()} row{done === 1 ? '' : 's'}.
-              </p>
-            ) : (
-              preview !== null && (
-                <p>
-                  <strong>{preview.toLocaleString()}</strong> row{preview === 1 ? '' : 's'} will be updated.
-                </p>
-              )
-            )}
-
-            <div className="sign-form__actions">
-              <button type="button" className="btn btn--sm" onClick={onClose} disabled={busy}>
-                {done !== null ? 'Close' : 'Cancel'}
-              </button>
-              {done === null && (
-                <>
-                  <button type="button" className="btn btn--sm" onClick={() => void run(false)} disabled={busy || !paramsReady()}>
-                    Preview count
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn--sm"
-                    onClick={() => void run(true)}
-                    disabled={busy || preview === null || preview === 0}
-                    title={preview === null ? 'Preview first' : undefined}
-                  >
-                    Apply{preview ? ` to ${preview.toLocaleString()} rows` : ''}
-                  </button>
-                </>
+              <input
+                type="text"
+                placeholder="Search CRS (e.g. State Plane, UTM, 3857)"
+                value={crsQuery}
+                onChange={(e) => void runCrsSearch(e.target.value)}
+              />
+              {crsResults.length > 0 && (
+                <ul style={{ listStyle: 'none', margin: '0.25rem 0 0', padding: 0, maxHeight: '8rem', overflow: 'auto' }}>
+                  {crsResults.map((r) => (
+                    <li key={r.srid}>
+                      <button
+                        type="button"
+                        style={{ width: '100%', textAlign: 'left', fontSize: '0.85em' }}
+                        onClick={() => { setSrid(r.srid); setSridName(r.name); setCrsQuery(''); setCrsResults([]); touch() }}
+                      >
+                        {r.name} <span className="modal__muted">(EPSG:{r.srid})</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
               )}
             </div>
-          </>
-        )}
-      </div>
-    </div>
+          )}
+
+          {op === 'set' && targetField && (
+            <div className="sign-form__field">
+              <span>Value</span>
+              {valueInput()}
+              {valueError !== null && <span className="modal__field-error">{valueError}</span>}
+              <label style={{ fontSize: '0.85em', fontWeight: 'normal' }}>
+                <input type="checkbox" checked={clearValue} onChange={(e) => { setClearValue(e.target.checked); touch() }} /> Clear
+                the field (set to empty)
+              </label>
+            </div>
+          )}
+
+          <p className="modal__muted" style={{ fontSize: '0.9em' }}>
+            Applies to <strong>{scopeLabel}</strong>.
+          </p>
+
+          {busy && <p className="modal__muted">Working…</p>}
+          {error && <p className="sign-form__error">{error}</p>}
+          {done !== null ? (
+            <p style={{ color: 'var(--success-600)', fontWeight: 600 }}>
+              Updated {done.toLocaleString()} row{done === 1 ? '' : 's'}.
+            </p>
+          ) : (
+            preview !== null && (
+              <p>
+                <strong>{preview.toLocaleString()}</strong> row{preview === 1 ? '' : 's'} will be updated.
+              </p>
+            )
+          )}
+
+          {done === null && (
+            <DialogActions>
+              <button type="button" className="btn" onClick={() => void run(false)} disabled={busy || !paramsReady()}>
+                Preview count
+              </button>
+              <button
+                type="button"
+                className="btn btn--primary"
+                onClick={() => void run(true)}
+                disabled={busy || preview === null || preview === 0}
+                title={preview === null ? 'Preview first' : undefined}
+              >
+                Apply{preview ? ` to ${preview.toLocaleString()} rows` : ''}
+              </button>
+            </DialogActions>
+          )}
+        </>
+      )}
+    </Dialog>
   )
 }

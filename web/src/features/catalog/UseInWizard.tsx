@@ -15,15 +15,16 @@ import {
 import { MintTokenModal } from '@/features/profile/AccessTokens'
 import { ProServerDialogNote } from '@/features/catalog/ProServerDialogNote'
 import { buildProOgcFile, buildQgisConnectionsXml, downloadTextFile } from '@/lib/connectionFiles'
-import CloseButton from '@/components/CloseButton'
+import Dialog from '@/components/Dialog'
 import useAdvertisedBase from '@/components/useAdvertisedBase'
 import Caret from '@/components/Caret'
 
+import UseInChoices, { type UseInGoal } from './UseInChoices'
+
 /**
- * The "Use in…" wizard (Interop I-1 frontend, decision-desktop-interop-i1-frontend.md §2) — the
- * coherence layer made visible, reshaped 2026-07-05 into the CreateLayerWizard
- * paged pattern: intro (the two-step model, same voice as the Profile page) → goal → recipe, with
- * the Cancel · Back · Next · Finish button bar.
+ * "Use in…" for a layer or a table (Interop I-1 frontend, decision-desktop-interop-i1-frontend.md §2) —
+ * the coherence layer made visible. It opens on the ways there are (UseInChoices); a way chosen shows
+ * its recipe in the same place.
  *
  * Recipe philosophy after the review: the CONNECTION FILE is the default workflow (token, file,
  * done); the server URL is a deployment fact, not a user input — it appears only inside the
@@ -33,25 +34,20 @@ import Caret from '@/components/Caret'
  * desktop client; `/ogc` (PUBLIC) for anonymous/harvester/script. URLs derive from the admin-set
  * advertised base (V063) with the SPA's API base as fallback.
  *
- * `UseInContent` is the embeddable body (the Manage dialog's "Use in…" tab); `UseInWizard` wraps
- * it in the house modal for the catalog-row entry point.
+ * `UseInContent` is the body, drawn as a section of Manage; `UseInWizard` draws the same body in a
+ * dialog of its own, for the Catalog row's button, which a person who cannot manage the layer has too.
  */
 
 type Goal = 'pro' | 'qgis' | 'edit-pro' | 'edit-qgis' | 'script' | 'download'
-type Page = 'intro' | 'goals' | 'recipe'
 
-const GOALS: Array<{
-  id: Goal
-  label: string
-  hint: string
-  soon?: string
-}> = [
-  { id: 'pro', label: 'View / analyze in ArcGIS Pro', hint: 'live read-only layer over the network' },
-  { id: 'qgis', label: 'View / analyze in QGIS', hint: 'live read-only layer over the network' },
-  { id: 'edit-pro', label: 'Edit in ArcGIS Pro', hint: 'live editing — paste one link (I-3)' },
-  { id: 'edit-qgis', label: 'Edit in QGIS', hint: 'live editing — paste one link (I-3)' },
-  { id: 'script', label: 'Use in a script or web app', hint: 'OGC API — Features, plain JSON' },
-  { id: 'download', label: 'Download a copy', hint: 'GeoPackage · GeoJSON · CSV' },
+// eslint-disable-next-line react-refresh/only-export-components -- the words of the choices, kept with what they lead to
+export const LAYER_GOALS: UseInGoal<Goal>[] = [
+  { id: 'pro', label: 'View in ArcGIS Pro', hint: 'A live layer, read-only' },
+  { id: 'qgis', label: 'View in QGIS', hint: 'A live layer, read-only' },
+  { id: 'edit-pro', label: 'Edit in ArcGIS Pro', hint: 'Live editing; paste one link' },
+  { id: 'edit-qgis', label: 'Edit in QGIS', hint: 'Live editing; paste one link' },
+  { id: 'script', label: 'Use in a script or web app', hint: 'OGC API Features, as JSON' },
+  { id: 'download', label: 'Download a copy', hint: 'GeoPackage, GeoJSON or CSV' },
 ]
 
 /** A collapsed detail section — the wizard's "if you need it, it's here" affordance. */
@@ -322,18 +318,14 @@ export function UseInContent({
   layer,
   accessToken,
   isTable,
-  onClose,
 }: {
   layer: MyLayer
   accessToken: string
-  /** geomType 'none': tables have no OGC story in v1 — desktop goals render gated. */
+  /** geomType 'none': tables have no OGC story in v1 — the desktop ways are shown and not offered. */
   isTable: boolean
-  /** Cancel/Finish target — the wizard modal's close (or the Manage dialog's, when embedded). */
-  onClose: () => void
 }) {
-  const [page, setPage] = useState<Page>('intro')
   const [goal, setGoal] = useState<Goal | null>(null)
-  const { base, unset, notice } = useAdvertisedBase(accessToken)
+  const { base, notice, unsetNote } = useAdvertisedBase(accessToken)
   // Editing flag: readable only by owner/admin — best-effort, null = unknown (gate not shown).
   const [editingOn, setEditingOn] = useState<boolean | null>(null)
   // Attachments flag: view-gated via /columns (any viewer) — drives the QGIS attachments step
@@ -374,68 +366,38 @@ export function UseInContent({
   // there". The per-layer link is for pasting one item; this is for connecting the computer once.
   const esriCatalogUrl = `${base}/api/v1/esri-auth/rest/services`
 
+  const noun = isTable ? 'table' : 'layer'
+  // A table is not served to desktop apps yet: those ways are listed, with the reason, and not offered.
+  const goals = LAYER_GOALS.map((g) =>
+    isTable && g.id !== 'download' ? { ...g, unavailable: 'Not for tables yet: download a copy' } : g,
+  )
+
   return (
     <>
       {notice}
-      {page === 'intro' && (
-        <section className="modal__section">
-          <p>
-            Connecting a desktop GIS (ArcGIS Pro, QGIS) takes two steps, once per computer:{' '}
-            <strong>1</strong> — create an access token (your app password), <strong>2</strong> —
-            download and import the connection file, then sign in with the token when the app
-            asks.
-          </p>
-          <p className="modal__muted">
-            After that, every layer you can view — including this one — is simply there in the
-            app, and layers shared to you later appear on their own. Click Next to pick what you
-            want to do with “{layer.displayName ?? layer.id}”.
-          </p>
-          {unset && (
-            <p className="modal__muted">
-              Connection URLs currently use this portal’s API address. An administrator can set
-              the organization’s advertised base URL under Admin → Connections so they always show an
-              address other machines can reach.
+      {unsetNote}
+      <UseInChoices
+        lead="Connect a desktop app once, and every layer you can view is there."
+        how={
+          <>
+            <p>
+              Connecting a desktop GIS (ArcGIS Pro, QGIS) takes two steps, once per computer:{' '}
+              <strong>1</strong> — create an access token (your app password), <strong>2</strong> —
+              download and import the connection file, then sign in with the token when the app
+              asks.
             </p>
-          )}
-        </section>
-      )}
-
-      {page === 'goals' && (
-        <section className="modal__section">
-          <h3 className="modal__section-title">I want to…</h3>
-          <div className="use-in__goals">
-            {GOALS.map((g) => {
-              const gated = isTable && g.id !== 'download'
-              return (
-                <button
-                  key={g.id}
-                  type="button"
-                  className="use-in__goal"
-                  disabled={!!g.soon || gated}
-                  title={
-                    g.soon
-                      ? 'Coming in a future release'
-                      : gated
-                        ? 'Tables aren’t served over OGC yet — download a copy instead'
-                        : undefined
-                  }
-                  onClick={() => {
-                    setGoal(g.id as Goal)
-                    setPage('recipe')
-                  }}
-                >
-                  <span className="use-in__goal-label">{g.label}</span>
-                  <span className="modal__muted">{g.hint}</span>
-                  {g.soon && <span className="sa-badge sa-badge--off">Soon</span>}
-                </button>
-              )
-            })}
-          </div>
-        </section>
-      )}
-
-      {page === 'recipe' &&
-        (goal === 'download' ? (
+            <p>
+              After that, every layer you can view — including this one — is simply there in the
+              app, and layers shared to you later appear on their own.
+            </p>
+          </>
+        }
+        goals={goals}
+        goal={goal}
+        onGoal={setGoal}
+        backLabel={`All ways to use this ${noun}`}
+      >
+        {goal === 'download' ? (
           <DownloadRecipe layer={layer} accessToken={accessToken} isTable={isTable} />
         ) : goal === 'script' ? (
           <ScriptRecipe layer={layer} publicDoor={publicDoor} authDoor={authDoor} />
@@ -463,37 +425,8 @@ export function UseInContent({
             myTokens={myTokens}
             editingOn={editingOn}
           />
-        ) : null)}
-
-      {/* Button bar (00-shared-conventions §3): Cancel = neutral ghost, Back =
-          secondary, Next/Finish = primary brand. Red is reserved for destructive
-          actions only (Delete/Revoke), so Cancel is no longer danger-red and
-          Finish is no longer a bespoke green — both now ride the DS button system. */}
-      <div className="sign-form__actions wizard__actions">
-        <button type="button" className="btn btn--sm btn--ghost" onClick={onClose}>
-          Cancel
-        </button>
-        <span className="wizard__actions-spacer" />
-        {page !== 'intro' && (
-          <button
-            type="button"
-            className="btn btn--sm btn--secondary"
-            onClick={() => setPage(page === 'recipe' ? 'goals' : 'intro')}
-          >
-            Back
-          </button>
-        )}
-        {page === 'intro' && (
-          <button type="button" className="btn btn--sm" onClick={() => setPage('goals')}>
-            Next
-          </button>
-        )}
-        {page === 'recipe' && (
-          <button type="button" className="btn btn--sm" onClick={onClose}>
-            Finish
-          </button>
-        )}
-      </div>
+        ) : null}
+      </UseInChoices>
     </>
   )
 }
@@ -1111,25 +1044,8 @@ export default function UseInWizard({
   onClose: () => void
 }) {
   return (
-    <div className="modal__backdrop" role="presentation" onClick={onClose}>
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Use this layer in desktop apps and scripts"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal__header">
-          <h2 className="modal__title">Use “{layer.displayName ?? layer.id}” in…</h2>
-          <CloseButton onClick={onClose} />
-        </div>
-        <UseInContent
-          layer={layer}
-          accessToken={accessToken}
-          isTable={layer.geomType === 'none'}
-          onClose={onClose}
-        />
-      </div>
-    </div>
+    <Dialog title={<>Use “{layer.displayName ?? layer.id}” in…</>} size="md" cancelLabel="Close" onClose={onClose}>
+      <UseInContent layer={layer} accessToken={accessToken} isTable={layer.geomType === 'none'} />
+    </Dialog>
   )
 }

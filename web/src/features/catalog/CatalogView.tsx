@@ -1,5 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
-import { ArrowDown, ArrowUp, Star } from 'lucide-react'
+import { Plus } from 'lucide-react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { useAuth } from 'react-oidc-context'
 
@@ -23,39 +23,41 @@ import {
   removeFavorite,
   USAGE_DISCLAIMER,
 } from '@/lib/api'
-import type { ExternalRefSummary, FieldProjectSummary, GeometryType, MyFieldProjects, MyLayer, MyRasters, MyWebMaps, RasterSummary, ShareLevel, UsageRef, WebMapSummary, WebSource } from '@/lib/api'
+import type { ExternalRef, ExternalRefSummary, FieldProjectSummary, GeometryType, MyFieldProjects, MyLayer, MyRasters, MyWebMaps, RasterSummary, ShareLevel, UsageRef, WebMapSummary, WebSource } from '@/lib/api'
 import { cardBadge } from '@/features/admin/webSourceText'
+import { withRefUpdate } from './refRow'
 import { useIsAdmin, useIsPublisher } from '@/lib/auth/roles'
 import { LatestRead } from '@/lib/latestRead'
 import { readFault } from '@/lib/readFault'
 import { EXT_KIND_LABEL } from '@/features/map/addFromUrl'
-import CreateLayerWizard, { type WizardGeometry } from '@/features/map/CreateLayerWizard'
-import NewTaskLayerDialog from '@/features/catalog/NewTaskLayerDialog'
-import ArcgisWebMapImportDialog from '@/features/catalog/ArcgisWebMapImportDialog'
-import XlsformImportDialog from '@/features/catalog/XlsformImportDialog'
+import CreateLayerWizard, { type LayerKind } from '@/features/map/CreateLayerWizard'
 import CreateExternalRefDialog from '@/features/catalog/CreateExternalRefDialog'
-import BatchGeocodeDialog from '@/features/catalog/BatchGeocodeDialog'
 import ManageMapDialog from '@/features/catalog/ManageMapDialog'
 import ManageExternalRefDialog from '@/features/catalog/ManageExternalRefDialog'
 import ManageLayerDialog from '@/features/catalog/ManageLayerDialog'
-import type { ManageTab } from '@/features/catalog/ManageTabs'
+import type { ManageSectionId } from '@/features/catalog/manageSections'
 import ManageFieldProjectDialog from '@/features/catalog/ManageFieldProjectDialog'
 import ManageRasterDialog from '@/features/catalog/ManageRasterDialog'
 import FieldProjectImportDialog from '@/features/catalog/FieldProjectImportDialog'
 import UploadFieldProjectDialog from '@/features/catalog/UploadFieldProjectDialog'
-import ImportDataDialog from '@/features/catalog/ImportDataDialog'
+import ImportWizard, { type ImportSource } from '@/features/catalog/ImportWizard'
 import DatabaseSourcesView from '@/features/admin/DatabaseSourcesView'
 import { usePaidCatalogFacets } from '@paid'
 import UploadRasterDialog from '@/features/catalog/UploadRasterDialog'
 import UseInWizard from '@/features/catalog/UseInWizard'
 import RasterUseInWizard from '@/features/catalog/RasterUseInWizard'
 
-import { FieldProjectIcon, GeometryIcon, GlobeIcon, GroupIcon, MapIcon, OrgIcon, PersonIcon, PlugIcon, ReferenceIcon } from './ItemTypeIcons'
+import { FieldProjectIcon, GeometryIcon, MapIcon, ReferenceIcon } from './ItemTypeIcons'
 import RasterThumb from './RasterThumb'
 import LayerDataView from './LayerDataView'
 import CloseButton from '@/components/CloseButton'
 import ReadFailed from '@/components/ReadFailed'
 import useConfirm from '@/components/useConfirm'
+import EmptyState from '@/components/EmptyState'
+import PageHeader from '@/components/PageHeader'
+import CatalogRow from './CatalogRow'
+import CatalogToolbar from './CatalogToolbar'
+import { SHARE_LABEL, emptyParts, filterAndSort, type Scope, type ShareFilter } from './catalogFilters'
 
 /**
  * The catalog — Talus's item-browsing surface (the concept ArcGIS calls "Content"). Lists the
@@ -69,16 +71,6 @@ import useConfirm from '@/components/useConfirm'
  * on mount), so a link can land the catalog pre-scoped — e.g. Home's "owned by you" → /catalog?scope=owned.
  */
 
-/** The three scope buckets. "shared" = viewable but not owned (every returned layer is
- * viewable, so it's exactly the complement of owner). */
-type Scope = 'all' | 'owned' | 'shared'
-
-const SCOPES: { key: Scope; label: string }[] = [
-  { key: 'all', label: 'All' },
-  { key: 'owned', label: 'Owned by me' },
-  { key: 'shared', label: 'Shared with me' },
-]
-
 function inScope(layer: MyLayer, scope: Scope): boolean {
   if (scope === 'owned') return layer.owner
   // "Shared with me" = a genuine share. For a regular caller this == !owner; for an admin, layers visible
@@ -86,42 +78,6 @@ function inScope(layer: MyLayer, scope: Scope): boolean {
   // to !owner when the flag is absent (older payloads).
   if (scope === 'shared') return layer.sharedWithMe ?? !layer.owner
   return true
-}
-
-/** Share-status labels — the tooltip/aria text behind each share-status icon (Talus 36; was the
- * text-pill label pre-T36). 'owner' = private. Also feeds the share-filter empty-state copy. */
-const SHARE_LABEL: Record<string, string> = {
-  owner: 'Owner',
-  organization: 'Organization',
-  groups: 'Groups',
-  public: 'Public',
-}
-
-/** Share level → glyph (Talus 36). Precedence is computed server-side (broadest tier wins), so this
- * is a straight 1:1 map: private→person, groups→people, org→building, public→globe. */
-const SHARE_GLYPH: Record<ShareLevel, (p: { className?: string }) => ReactNode> = {
-  owner: PersonIcon,
-  groups: GroupIcon,
-  organization: OrgIcon,
-  public: GlobeIcon,
-}
-
-/** The at-a-glance share-status icon for a catalog row (Talus 36, replacing the text pill). The
- * glyph is decorative; the meaning rides on the labeled span (title tooltip + aria-label) so it's
- * legible on hover and to screen readers. Public is tinted amber (the notable state). */
-function ShareStatusIcon({ level }: { level: ShareLevel }) {
-  const Glyph = SHARE_GLYPH[level]
-  const label = SHARE_LABEL[level]
-  return (
-    <span
-      className={`catalog__share-icon catalog__share-icon--${level}`}
-      role="img"
-      aria-label={`Sharing: ${label}`}
-      title={label}
-    >
-      <Glyph />
-    </span>
-  )
 }
 
 /** The layer type icon — a by-geometry glyph (point / line / polygon) so the row reads its shape at a
@@ -152,219 +108,14 @@ function LayerTypeIcon({
   return <GeometryIcon geomType={geomType} className="catalog__type-icon" />
 }
 
-/** The share-status filter (Talus 24): 'all' or one specific share level. Shared across both lists. */
-type ShareFilter = 'all' | ShareLevel
-
-/** Does an item's share level satisfy the active share-status filter? A null/absent level (an
- * OpenFGA hiccup that left shareLevel unset) matches ONLY 'all'. */
-function matchesShare(level: ShareLevel | null | undefined, filter: ShareFilter): boolean {
-  return filter === 'all' || level === filter
-}
-
-/** Apply the shared catalog filters (★ favorites, share-status, name search) and the Modified sort
- * to a list of catalog rows. Both MyLayer and WebMapSummary carry `favorite`, `shareLevel`, and
- * `updated_at`, so one helper serves both lists. `updated_at` is ISO-8601, which sorts correctly
- * lexically, so the raw strings compare directly (no Date parsing). The search is the same
- * case-insensitive name substring match as the map's Add Layers panel; each list passes its own
- * `name` accessor since the display-name field differs per item type. Returns a NEW array — never
- * mutates the input. */
-function filterAndSort<T extends { favorite?: boolean; shareLevel?: ShareLevel | null; updated_at: string }>(
-  items: T[],
-  favoritesOnly: boolean,
-  shareFilter: ShareFilter,
-  sortDesc: boolean,
-  query: string,
-  name: (it: T) => string,
-): T[] {
-  return items
-    .filter(
-      (it) =>
-        (!favoritesOnly || it.favorite) &&
-        matchesShare(it.shareLevel, shareFilter) &&
-        (!query || name(it).toLowerCase().includes(query)),
-    )
-    .sort((a, b) =>
-      sortDesc ? b.updated_at.localeCompare(a.updated_at) : a.updated_at.localeCompare(b.updated_at),
-    )
-}
-
-/** The favorites + share-status + Modified-sort controls, shared by both lists so the affordances
- * are identical regardless of item type (Talus 24 c3). Scope/Map-scope stay per-list (they're
- * computed differently per type); these three are uniform concepts and share their state. */
-function SharedFilters({
-  favoritesOnly,
-  onFavoritesOnly,
-  shareFilter,
-  onShareFilter,
-  sortDesc,
-  onSortDesc,
-}: {
-  favoritesOnly: boolean
-  onFavoritesOnly: (v: boolean) => void
-  shareFilter: ShareFilter
-  onShareFilter: (v: ShareFilter) => void
-  sortDesc: boolean
-  onSortDesc: (v: boolean) => void
-}) {
-  return (
-    <>
-      <button
-        type="button"
-        className={`catalog__favtoggle${favoritesOnly ? ' catalog__favtoggle--active' : ''}`}
-        aria-pressed={favoritesOnly}
-        onClick={() => onFavoritesOnly(!favoritesOnly)}
-      >
-        <Star className="catalog__favstar" size={13} fill="currentColor" aria-hidden="true" /> Favorites
-      </button>
-
-      <label className="catalog__sharefilter">
-        <span className="catalog__sharefilter-label">Sharing</span>
-        <select
-          className="catalog__select"
-          value={shareFilter}
-          onChange={(e) => onShareFilter(e.target.value as ShareFilter)}
-        >
-          <option value="all">All</option>
-          <option value="owner">Owner</option>
-          <option value="organization">Organization</option>
-          <option value="groups">Groups</option>
-          <option value="public">Public</option>
-        </select>
-      </label>
-
-      <button
-        type="button"
-        className="catalog__sort"
-        aria-label={`Sort by modified date, ${sortDesc ? 'newest first' : 'oldest first'}`}
-        title="Sort by modified date"
-        onClick={() => onSortDesc(!sortDesc)}
-      >
-        Modified{' '}
-        {sortDesc ? <ArrowDown size={13} aria-hidden="true" /> : <ArrowUp size={13} aria-hidden="true" />}
-      </button>
-    </>
-  )
-}
-
-/** One catalog row — identical shape across Layers, Maps (and the future Raster tab): a clickable
- * body (type icon · name · share-status icon · owner · modified date) followed by the uniform
- * action cluster (★ favorite · ⚙ Manage · 🗑 Delete). The actions are ALWAYS rendered regardless of
- * the caller's permission (Talus 24, per parity) — the handlers decide whether to act or explain via
- * a notice, and the server re-enforces every write. One component so every item type reads the same. */
-function CatalogRow({
-  icon,
-  name,
-  tag,
-  shareLevel,
-  owner,
-  meta,
-  noun,
-  favorite,
-  deleteProtected,
-  onOpen,
-  onToggleFavorite,
-  onUseIn,
-  onManage,
-  onDelete,
-}: {
-  icon: ReactNode
-  name: string
-  /** Optional small pill after the name — e.g. the Talus 38 "View" indicator for a view layer. */
-  tag?: ReactNode
-  shareLevel?: ShareLevel | null
-  /** Owner display name for the at-a-glance Owner column (Talus 36); absent when no owner
-   * resolves — the column is simply blank then. */
-  owner?: string | null
-  meta: string
-  /** Singular noun for the action labels: 'layer' | 'map'. */
-  noun: string
-  favorite: boolean
-  /** When true, the delete action wears a padlock so protection reads at a glance (Talus 24 c4). */
-  deleteProtected: boolean
-  onOpen: () => void
-  onToggleFavorite: () => void
-  /** Interop I-1: opens the "Use in…" connection assistant. Layer/table rows only — maps, rasters
-   * and references have no OGC story yet, so those rows simply omit it. */
-  onUseIn?: () => void
-  onManage: () => void
-  onDelete: () => void
-}) {
-  return (
-    <li className="catalog__row">
-      <button className="catalog__item" onClick={onOpen}>
-        {icon}
-        <span className="catalog__name">{name}</span>
-        {tag}
-        {shareLevel && <ShareStatusIcon level={shareLevel} />}
-        <span className="catalog__meta">
-          {owner && (
-            <span className="catalog__owner" title={`Owned by: ${owner}`}>
-              Owned by: {owner}
-            </span>
-          )}
-          <span className="catalog__id">{meta}</span>
-        </span>
-      </button>
-      <button
-        type="button"
-        className={`iact cact${favorite ? ' is-fav' : ''}`}
-        aria-pressed={favorite}
-        aria-label={favorite ? 'Unfavorite' : 'Favorite'}
-        title={favorite ? 'Remove from favorites' : 'Add to favorites'}
-        onClick={onToggleFavorite}
-      >
-        <svg viewBox="0 0 24 24" fill={favorite ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-          <path d="M12 2 15.09 8.26 22 9.27l-5 4.87 1.18 6.88L12 17.77 5.82 21l1.18-6.88-5-4.87 6.91-1.01L12 2Z" />
-        </svg>
-      </button>
-      {onUseIn && (
-        <button
-          type="button"
-          className="iact cact"
-          aria-label={`Use this ${noun} in a desktop app or script`}
-          title="Use in… (ArcGIS Pro, QGIS, scripts, download)"
-          onClick={onUseIn}
-        >
-          <PlugIcon />
-        </button>
-      )}
-      <button
-        type="button"
-        className="iact cact"
-        aria-label={`Manage ${noun}`}
-        title={`Manage ${noun}`}
-        onClick={onManage}
-      >
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-          <circle cx="12" cy="12" r="3" />
-          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
-        </svg>
-      </button>
-      <button
-        type="button"
-        className="iact cact danger"
-        aria-label={deleteProtected ? `Delete ${noun} (delete-protected)` : `Delete ${noun}`}
-        title={
-          deleteProtected
-            ? `Delete protection is on — turn it off in Manage to delete this ${noun}`
-            : `Delete ${noun}`
-        }
-        onClick={onDelete}
-      >
-        {deleteProtected ? (
-          // Protected rows show a padlock instead of the trash (delete-protected reads at a glance).
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-            <rect x="3" y="11" width="18" height="11" rx="2" />
-            <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-          </svg>
-        ) : (
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-            <path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
-          </svg>
-        )}
-      </button>
-    </li>
-  )
+/**
+ * An empty list, in a card of its own where the list would be. The first sentence of the message says
+ * that the list is empty, and why under these filters; where there is a second, it says how the first
+ * thing gets there, and the button that does it stands under it for a person who may.
+ */
+function emptyList(message: string, action: ReactNode): ReactNode {
+  const { title, detail } = emptyParts(message)
+  return <EmptyState className="empty-state--card catalog__empty" title={title} detail={detail} action={detail !== undefined ? action : undefined} />
 }
 
 /** Per-scope empty-state copy — so the message names WHY the list is empty under this filter. */
@@ -377,13 +128,13 @@ const EMPTY_COPY: Record<Scope, string> = {
 /** The 'all' scope with nothing narrowing it is the first screen of every fresh install — the
  * catalog ships empty by design (no seed data; the user brings their own), so it names the next
  * step instead of dead-ending, the way the Maps facet already does. Gated on `canImport` because
- * "Import data" is publisher-only: naming a control a viewer cannot see would be a worse dead end
+ * Import is publisher-only: naming a control a viewer cannot see would be a worse dead end
  * than the plain sentence. */
-const EMPTY_ALL_IMPORT = 'No layers yet. Add one with Import data.'
+const EMPTY_ALL_IMPORT = 'No layers yet. Add one with Import.'
 
 /** Per-scope empty-state copy for the Maps facet (Talus 21). */
 const MAP_EMPTY_COPY: Record<Scope, string> = {
-  all: 'No saved maps yet. Compose one in New Map and Save it.',
+  all: 'No saved maps yet. Compose one in New map and Save it.',
   owned: 'No maps owned by you yet.',
   shared: 'No maps shared with you.',
 }
@@ -445,7 +196,7 @@ function rasterEmptyMessage(scope: Scope, favoritesOnly: boolean, shareFilter: S
 
 /** Per-scope empty-state copy for the References facet (decision-external-catalog-items.md). */
 const REF_EMPTY_COPY: Record<Scope, string> = {
-  all: 'No references yet. Use “+ New reference” to point at a service another organization hosts.',
+  all: 'No references yet. Use New reference to point at a service another organization hosts.',
   owned: 'No references owned by you yet.',
   shared: 'No references shared with you.',
 }
@@ -551,7 +302,10 @@ export default function CatalogView() {
   const [myRasters, setMyRasters] = useState<MyRasters | null>(null)
   const [rasterScope, setRasterScope] = useState<Scope>('all')
   const [uploadOpen, setUploadOpen] = useState(false)
-  const [importOpen, setImportOpen] = useState(false)
+  // null = closed. Open, it says which source is chosen, and whether the caller already named it (a
+  // button for that source; the map's Add from file, sending on a file too large for it), in which
+  // case the wizard opens past the question of source.
+  const [importAt, setImportAt] = useState<{ source: ImportSource; pastSource: boolean } | null>(null)
   // References facet (decision-external-catalog-items.md) — a flat list with owner/shared flags
   // (like layers, unlike the maps/rasters buckets) + its own scope.
   const [myRefs, setMyRefs] = useState<ExternalRefSummary[] | null>(null)
@@ -576,31 +330,33 @@ export default function CatalogView() {
   const [useInRaster, setUseInRaster] = useState<RasterSummary | null>(null)
   // How to open the layer Manage dialog: the normal "Manage" button uses the default ({}, → Sharing tab);
   // the create flow opens it on the Fields tab and optionally auto-expands the schema import panel.
-  const [manageIntent, setManageIntent] = useState<{ defaultTab?: ManageTab; openImport?: boolean }>({})
+  const [manageIntent, setManageIntent] = useState<{ defaultTab?: ManageSectionId; openImport?: boolean }>({})
   // V045+ — the raster whose Manage dialog is open (null = closed).
   const [managingRaster, setManagingRaster] = useState<RasterSummary | null>(null)
   // Talus 20 — Create layer moved here from the map (content management lives in the Catalog).
   const isPublisher = useIsPublisher()
   const isAdmin = useIsAdmin()
-  // `/catalog?import=1` opens Import data — where the map's Add from file sends a file too large for
-  // it. The flag is consumed (dropped from the address) so a reload or Back does not reopen the
-  // dialog. Publishers only, like the button; the door itself checks again on the server.
+  // null = closed. Open, it says which kind is chosen and whether the button that opened it already
+  // named the kind (New table), in which case the wizard starts past that question.
+  const [newLayer, setNewLayer] = useState<{ kind: LayerKind; pastKind: boolean } | null>(null)
+  // Addresses that open one of the two wizards from elsewhere in the portal:
+  //   /catalog?import=1       Import on a file — where the map's Add from file sends a file too large for it
+  //   /catalog?import=choose  Import on its first step — the New menu's "Import"
+  //   /catalog?new=layer      New layer on its first step — the New menu's "Layer"
+  // The flag is consumed (dropped from the address) so a reload or Back does not reopen the wizard.
+  // Publishers only, like the buttons; the doors themselves check again on the server.
   useEffect(() => {
-    if (searchParams.get('import') !== '1' || !isPublisher) return
+    const bring = searchParams.get('import')
+    const make = searchParams.get('new')
+    if ((bring !== '1' && bring !== 'choose' && make !== 'layer') || !isPublisher) return
     setMode('layers')
-    setImportOpen(true)
+    if (bring === '1' || bring === 'choose') setImportAt({ source: 'file', pastSource: bring === '1' })
+    else setNewLayer({ kind: 'blank', pastKind: false })
     const next = new URLSearchParams(searchParams)
     next.delete('import')
+    next.delete('new')
     setSearchParams(next, { replace: true })
   }, [searchParams, setSearchParams, isPublisher])
-  // null = closed; a geometry string opens the wizard pre-set to it ('none' from the Tables tab → a table).
-  const [createGeometry, setCreateGeometry] = useState<WizardGeometry | null>(null)
-  const [taskLayerOpen, setTaskLayerOpen] = useState(false)
-  const [xlsformOpen, setXlsformOpen] = useState(false)
-  const [webMapImportOpen, setWebMapImportOpen] = useState(false)
-  const [batchOpen, setBatchOpen] = useState(false)
-  // The import dialog's address-only KML handoff (decision-kml-address-geocode.md F5).
-  const [geocodeFile, setGeocodeFile] = useState<File | null>(null)
 
   // The caller's own web sources, by the layer each keeps up to date. A publisher's only; they
   // mark that person's own rows ("Refreshed today, 2:00 AM") and tell the Manage dialog why the
@@ -983,8 +739,8 @@ export default function CatalogView() {
     setMyRefs((prev) => prev?.map((r) => (r.id === id ? { ...r, shareLevel: level } : r)) ?? prev)
     changedHere('refs')
   }
-  function onRefUpdated(updated: ExternalRefSummary): void {
-    setMyRefs((prev) => prev?.map((r) => (r.id === updated.id ? updated : r)) ?? prev)
+  function onRefUpdated(updated: ExternalRef): void {
+    setMyRefs((prev) => withRefUpdate(prev, updated))
     changedHere('refs')
   }
 
@@ -1147,6 +903,25 @@ export default function CatalogView() {
     else reloadProjects()
   }
 
+  /** The bar above a tab's list. The search, the star filter, the sharing filter and the sort are one
+   *  set for every tab (uniform ideas); whose items is each tab's own, like its actions. */
+  const toolbar = (tabScope: Scope, onScope: (s: Scope) => void, scopeLabel: string, actions: ReactNode): ReactNode => (
+    <CatalogToolbar
+      search={search}
+      onSearch={setSearch}
+      scope={tabScope}
+      onScope={onScope}
+      scopeLabel={scopeLabel}
+      favoritesOnly={favoritesOnly}
+      onFavoritesOnly={setFavoritesOnly}
+      shareFilter={shareFilter}
+      onShareFilter={setShareFilter}
+      sortDesc={sortDesc}
+      onSortDesc={setSortDesc}
+      actions={actions}
+    />
+  )
+
   /** In place of a list never read: that it is loading, or that it could not be loaded. */
   const unread = (list: CatalogList, loading: string): ReactNode =>
     listErrors[list] === undefined ? (
@@ -1172,10 +947,7 @@ export default function CatalogView() {
 
   return (
     <div className="catalog">
-      <div className="catalog__head">
-        <p className="eyebrow">Content</p>
-        <h1 className="catalog__title">Catalog</h1>
-      </div>
+      <PageHeader eyebrow="Content" title="Catalog" />
 
       {notice && (
         <div className="catalog__notice" role="alert">
@@ -1215,19 +987,6 @@ export default function CatalogView() {
         ))}
       </div>
 
-      {/* Name search — shared across all facets, sitting above each facet's filter row. Same
-          matching as the map's Add Layers panel search. */}
-      {mode !== 'databases' && paidFacet === null && (
-        <input
-          className="catalog__search"
-          type="search"
-          placeholder="Search by name…"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          aria-label="Search catalog items by name"
-        />
-      )}
-
       {paidFacet !== null ? (
         paidFacet.element
       ) : mode === 'dashboards' || mode === 'stories' || mode === 'reports' ? (
@@ -1237,89 +996,31 @@ export default function CatalogView() {
         <DatabaseSourcesView scope="mine" embedded onWebSourcesChanged={reloadWebSources} />
       ) : mode === 'layers' || mode === 'tables' ? (
         <>
-          <div className="catalog__filters">
-            <div className="catalog__segmented" role="group" aria-label="Scope">
-              {SCOPES.map((s) => (
-                <button
-                  key={s.key}
-                  type="button"
-                  className={`catalog__seg${scope === s.key ? ' catalog__seg--active' : ''}`}
-                  aria-pressed={scope === s.key}
-                  onClick={() => setScope(s.key)}
-                >
-                  {s.label}
+          {toolbar(scope, setScope, 'Scope', isPublisher && (
+            tablesMode ? (
+              <button type="button" className="btn btn--sm btn--primary" onClick={() => setNewLayer({ kind: 'table', pastKind: true })}>
+                <Plus size={14} aria-hidden="true" />
+                New table
+              </button>
+            ) : (
+              <>
+                {/* Everything brought in from outside is behind the one Import; everything made here behind New layer. */}
+                <button type="button" className="btn btn--sm" onClick={() => setImportAt({ source: 'file', pastSource: false })}>
+                  Import
                 </button>
-              ))}
-            </div>
-
-            <SharedFilters
-              favoritesOnly={favoritesOnly}
-              onFavoritesOnly={setFavoritesOnly}
-              shareFilter={shareFilter}
-              onShareFilter={setShareFilter}
-              sortDesc={sortDesc}
-              onSortDesc={setSortDesc}
-            />
-
-            {/* Create a layer or (from the Tables tab) a non-spatial table — publisher/admin. */}
-            {isPublisher && (
-              <button
-                type="button"
-                className="btn btn--sm catalog__newlayer"
-                onClick={() => setCreateGeometry(tablesMode ? 'none' : 'point')}
-              >
-                {tablesMode ? '+ New table' : '+ New layer'}
-              </button>
-            )}
-            {/* forms-and-tasks ft5: a layer set up for tasks in one step */}
-            {isPublisher && !tablesMode && (
-              <button type="button" className="btn btn--sm" onClick={() => setTaskLayerOpen(true)}>
-                + New task layer
-              </button>
-            )}
-            {/* forms-and-tasks ft6: a layer made from an XLSForm, after a report of every row */}
-            {isPublisher && !tablesMode && (
-              <button type="button" className="btn btn--sm" onClick={() => setXlsformOpen(true)}>
-                + Layer from an XLSForm
-              </button>
-            )}
-            {/* A map made from an ArcGIS web map, after a report of what came across. Saving a map is
-                for publishers, so the import is too. */}
-            {isPublisher && !tablesMode && (
-              <button type="button" className="btn btn--sm" onClick={() => setWebMapImportOpen(true)}>
-                + Import an ArcGIS web map
-              </button>
-            )}
-            {isPublisher && !tablesMode && (
-              <button
-                type="button"
-                className="btn btn--sm"
-                onClick={() => setBatchOpen(true)}
-                title="Turn a file or a table of addresses into points through any locator"
-              >
-                Geocode addresses
-              </button>
-            )}
-            {isPublisher && !tablesMode && (
-              <button
-                type="button"
-                className="btn btn--sm"
-                onClick={() => setImportOpen(true)}
-                title="County-scale zipped Shapefile / GeoPackage / GeoJSON / KML / CSV, or an ArcGIS feature layer URL — imported in the background"
-              >
-                Import data
-              </button>
-            )}
-          </div>
+                <button type="button" className="btn btn--sm btn--primary" onClick={() => setNewLayer({ kind: 'blank', pastKind: false })}>
+                  <Plus size={14} aria-hidden="true" />
+                  New layer
+                </button>
+              </>
+            )
+          ))}
 
           {layerList.length === 0 ? (
-            <p className="signs__empty">
-              {q
-                ? searchEmptyMessage(tablesMode ? 'tables' : 'layers', search.trim())
-                : tablesMode
-                  ? 'No tables yet — use “+ New table” to create a standalone non-spatial table.'
-                  : emptyMessage(scope, favoritesOnly, shareFilter, isPublisher)}
-            </p>
+            emptyList(
+                q ? searchEmptyMessage(tablesMode ? 'tables' : 'layers', search.trim()) : tablesMode ? 'No tables yet. Use New table to create a standalone non-spatial table.' : emptyMessage(scope, favoritesOnly, shareFilter, isPublisher),
+                isPublisher && (tablesMode ? <button type="button" className="btn" onClick={() => setNewLayer({ kind: 'table', pastKind: true })}>New table</button> : <button type="button" className="btn" onClick={() => setImportAt({ source: 'file', pastSource: false })}>Import</button>),
+              )
           ) : (
             <ul className="catalog__list">
               {layerList.map((l) => {
@@ -1379,35 +1080,24 @@ export default function CatalogView() {
           const pool = filterAndSort(basePool, favoritesOnly, shareFilter, sortDesc, q, (m) => m.title)
           return (
             <>
-              <div className="catalog__filters">
-                <div className="catalog__segmented" role="group" aria-label="Map scope">
-                  {SCOPES.map((s) => (
-                    <button
-                      key={s.key}
-                      type="button"
-                      className={`catalog__seg${mapScope === s.key ? ' catalog__seg--active' : ''}`}
-                      aria-pressed={mapScope === s.key}
-                      onClick={() => setMapScope(s.key)}
-                    >
-                      {s.label}
-                    </button>
-                  ))}
-                </div>
-
-                <SharedFilters
-                  favoritesOnly={favoritesOnly}
-                  onFavoritesOnly={setFavoritesOnly}
-                  shareFilter={shareFilter}
-                  onShareFilter={setShareFilter}
-                  sortDesc={sortDesc}
-                  onSortDesc={setSortDesc}
-                />
-              </div>
+              {toolbar(mapScope, setMapScope, 'Map scope', isPublisher && (
+                <>
+                  {/* A web map from ArcGIS becomes a map here, so its way in is on this tab too. */}
+                  <button type="button" className="btn btn--sm" onClick={() => setImportAt({ source: 'webmap', pastSource: false })}>
+                    Import
+                  </button>
+                  <button type="button" className="btn btn--sm btn--primary" onClick={() => navigate('/map')}>
+                    <Plus size={14} aria-hidden="true" />
+                    New map
+                  </button>
+                </>
+              ))}
 
               {pool.length === 0 ? (
-                <p className="signs__empty">
-                  {q ? searchEmptyMessage('maps', search.trim()) : mapEmptyMessage(mapScope, favoritesOnly, shareFilter)}
-                </p>
+                emptyList(
+                q ? searchEmptyMessage('maps', search.trim()) : mapEmptyMessage(mapScope, favoritesOnly, shareFilter),
+                isPublisher && <button type="button" className="btn" onClick={() => navigate('/map')}>New map</button>,
+              )
               ) : (
                 <ul className="catalog__list">
                   {pool.map((m) => {
@@ -1450,45 +1140,18 @@ export default function CatalogView() {
             const pool = filterAndSort(basePool, favoritesOnly, shareFilter, sortDesc, q, (r) => r.title)
             return (
               <>
-                <div className="catalog__filters">
-                  <div className="catalog__segmented" role="group" aria-label="Reference scope">
-                    {SCOPES.map((s) => (
-                      <button
-                        key={s.key}
-                        type="button"
-                        className={`catalog__seg${refScope === s.key ? ' catalog__seg--active' : ''}`}
-                        aria-pressed={refScope === s.key}
-                        onClick={() => setRefScope(s.key)}
-                      >
-                        {s.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <SharedFilters
-                    favoritesOnly={favoritesOnly}
-                    onFavoritesOnly={setFavoritesOnly}
-                    shareFilter={shareFilter}
-                    onShareFilter={setShareFilter}
-                    sortDesc={sortDesc}
-                    onSortDesc={setSortDesc}
-                  />
-
-                  {isPublisher && (
-                    <button
-                      type="button"
-                      className="btn btn--sm catalog__newlayer"
-                      onClick={() => setCreateRefOpen(true)}
-                    >
-                      + New reference
-                    </button>
-                  )}
-                </div>
+                {toolbar(refScope, setRefScope, 'Reference scope', isPublisher && (
+                  <button type="button" className="btn btn--sm btn--primary" onClick={() => setCreateRefOpen(true)}>
+                    <Plus size={14} aria-hidden="true" />
+                    New reference
+                  </button>
+                ))}
 
                 {pool.length === 0 ? (
-                  <p className="signs__empty">
-                    {q ? searchEmptyMessage('references', search.trim()) : refEmptyMessage(refScope, favoritesOnly, shareFilter)}
-                  </p>
+                  emptyList(
+                q ? searchEmptyMessage('references', search.trim()) : refEmptyMessage(refScope, favoritesOnly, shareFilter),
+                isPublisher && <button type="button" className="btn" onClick={() => setCreateRefOpen(true)}>New reference</button>,
+              )
                 ) : (
                   <ul className="catalog__list">
                     {pool.map((r) => (
@@ -1516,7 +1179,7 @@ export default function CatalogView() {
                             setManagingRef(r)
                           } else {
                             setNotice(
-                              'A reference has no data view of its own — add it to a map from the New Map panel’s Browse catalog.',
+                              'A reference has no data view of its own — add it to a map with Add layers.',
                             )
                           }
                         }}
@@ -1551,45 +1214,17 @@ export default function CatalogView() {
             const pool = filterAndSort(basePool, favoritesOnly, shareFilter, sortDesc, q, (p) => p.title)
             return (
               <>
-                <div className="catalog__filters">
-                  <div className="catalog__segmented" role="group" aria-label="Field project scope">
-                    {SCOPES.map((s) => (
-                      <button
-                        key={s.key}
-                        type="button"
-                        className={`catalog__seg${projectScope === s.key ? ' catalog__seg--active' : ''}`}
-                        aria-pressed={projectScope === s.key}
-                        onClick={() => setProjectScope(s.key)}
-                      >
-                        {s.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <SharedFilters
-                    favoritesOnly={favoritesOnly}
-                    onFavoritesOnly={setFavoritesOnly}
-                    shareFilter={shareFilter}
-                    onShareFilter={setShareFilter}
-                    sortDesc={sortDesc}
-                    onSortDesc={setSortDesc}
-                  />
-
-                  {isPublisher && (
-                    <button
-                      type="button"
-                      className="btn btn--sm catalog__newlayer"
-                      onClick={() => setUploadProjectOpen(true)}
-                    >
-                      + Upload field project
-                    </button>
-                  )}
-                </div>
+                {toolbar(projectScope, setProjectScope, 'Field project scope', isPublisher && (
+                  <button type="button" className="btn btn--sm btn--primary" onClick={() => setUploadProjectOpen(true)}>
+                    Upload field project
+                  </button>
+                ))}
 
                 {pool.length === 0 ? (
-                  <p className="signs__empty">
-                    {q ? searchEmptyMessage('field projects', search.trim()) : projectEmptyMessage(projectScope, favoritesOnly, shareFilter)}
-                  </p>
+                  emptyList(
+                q ? searchEmptyMessage('field projects', search.trim()) : projectEmptyMessage(projectScope, favoritesOnly, shareFilter),
+                isPublisher && <button type="button" className="btn" onClick={() => setUploadProjectOpen(true)}>Upload field project</button>,
+              )
                 ) : (
                   <ul className="catalog__list">
                     {pool.map((p) => {
@@ -1642,45 +1277,17 @@ export default function CatalogView() {
           const pool = filterAndSort(basePool, favoritesOnly, shareFilter, sortDesc, q, (r) => r.title)
           return (
             <>
-              <div className="catalog__filters">
-                <div className="catalog__segmented" role="group" aria-label="Raster scope">
-                  {SCOPES.map((s) => (
-                    <button
-                      key={s.key}
-                      type="button"
-                      className={`catalog__seg${rasterScope === s.key ? ' catalog__seg--active' : ''}`}
-                      aria-pressed={rasterScope === s.key}
-                      onClick={() => setRasterScope(s.key)}
-                    >
-                      {s.label}
-                    </button>
-                  ))}
-                </div>
-
-                <SharedFilters
-                  favoritesOnly={favoritesOnly}
-                  onFavoritesOnly={setFavoritesOnly}
-                  shareFilter={shareFilter}
-                  onShareFilter={setShareFilter}
-                  sortDesc={sortDesc}
-                  onSortDesc={setSortDesc}
-                />
-
-                {isPublisher && (
-                  <button
-                    type="button"
-                    className="btn btn--sm catalog__newlayer"
-                    onClick={() => setUploadOpen(true)}
-                  >
-                    + Upload raster
-                  </button>
-                )}
-              </div>
+              {toolbar(rasterScope, setRasterScope, 'Raster scope', isPublisher && (
+                <button type="button" className="btn btn--sm btn--primary" onClick={() => setUploadOpen(true)}>
+                  Upload raster
+                </button>
+              ))}
 
               {pool.length === 0 ? (
-                <p className="signs__empty">
-                  {q ? searchEmptyMessage('rasters', search.trim()) : rasterEmptyMessage(rasterScope, favoritesOnly, shareFilter)}
-                </p>
+                emptyList(
+                q ? searchEmptyMessage('rasters', search.trim()) : rasterEmptyMessage(rasterScope, favoritesOnly, shareFilter),
+                isPublisher && <button type="button" className="btn" onClick={() => setUploadOpen(true)}>Upload raster</button>,
+              )
               ) : (
                 <ul className="catalog__list">
                   {pool.map((r) => {
@@ -1725,56 +1332,18 @@ export default function CatalogView() {
       )}
 
       <CreateLayerWizard
-        open={createGeometry !== null}
-        initialGeometry={createGeometry ?? 'point'}
-        onClose={() => setCreateGeometry(null)}
-        onCreated={() => reloadLayers()}
+        open={newLayer !== null}
+        initialKind={newLayer?.kind}
+        pastKind={newLayer?.pastKind}
+        // Read again on every close: a task layer can have been made without the wizard finishing.
+        onClose={() => { setNewLayer(null); reloadLayers() }}
+        // The list is read again by the close that follows. A task layer opens on its own page, where
+        // its tasks are added; the others stay in the list.
+        onCreated={(id, _ingest, kind) => {
+          if (kind === 'tasks') navigate(`/catalog/${id}`)
+        }}
         accessToken={auth.user?.access_token ?? ''}
       />
-
-      {taskLayerOpen && (
-        <NewTaskLayerDialog
-          accessToken={auth.user?.access_token ?? ''}
-          onClose={() => setTaskLayerOpen(false)}
-          onCreated={(id) => {
-            setTaskLayerOpen(false)
-            reloadLayers()
-            navigate(`/catalog/${id}`)
-          }}
-        />
-      )}
-
-      {webMapImportOpen && (
-        <ArcgisWebMapImportDialog
-          accessToken={auth.user?.access_token ?? ''}
-          onClose={() => { setWebMapImportOpen(false); reloadMaps(); reloadLayers() }}
-          onCreated={(id) => {
-            setWebMapImportOpen(false)
-            navigate(`/map/${id}`)
-          }}
-        />
-      )}
-
-      {xlsformOpen && (
-        <XlsformImportDialog
-          accessToken={auth.user?.access_token ?? ''}
-          onClose={() => { setXlsformOpen(false); reloadLayers() }}
-          onCreated={(id) => {
-            setXlsformOpen(false)
-            reloadLayers()
-            navigate(`/catalog/${id}`)
-          }}
-        />
-      )}
-
-      {batchOpen && (
-        <BatchGeocodeDialog
-          token={auth.user?.access_token}
-          onClose={() => { setBatchOpen(false); setGeocodeFile(null); reloadLayers() }}
-          onOpenLayer={(id) => navigate(`/catalog/${id}`)}
-          initialFile={geocodeFile}
-        />
-      )}
 
       <UploadRasterDialog
         open={uploadOpen}
@@ -1783,14 +1352,24 @@ export default function CatalogView() {
         accessToken={auth.user?.access_token ?? ''}
       />
 
-      <ImportDataDialog
-        open={importOpen}
-        onClose={() => { setImportOpen(false); reloadLayers() }}
-        onGeocodeInstead={(f) => { setImportOpen(false); setGeocodeFile(f); setBatchOpen(true) }}
-        onImported={() => reloadLayers()} // stay on the catalog list — the fresh layer sorts to the top
-        appendTargets={visible
+      <ImportWizard
+        open={importAt !== null}
+        initialSource={importAt?.source}
+        pastSource={importAt?.pastSource}
+        // Whatever was brought in, the lists it can have changed are read again: a web map makes a map,
+        // and copies of its layers; the rest make layers.
+        onClose={() => { setImportAt(null); reloadLayers(); reloadMaps() }}
+        onOpenLayer={(id) => { setImportAt(null); reloadLayers(); navigate(`/catalog/${id}`) }}
+        onOpenMap={(id) => { setImportAt(null); navigate(`/map/${id}`) }}
+        // Stay on the catalog, on the tab that lists layers, where the fresh layer sorts to the top:
+        // Import may have been opened from the Maps tab.
+        onImported={() => { setMode('layers'); reloadLayers() }}
+        // Every layer read, by name: the Catalog's search and filters are behind the wizard, and a list
+        // narrowed by them would say nothing of why a layer is missing from it.
+        appendTargets={(layers ?? [])
           .filter((l) => l.renderMode !== 'features' && l.geomType !== 'none')
-          .map((l) => ({ id: l.id, name: l.displayName ?? l.id }))}
+          .map((l) => ({ id: l.id, name: l.displayName ?? l.id }))
+          .sort((a, b) => a.name.localeCompare(b.name))}
         accessToken={auth.user?.access_token ?? ''}
       />
 

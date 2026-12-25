@@ -9,6 +9,7 @@ import {
 } from '@/lib/api'
 import ReadFailed from '@/components/ReadFailed'
 import { readFault } from '@/lib/readFault'
+import AdminHead from '@/features/admin/AdminHead'
 
 /**
  * Admin → Connections (handoff-admin-1a §3.4, split out of the Settings catch-all). The
@@ -98,13 +99,17 @@ export default function ConnectionsView() {
 
   return (
     <div className="admin">
-      <h1 className="admin__title">Connections</h1>
-      <p className="admin__note">
-        The address desktop clients (ArcGIS Pro, QGIS) and scripts use to reach this server —
-        shown in the connection recipes the <strong>Use in…</strong> assistant hands out. Set it
-        to the URL <em>other machines</em> can reach (e.g. your public hostname, or this
-        machine’s LAN address on a test rig). Leave blank to use the portal’s own API address.
-      </p>
+      <AdminHead
+        page="connections"
+        intro="The address desktop clients (ArcGIS Pro, QGIS) and scripts use to reach this server."
+        more={
+          <p>
+            It is shown in the connection steps that <strong>Use in…</strong> hands out. Set it to the URL{' '}
+            <em>other machines</em> can reach (e.g. your public hostname, or this machine’s LAN address on a test
+            rig). Leave blank to use the portal’s own API address.
+          </p>
+        }
+      />
 
       {error !== null && <p className="sa__error">{error}</p>}
 
@@ -158,7 +163,7 @@ export default function ConnectionsView() {
             {justSaved && !dirty && <span className="org-settings__saved">Saved.</span>}
             <button
               type="button"
-              className="btn btn--sm"
+              className="btn btn--sm btn--primary"
               onClick={() => void save()}
               disabled={busy || !dirty || invalid}
             >

@@ -7,6 +7,10 @@ import { useIsPublisher } from '@/lib/auth/roles'
 import WebSourcesSection from './WebSourcesSection'
 
 import ConfirmDialog from '@/components/ConfirmDialog'
+import Dialog, { DialogActions, DialogError } from '@/components/Dialog'
+import ListCard from '@/components/ListCard'
+import { StepTrail } from '@/components/Wizard'
+import AdminHead from '@/features/admin/AdminHead'
 import {
   ApiError,
   cancelSqlPullRun,
@@ -37,6 +41,7 @@ import {
   type SqlTestResult,
   type SqlTlsMode,
 } from '@/lib/api'
+import { Plus } from 'lucide-react'
 
 /**
  * Data sources: this page holds two kinds of source that Talus copies from and keeps up to date.
@@ -155,6 +160,9 @@ function runSummary(run: SqlPullRun | null): string {
   }
 }
 
+/** The two steps of a new pull, as the dialog's trail names them. */
+const PULL_STEPS = ['Table or view', 'Columns and schedule']
+
 export default function DatabaseSourcesView({ scope = 'mine', embedded = false, onWebSourcesChanged }: {
   scope?: 'mine' | 'admin'
   embedded?: boolean
@@ -177,6 +185,17 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
   const [tests, setTests] = useState<Record<string, SqlTestResult | 'testing'>>({})
   const [confirmDelete, setConfirmDelete] = useState<SqlConnection | null>(null)
   const [confirmDetach, setConfirmDetach] = useState<SqlPull | null>(null)
+  // What a dialog's own button was refused is said in that dialog: the page's line above is under
+  // the dialog and its dimming layer for as long as the dialog is open.
+  const [formError, setFormError] = useState<string | null>(null)
+  // A stored password or certificate cleared or put back with its button: the dialog hears only a
+  // field's change, so such an edit is noted here.
+  const [formEdited, setFormEdited] = useState(false)
+  const editForm = (next: ConnForm): void => {
+    setFormEdited(true)
+    setForm(next)
+  }
+  const [confirmError, setConfirmError] = useState<string | null>(null)
 
   // The pull wizard
   const [wizardConn, setWizardConn] = useState<SqlConnection | null>(null)
@@ -188,7 +207,7 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
   const [keyColumn, setKeyColumn] = useState('')
   const [pullName, setPullName] = useState('')
   // s2 — where the rows go on the map: nowhere (a table), a point from two coordinate columns, or
-  // addresses (geocoded afterwards with the existing Geocode addresses door on the pulled table).
+  // addresses (geocoded afterwards from the pulled table, through Import's list of addresses).
   const [location, setLocation] = useState<'none' | 'xy' | 'address'>('none')
   const [xCol, setXCol] = useState('')
   const [yCol, setYCol] = useState('')
@@ -204,14 +223,17 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
 
   const editingRow = editingId ? rows.find((r) => r.id === editingId) ?? null : null
 
-  const reload = useCallback(async () => {
+  // `unasked` is the page's own re-read while a refresh runs. A good one says nothing has gone wrong
+  // with the read itself; it does not answer for what a person was just told by an act of their own
+  // (a refresh that would not start, a run that would not stop), so it leaves that on the page.
+  const reload = useCallback(async (unasked = false) => {
     if (!token) return
     try {
       const [d, c, p] = await Promise.all([fetchSqlDialects(token), fetchSqlConnections(token, adminView), fetchSqlPulls(token, adminView)])
       setDialects(d)
       setRows(c)
       setPulls(p)
-      setError(null)
+      if (!unasked) setError(null)
     } catch (e) {
       setError(e instanceof ApiError ? e.message : 'Could not load database sources.')
     }
@@ -226,7 +248,7 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
   useEffect(() => {
     const live = pulls.some((p) => p.lastRun && (p.lastRun.status === 'pending' || p.lastRun.status === 'running'))
     if (!live || !token) return
-    pollTimer.current = window.setTimeout(() => void reload(), 2000)
+    pollTimer.current = window.setTimeout(() => void reload(true), 2000)
     return () => {
       if (pollTimer.current) window.clearTimeout(pollTimer.current)
     }
@@ -236,10 +258,14 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
   const openAdd = () => {
     setEditingId(null)
     setForm({ ...EMPTY_CONN })
+    setFormEdited(false)
+    setFormError(null)
   }
   const openEdit = (r: SqlConnection) => {
     setEditingId(r.id)
     setForm(formFromRow(r))
+    setFormEdited(false)
+    setFormError(null)
   }
   const onDialect = (d: SqlDialect) => {
     if (!form) return
@@ -251,7 +277,7 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
     if (!form) return
     const port = Number(form.port)
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      setError('Port must be a whole number between 1 and 65535.')
+      setFormError('Port must be a whole number between 1 and 65535.')
       return
     }
     const body: SqlConnectionWrite = {
@@ -264,6 +290,7 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
     if (form.caPem.trim()) body.caPem = form.caPem
     else if (form.clearCaBundle) body.clearCaBundle = true
     setBusy(true)
+    setFormError(null)
     try {
       if (editingId) await updateSqlConnection(editingId, body, token)
       else await createSqlConnection(body, token)
@@ -272,7 +299,7 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
       setError(null)
       await reload()
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : 'Could not save the connection.')
+      setFormError(e instanceof ApiError ? e.message : 'Could not save the connection.')
     } finally {
       setBusy(false)
     }
@@ -292,28 +319,35 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
   const remove = async () => {
     if (!confirmDelete) return
     setBusy(true)
+    setConfirmError(null)
     try {
       await deleteSqlConnection(confirmDelete.id, token)
       setConfirmDelete(null)
       await reload()
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : 'Could not remove the connection.')
+      setConfirmError(e instanceof ApiError ? e.message : 'Could not remove the connection.')
     } finally {
       setBusy(false)
     }
   }
 
   // ---- the pull wizard ---------------------------------------------------------------------
+  // Each opening of the wizard asks for its connection's catalog, and only the answer to the latest
+  // opening counts: one that arrives after the wizard was closed and opened on another connection
+  // would list the first connection's tables under the second's name.
+  const catalogAsk = useRef(0)
   const openWizard = async (r: SqlConnection) => {
+    const ask = ++catalogAsk.current
     setWizardConn(r)
     setWizard({ step: 'table' })
     setCatalog(null)
     setFilter('')
     setWizardError(null)
     try {
-      setCatalog(await fetchSqlCatalog(r.id, token))
+      const tables = await fetchSqlCatalog(r.id, token)
+      if (catalogAsk.current === ask) setCatalog(tables)
     } catch (e) {
-      setWizardError(e instanceof ApiError ? e.message : 'Could not read the database catalog.')
+      if (catalogAsk.current === ask) setWizardError(e instanceof ApiError ? e.message : 'Could not read the database catalog.')
     }
   }
 
@@ -407,12 +441,13 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
   const detach = async () => {
     if (!confirmDetach) return
     setBusy(true)
+    setConfirmError(null)
     try {
       await deleteSqlPull(confirmDetach.id, token)
       setConfirmDetach(null)
       await reload()
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : 'Could not detach the pull.')
+      setConfirmError(e instanceof ApiError ? e.message : 'Could not detach the pull.')
     } finally {
       setBusy(false)
     }
@@ -437,7 +472,9 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
   if (!isPublisher) {
     return (
       <div className={embedded ? 'catalog__databases' : 'admin'}>
-        {!embedded && <h1 className="admin__title">Data sources</h1>}
+        {!embedded && (
+        <AdminHead page="database-sources" intro="Tables and layers that Talus keeps up to date from a database or a web address." />
+      )}
         <p className="admin__note">Copying data from a database or a web address creates tables and layers, so this is for publishers. Ask an admin for the publisher role.</p>
       </div>
     )
@@ -450,36 +487,90 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
 
   return (
     <div className={embedded ? 'catalog__databases' : 'admin'}>
-      {!embedded && <h1 className="admin__title">Data sources</h1>}
-      <h2 className="org-settings__heading">Databases</h2>
-      <p className="admin__note">
-        Pull a table or view from a database another system owns — utility billing, permitting, work orders,
-        the assessor, an SDE table — into a Talus table, and refresh it from the source. Talus only ever reads
-        from your database: nothing is written back. While a pull is attached, its copy in Talus is read-only —
-        nobody can edit it here, so it always matches the source; choose <em>Detach</em> to turn the copy into
-        an ordinary table you can edit. Ask the DBA for a <strong>read-only login</strong>, ideally on a view
-        made for Talus.
-      </p>
-
+      {!embedded && (
+        <AdminHead page="database-sources" intro="Tables and layers that Talus keeps up to date from a database or a web address." />
+      )}
       {error && <p className="sa__error" role="alert">{error}</p>}
 
-      {adminView && (
-        <p className="admin__note">
-          <strong>Admin overview.</strong> Every connection and pull in the organization, with its owner. Passwords are never
-          shown here or anywhere; each publisher manages their own under Catalog → Data sources. You can remove a connection
-          or detach a pull for oversight.
-        </p>
-      )}
-      <h3 className="org-settings__heading">Connections</h3>
-      {!form && !adminView && (
-        <div className="sign-form__actions">
-          <button type="button" className="btn btn--sm" onClick={openAdd} disabled={busy}>+ Add connection</button>
-        </div>
-      )}
+      <ListCard
+        title="Database connections"
+        line={adminView ? 'Every connection in the organization, with its owner.' : 'A read-only login to a database another system owns.'}
+        more={
+          <>
+            {adminView && (
+              <p>
+                Passwords are never shown here or anywhere; each publisher manages their own under Catalog → Data
+                sources. You can remove a connection or detach a pull for oversight.
+              </p>
+            )}
+            <p>
+              Pull a table or view from a database another system owns — utility billing, permitting, work orders,
+              the assessor, an SDE table — into a Talus table, and refresh it from the source. Talus only ever reads
+              from your database: nothing is written back. While a pull is attached, its copy in Talus is read-only —
+              nobody can edit it here, so it always matches the source; choose <em>Detach</em> to turn the copy into
+              an ordinary table you can edit. Ask the DBA for a <strong>read-only login</strong>, ideally on a view
+              made for Talus.
+            </p>
+          </>
+        }
+        action={
+          !adminView && (
+            <button type="button" className="btn btn--sm btn--primary" onClick={openAdd} disabled={busy}>
+              <Plus size={14} aria-hidden="true" />
+              Add connection
+            </button>
+          )
+        }
+      >
+        {rows.length === 0 ? (
+          <p className="list-card__none">{adminView ? 'No connections in the organization yet.' : 'No connections yet.'}</p>
+        ) : (
+          <table className="data-table">
+            <thead>
+              <tr><th>Name</th>{adminView && <th>Owner</th>}<th>Server</th><th>Login</th><th>Last test</th><th aria-label="Actions" /></tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => {
+                const t = tests[r.id]
+                return (
+                  <tr key={r.id}>
+                    <td>{r.name}<br /><small>{r.dialect}{r.dialectAvailable ? '' : ' (not available yet)'}</small></td>
+                    {adminView && <td>{r.ownerName ?? r.ownerId}</td>}
+                    <td>{r.host}:{r.port}/{r.database}<br /><small>{TLS_MODES.find((m) => m.value === r.tlsMode)?.label}</small></td>
+                    <td>{r.username}{' '}{r.hasPassword ? <span className="sa-badge sa-badge--on">password set</span> : <span className="sa-badge sa-badge--off">no password</span>}</td>
+                    <td>
+                      {t === 'testing' ? 'testing…' : t ? (t.ok ? `OK — ${t.tables} tables/views` : `failed — ${t.message}`)
+                        : r.lastTestedAt ? (r.lastTestOk ? 'OK' : `failed — ${r.lastTestError}`) : 'never'}
+                    </td>
+                    <td>
+                      <div className="row-acts">
+                        {!adminView && (
+                          <>
+                            <button type="button" className="btn btn--sm" onClick={() => void openWizard(r)} disabled={busy || !r.dialectAvailable}>New pull</button>
+                            <button type="button" className="btn btn--sm" onClick={() => void test(r)} disabled={busy}>Test</button>
+                            <button type="button" className="btn btn--sm" onClick={() => openEdit(r)} disabled={busy}>Edit</button>
+                          </>
+                        )}
+                        <button type="button" className="btn btn--sm btn--danger" onClick={() => setConfirmDelete(r)} disabled={busy}>Remove</button>
+                      </div>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        )}
+      </ListCard>
 
       {form && (
-        <div className="org-settings__card">
-          <h3 className="org-settings__heading">{editingId ? 'Edit connection' : 'Add connection'}</h3>
+        <Dialog
+          title={editingRow ? <>Edit “{editingRow.name}”</> : 'Add connection'}
+          size="md"
+          onClose={() => { setForm(null); setEditingId(null) }}
+          busy={busy}
+          dirty={formEdited ? true : 'auto'}
+        >
+          <div className="modal__section">
           <label className="sign-form__field">
             <span>Name</span>
             <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. Work orders" />
@@ -521,13 +612,13 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
                     credential unavailable — re-enter it
                   </span>
                 )}{' '}
-                <button type="button" className="btn btn--sm" onClick={() => setForm({ ...form, replacingPassword: true })}>Replace</button>{' '}
-                <button type="button" className="btn btn--sm btn--danger" onClick={() => setForm({ ...form, clearPassword: true, password: '' })}>Clear</button>
+                <button type="button" className="btn btn--sm" onClick={() => editForm({ ...form, replacingPassword: true })}>Replace</button>{' '}
+                <button type="button" className="btn btn--sm btn--danger" onClick={() => editForm({ ...form, clearPassword: true, password: '' })}>Clear</button>
               </p>
             ) : form.clearPassword ? (
               <p>
                 <span className="sa-badge sa-badge--off">Password will be removed when you save</span>{' '}
-                <button type="button" className="btn btn--sm" onClick={() => setForm({ ...form, clearPassword: false })}>Undo</button>
+                <button type="button" className="btn btn--sm" onClick={() => editForm({ ...form, clearPassword: false })}>Undo</button>
               </p>
             ) : (
               <>
@@ -535,7 +626,7 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
                 {editingRow?.hasPassword && goesElsewhere(editingRow, form) && (
                   <p className="sa__muted">
                     Enter the password again, or remove it: you changed where this connection goes, or how it is secured.{' '}
-                    <button type="button" className="btn btn--sm btn--danger" onClick={() => setForm({ ...form, clearPassword: true, password: '' })}>Clear</button>
+                    <button type="button" className="btn btn--sm btn--danger" onClick={() => editForm({ ...form, clearPassword: true, password: '' })}>Clear</button>
                   </p>
                 )}
               </>
@@ -553,7 +644,7 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
               {editingRow?.hasCaBundle && !form.caPem && !form.clearCaBundle ? (
                 <p>
                   <span className="sa-badge sa-badge--on">CA bundle set</span>{' '}
-                  <button type="button" className="btn btn--sm btn--danger" onClick={() => setForm({ ...form, clearCaBundle: true })}>Clear</button>
+                  <button type="button" className="btn btn--sm btn--danger" onClick={() => editForm({ ...form, clearCaBundle: true })}>Clear</button>
                 </p>
               ) : (
                 <textarea rows={4} value={form.caPem} onChange={(e) => setForm({ ...form, caPem: e.target.value, clearCaBundle: false })} placeholder="-----BEGIN CERTIFICATE-----" />
@@ -564,54 +655,28 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
             <span>Time zone of the server’s date-and-time values</span>
             <input value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })} placeholder="America/Chicago" />
           </label>
-          <div className="sign-form__actions">
-            <button type="button" className="btn btn--sm btn--primary" onClick={() => void save()} disabled={busy}>Save</button>{' '}
-            <button type="button" className="btn btn--sm" onClick={() => { setForm(null); setEditingId(null) }} disabled={busy}>Cancel</button>
           </div>
-        </div>
-      )}
-
-      {rows.length === 0 && !form ? (
-        <p className="admin__note">{adminView ? 'No connections in the organization yet.' : 'No connections yet.'}</p>
-      ) : rows.length > 0 && (
-        <table className="sa-table">
-          <thead>
-            <tr><th>Name</th>{adminView && <th>Owner</th>}<th>Server</th><th>Login</th><th>Last test</th><th></th></tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => {
-              const t = tests[r.id]
-              return (
-                <tr key={r.id}>
-                  <td>{r.name}<br /><small>{r.dialect}{r.dialectAvailable ? '' : ' (not available yet)'}</small></td>
-                  {adminView && <td>{r.ownerName ?? r.ownerId}</td>}
-                  <td>{r.host}:{r.port}/{r.database}<br /><small>{TLS_MODES.find((m) => m.value === r.tlsMode)?.label}</small></td>
-                  <td>{r.username}{' '}{r.hasPassword ? <span className="sa-badge sa-badge--on">password set</span> : <span className="sa-badge sa-badge--off">no password</span>}</td>
-                  <td>
-                    {t === 'testing' ? 'testing…' : t ? (t.ok ? `OK — ${t.tables} tables/views` : `failed — ${t.message}`)
-                      : r.lastTestedAt ? (r.lastTestOk ? 'OK' : `failed — ${r.lastTestError}`) : 'never'}
-                  </td>
-                  <td>
-                    {!adminView && (
-                      <>
-                        <button type="button" className="btn btn--sm" onClick={() => void test(r)} disabled={busy}>Test</button>{' '}
-                        <button type="button" className="btn btn--sm" onClick={() => void openWizard(r)} disabled={busy || !r.dialectAvailable}>New pull</button>{' '}
-                        <button type="button" className="btn btn--sm" onClick={() => openEdit(r)} disabled={busy}>Edit</button>{' '}
-                      </>
-                    )}
-                    <button type="button" className="btn btn--sm btn--danger" onClick={() => setConfirmDelete(r)} disabled={busy}>Remove</button>
-                  </td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
+          <DialogError>{formError}</DialogError>
+          <DialogActions>
+            <button type="button" className="btn btn--primary" onClick={() => void save()} disabled={busy}>
+              {editingId ? 'Save changes' : 'Add connection'}
+            </button>
+          </DialogActions>
+        </Dialog>
       )}
 
       {wizardConn && (
-        <div className="org-settings__card">
-          <h3 className="org-settings__heading">New pull from {wizardConn.name}</h3>
-          {wizardError && <p className="sa__error" role="alert">{wizardError}</p>}
+        <Dialog
+          title={<>New pull from “{wizardConn.name}”</>}
+          size="lg"
+          subhead={<StepTrail steps={PULL_STEPS} current={wizard.step === 'table' ? 0 : wizard.step === 'columns' ? 1 : 2} />}
+          onClose={() => setWizardConn(null)}
+          busy={busy}
+          dirty={wizard.step === 'columns'}
+          cancelLabel={wizard.step === 'done' ? 'Close' : 'Cancel'}
+        >
+          <div className="modal__section">
+          <DialogError>{wizardError}</DialogError>
           {wizard.step === 'table' && (
             <>
               <p className="admin__note">Which table or view holds the rows you want in Talus?</p>
@@ -620,9 +685,10 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
                 <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="schema.table" />
               </label>
               {catalog === null ? (
-                <p>Reading the catalog…</p>
+                // Not while the reading has failed: the error above says so, and nothing is being read.
+                wizardError === null && <p>Reading the catalog…</p>
               ) : (
-                <table className="sa-table">
+                <table className="data-table">
                   <thead><tr><th>Table or view</th><th>Identifies a row by</th><th></th></tr></thead>
                   <tbody>
                     {filteredCatalog.slice(0, 200).map((t) => (
@@ -643,7 +709,7 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
                 Which columns should Talus copy from <strong>{wizard.table.schema}.{wizard.table.name}</strong>? Leave out
                 anything sensitive — only the columns you tick ever leave the source.
               </p>
-              <table className="sa-table">
+              <table className="data-table">
                 <thead><tr><th></th><th>Column</th><th>Source type</th><th>In Talus</th><th>Options</th></tr></thead>
                 <tbody>
                   {columns.map((c) => (
@@ -700,8 +766,9 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
               )}
               {location === 'address' && (
                 <p className="admin__note">
-                  The pull creates a table. When it finishes, open <strong>Geocode addresses</strong> on the Catalog and
-                  choose this table under <strong>A table or layer already in Talus</strong>. The result is a new point
+                  The pull creates a table. When it finishes, open <strong>Import</strong> in the Catalog, choose{' '}
+                  <strong>A list of addresses</strong>, and choose this table under{' '}
+                  <strong>A table or layer already in Talus</strong>. The result is a new point
                   layer, copied at that moment: it does not update when the pull refreshes. Unmatched rows stay in
                   the result for review.
                 </p>
@@ -718,11 +785,10 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
                 <span>Name of the new Talus table</span>
                 <input value={pullName} onChange={(e) => setPullName(e.target.value)} />
               </label>
-              <div className="sign-form__actions">
-                <button type="button" className="btn btn--sm btn--primary" onClick={() => void createPull()} disabled={busy}>Create and pull now</button>{' '}
-                <button type="button" className="btn btn--sm" onClick={() => setWizard({ step: 'table' })} disabled={busy}>Back</button>{' '}
-                <button type="button" className="btn btn--sm" onClick={() => setWizardConn(null)} disabled={busy}>Cancel</button>
-              </div>
+              <DialogActions>
+                <button type="button" className="btn" onClick={() => { setWizard({ step: 'table' }); setWizardError(null) }} disabled={busy}>Back</button>
+                <button type="button" className="btn btn--primary" onClick={() => void createPull()} disabled={busy}>Create and pull now</button>
+              </DialogActions>
             </>
           )}
           {wizard.step === 'done' && (
@@ -731,20 +797,18 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
                 <strong>{wizard.pull.targetName}</strong> ({wizard.pull.geometry ? 'point layer' : 'table'}) — {runSummary(wizard.pull.lastRun)}.{' '}
                 <Link to={`/catalog/${wizard.pull.targetLayerId}`}>Open it</Link>
               </p>
-              <div className="sign-form__actions">
-                <button type="button" className="btn btn--sm" onClick={() => setWizardConn(null)}>Close</button>
-              </div>
             </>
           )}
-        </div>
+          </div>
+        </Dialog>
       )}
 
-      <h3 className="org-settings__heading">Pulls</h3>
+      <ListCard title="Pulls" line="Tables copied from a connection and refreshed from it on a schedule.">
       {pulls.length === 0 ? (
-        <p className="admin__note">{adminView ? 'No pulls in the organization yet.' : 'No pulls yet. Add a connection, test it, then choose “New pull”.'}</p>
+        <p className="list-card__none">{adminView ? 'No pulls in the organization yet.' : 'No pulls yet. Add a connection, test it, then choose “New pull”.'}</p>
       ) : (
-        <table className="sa-table">
-          <thead><tr><th>Talus table</th>{adminView && <th>Owner</th>}<th>Source</th><th>Columns</th><th>Refresh</th><th>Last run</th><th></th></tr></thead>
+        <table className="data-table">
+          <thead><tr><th>Talus table</th>{adminView && <th>Owner</th>}<th>Source</th><th>Columns</th><th>Refresh</th><th>Last run</th><th aria-label="Actions" /></tr></thead>
           <tbody>
             {pulls.map((p) => {
               const live = p.lastRun && (p.lastRun.status === 'pending' || p.lastRun.status === 'running')
@@ -785,12 +849,14 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
                     {p.lastRun?.finishedAt && <><br /><small>{new Date(p.lastRun.finishedAt).toLocaleString()}</small></>}
                   </td>
                   <td>
-                    {live ? (
-                      <button type="button" className="btn btn--sm" onClick={() => void cancelRun(p)}>Cancel</button>
-                    ) : !adminView ? (
-                      <button type="button" className="btn btn--sm" onClick={() => void refreshNow(p)} disabled={busy}>Refresh now</button>
-                    ) : null}{' '}
-                    <button type="button" className="btn btn--sm btn--danger" onClick={() => setConfirmDetach(p)} disabled={busy || !!live}>Detach</button>
+                    <div className="row-acts">
+                      {live ? (
+                        <button type="button" className="btn btn--sm" onClick={() => void cancelRun(p)}>Cancel</button>
+                      ) : !adminView ? (
+                        <button type="button" className="btn btn--sm" onClick={() => void refreshNow(p)} disabled={busy}>Refresh now</button>
+                      ) : null}
+                      <button type="button" className="btn btn--sm btn--danger" onClick={() => setConfirmDetach(p)} disabled={busy || !!live}>Detach</button>
+                    </div>
                   </td>
                 </tr>
               )
@@ -798,6 +864,7 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
           </tbody>
         </table>
       )}
+      </ListCard>
 
       <WebSourcesSection scope={adminView ? 'admin' : 'mine'} onChanged={onWebSourcesChanged} />
 
@@ -808,9 +875,13 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
           tone="danger"
           busy={busy}
           onConfirm={() => void remove()}
-          onCancel={() => setConfirmDelete(null)}
+          onCancel={() => {
+            setConfirmDelete(null)
+            setConfirmError(null)
+          }}
         >
           “{confirmDelete.name}” and its pulls will be removed. The Talus tables already copied stay, and become editable again.
+          {confirmError && <p className="modal__field-error" role="alert">{confirmError}</p>}
         </ConfirmDialog>
       )}
       {confirmDetach && (
@@ -820,9 +891,13 @@ export default function DatabaseSourcesView({ scope = 'mine', embedded = false, 
           tone="danger"
           busy={busy}
           onConfirm={() => void detach()}
-          onCancel={() => setConfirmDetach(null)}
+          onCancel={() => {
+            setConfirmDetach(null)
+            setConfirmError(null)
+          }}
         >
           “{confirmDetach.targetName}” stops refreshing and becomes an ordinary table you can edit. The source is untouched.
+          {confirmError && <p className="modal__field-error" role="alert">{confirmError}</p>}
         </ConfirmDialog>
       )}
     </div>
@@ -854,7 +929,7 @@ function ScheduleEditor({ initial, onSave, onCancel }: { initial: SqlPullSchedul
     <div>
       <SchedulePicker kind={kind} hour={hour} hours={hours} onKind={setKind} onHour={setHour} onHours={setHours} />
       <button type="button" className="btn btn--sm btn--primary" onClick={() => { const s = buildSchedule(kind, hour, hours); if (s) onSave(s) }}>Save</button>{' '}
-      <button type="button" className="btn btn--sm" onClick={onCancel}>Cancel</button>
+      <button type="button" className="btn btn--sm btn--ghost" onClick={onCancel}>Cancel</button>
     </div>
   )
 }

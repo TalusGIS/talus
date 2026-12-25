@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useAuth } from 'react-oidc-context'
 
 import { ApiError, fetchMaintenanceRuns, type MaintenanceRuns } from '@/lib/api'
+import AdminHead from '@/features/admin/AdminHead'
 
 /**
  * Admin → Maintenance (Talus 39). A READ-ONLY view of the self-maintenance scheduler: which cleanup
@@ -71,19 +72,21 @@ export default function MaintenanceView() {
 
   return (
     <div className="admin">
-      <div className="sa__head">
-        <div>
-          <h1 className="admin__title">Maintenance</h1>
-          <p className="admin__note">
-            Talus tidies itself automatically — these scheduled jobs expire only cruft (idempotency
-            keys, orphaned media blobs), never your layers, features, or audit log. Cadence and
-            retention are set per deployment; this view is read-only.
+      <AdminHead
+        page="maintenance"
+        intro="The scheduled jobs by which Talus tidies itself. This view is read-only."
+        more={
+          <p>
+            The jobs expire only cruft (idempotency keys, orphaned media blobs), never your layers, features, or
+            audit log. Cadence and retention are set per deployment.
           </p>
-        </div>
-        <button type="button" className="btn" onClick={() => void reload()}>
-          Refresh
-        </button>
-      </div>
+        }
+        actions={
+          <button type="button" className="btn" onClick={() => void reload()}>
+            Refresh
+          </button>
+        }
+      />
 
       {error !== null && <p className="sa__error">{error}</p>}
 

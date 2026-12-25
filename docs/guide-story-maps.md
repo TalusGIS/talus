@@ -18,8 +18,8 @@ includes them; on Talus Community they do not appear at all.
 ## Where to find it
 
 - **New** menu, top navigation: **Story map** opens a new story.
-- **Catalog**, **Stories** tab: **My stories** and **Shared with me**. Administrators also see
-  everyone else's stories in the second list.
+- **Catalog**, **Stories** tab: your stories and those shared with you, in one list that **Owned by me** and **Shared with me** narrow. Administrators also see
+  everyone else's stories under **Shared with me**.
 
 ## What a step can show
 
@@ -35,33 +35,33 @@ includes them; on Talus Community they do not appear at all.
 ## Create a story
 
 1. Open **New** and choose **Story map**, or open **Catalog**, then **Stories**, and click
-   **+ New Story**.
-2. Under *A story narrates one map. Pick it first:*, click a map you own or one shared with you.
-   With no maps, the page says *No maps available — save a web map first.*
-3. Type a **Story title** (required, up to 200 characters) and, if you like, a
-   **Short description**. Both show at the top of the story.
+   **New story**.
+2. On the **New story** page, click a map you own or one shared with you.
+   With no maps, the page says *No maps to choose from yet* and offers **New map**.
+3. Type a **Story title** in the bar across the top (required, up to 200 characters) and, if you like, a
+   **Description**. Both show at the top of the story.
 4. Pan and zoom the map on the right to where the story begins, then click
-   **+ Add step from current view**.
+   **Add step from current view**.
 5. Fill in the step (see the next section), and repeat step 4 for each step.
-6. Click **Create story**. The button stays disabled until the story has a title and at least one
+6. Click **Create story**, at the right of the bar. The button stays disabled until the story has a title and at least one
    step.
 
 After the first save, the button reads **Save**, and a **View** button opens the story as readers
 see it. Saving takes effect immediately: there are no drafts, no publish step and no autosave, so
-save before you leave the page. Who can read the story is set by sharing.
+save before you leave the page. The bar shows **Unsaved** until you do, and Talus asks before you leave with unsaved changes. Who can read the story is set by sharing.
 
 ## Add a step with a map view
 
 1. Move the editor's map to the view you want. If you rotate or tilt it, the step shows
    *Rotated …° · tilted …°* and a **North-up** button that resets it to flat and north-up.
-2. Click **+ Add step from current view** for a new step, or **Use current view** on an existing
+2. Click **Add step from current view** for a new step, or **Use current view** on an existing
    step to replace its view.
 3. Type a **Step heading (optional)** and the step text. The text is plain: no bold, links, lists
    or other formatting.
 4. To control which layers draw, tick **Set layer visibility for this step**, then tick the layers
    to show.
 5. Click **Preview** to move the map to the step's saved view, with its layers, swipe and image.
-6. Use **↑** and **↓** to reorder steps, and **✕** to delete one. A deleted step is not
+6. Use the up and down arrows to reorder steps, and the trash icon to delete one. A deleted step is not
    confirmed first; nothing changes until you save.
 
 ## Add an image from one of your layers
@@ -102,10 +102,10 @@ highlight does not animate. There are no extra keyboard shortcuts.
 
 ## Share a story
 
-On the **Stories** tab, **Edit**, **Share** and **Delete** appear on stories under **My stories**
+On the **Stories** tab, the **Edit story**, **Share story** and **Delete story** icons appear on your own stories
 for publishers and administrators.
 
-1. Click **Share** on the story.
+1. Click **Share story** on the story's row.
 2. Under **Sharing level**, choose **Owner Only**, **Organization Only** or **Public Access**.
    Under **Groups**, tick any groups to share with; the list shows the groups you may share to.
 3. Click **Save**.
@@ -152,7 +152,7 @@ map's other layers, so check those yourself.
 - ***unknown map: …*** The map was deleted or is no longer shared with you.
 - ***Image unavailable*** (in the editor): the photo was deleted, or you can no longer view its
   layer. Use **Change image** or **Remove image**.
-- **Delete is grayed out:** delete protection is on for that story. A new story is not protected, and this release has no control in the portal that turns the protection on or off for a story: it can only have been set, and can only be cleared, through the API, by the owner or an administrator.
+- **Delete shows a padlock:** delete protection is on for that story. A new story is not protected, and this release has no control in the portal that turns the protection on or off for a story: it can only have been set, and can only be cleared, through the API, by the owner or an administrator.
 - **An administrator sees *Talus+ entitlement expired …*:** the term has ended. Stories keep
   working; new releases and support need renewal (**Upload renewal license…**).
 

@@ -16,6 +16,7 @@ import { HIDDEN_FIELDS, fieldLabel } from '@/features/map/fields'
 import { ApiError, fetchLayerColumns, httpNote } from '@/lib/api'
 import type { LayerColumn, WebMapPopupConfig } from '@/lib/api'
 import CloseButton from '@/components/CloseButton'
+import ScopeLine from '@/features/map/ScopeLine'
 
 const MAX_FIELDS = 30 // mirrors PopupConfig bounds (web_maps.py _MAX_POPUP_FIELDS)
 
@@ -138,6 +139,8 @@ export default function PopupsPanel({
         <CloseButton onClick={onClose} />
       </div>
 
+      <ScopeLine scope="map" />
+
       {columnsError ? (
         <p className="sign-form__error">Could not load fields ({columnsError})</p>
       ) : !rows ? (
@@ -221,10 +224,10 @@ export default function PopupsPanel({
             Reset to defaults
           </button>
         )}
-        <button type="button" className="btn btn--sm" onClick={onClose}>
+        <button type="button" className="btn btn--sm btn--ghost" onClick={onClose}>
           Cancel
         </button>
-        <button type="button" className="btn btn--sm" onClick={apply} disabled={!rows}>
+        <button type="button" className="btn btn--sm btn--primary" onClick={apply} disabled={!rows}>
           Apply
         </button>
       </div>

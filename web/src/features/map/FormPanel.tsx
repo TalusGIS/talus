@@ -18,6 +18,9 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, Plus, Trash2, X } from 'lucide-react'
 
 import CloseButton from '@/components/CloseButton'
+import Fold from '@/components/Fold'
+import useConfirm from '@/components/useConfirm'
+import ScopeLine, { SAVE_TO_LAYER } from '@/features/map/ScopeLine'
 import SlotForm from '@/features/map/SlotForm'
 import { inputTypeFor, loadFormFields, loadFormFieldsError } from '@/features/map/slotFormModel'
 import { formTimeToSend, storedToLocalInput } from '@/lib/localTime'
@@ -117,6 +120,8 @@ export default function FormPanel({
   onSaved,
   onClose,
 }: FormPanelProps) {
+  // One inspector is open at a time, on one layer, so the layer's id makes a heading's id its own.
+  const ids = `form-${layerId}`
   const [fields, setFields] = useState<CustomField[] | null>(null)
   const [domainValues, setDomainValues] = useState<Record<string, DomainValue[]>>({})
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -323,6 +328,19 @@ export default function FormPanel({
     }
   }
 
+  // Reset writes to the layer at once, unlike every other control on this tab, and removes the whole
+  // form, which no screen can bring back. So it asks first, and says what goes.
+  const { confirm, confirmDialog } = useConfirm()
+  function askReset(): void {
+    confirm({
+      title: 'Reset this layer’s form?',
+      consequence: 'Its sections, rules, templates and Talus Field lists are removed for every map and for Talus Field. This can’t be undone.',
+      confirmLabel: 'Reset form',
+      tone: 'danger',
+      onConfirm: reset,
+    })
+  }
+
   async function reset() {
     setSaving(true)
     setErrors([])
@@ -425,6 +443,8 @@ export default function FormPanel({
   }
 
   const sortable = (fields ?? []).filter((f) => f.dataType !== 'boolean')
+  // Is there anything for Reset to clear? A yes or no, so that a count of none is never what gets drawn.
+  const hasForm = !!initial || groups.length > 0 || templates.length > 0 || inboxes.length > 0
 
   return (
     <div className="styles-panel form-panel">
@@ -432,6 +452,8 @@ export default function FormPanel({
         <h3 className="styles-panel__title">Form · {layerLabel}</h3>
         <CloseButton onClick={onClose} />
       </div>
+
+      <ScopeLine scope="layer" />
 
       {loadError ? (
         <p className="sign-form__error">Could not load fields ({loadError})</p>
@@ -441,13 +463,23 @@ export default function FormPanel({
         <p className="styles-panel__muted">This layer has no fields yet. Add fields on the layer's Fields page first.</p>
       ) : (
         <>
-          {/* ---- sections ---- */}
-          <div className="form-panel__bar">
-            <p className="styles-panel__muted">Sections, top to bottom. Fields left out show in a trailing “Other”.</p>
-            <button type="button" className="btn btn--sm" onClick={addGroup}>
-              <Plus size={13} aria-hidden="true" /> Section
-            </button>
-          </div>
+          {/* Three parts, each under its own heading with its Add button beside it. One sentence says what
+              the part is; the rest of the explanation is folded, so the column is the controls. */}
+          <section className="form-block" aria-labelledby={`${ids}-sections`}>
+            <div className="form-block__head">
+              <h4 className="form-block__title" id={`${ids}-sections`}>
+                Sections
+              </h4>
+              <button type="button" className="btn btn--sm" onClick={addGroup}>
+                Add section
+              </button>
+            </div>
+            <Fold className="form-block__line" lead="Groups of fields, in the order the form shows them.">
+              <p>
+                A field left out of every section shows in a last group, “Other”. Choose a field’s name to set when
+                it is shown, when it is required, or to make it read-only.
+              </p>
+            </Fold>
           {groups.map((g, gi) => (
             <div className="form-panel__group" key={gi}>
               <div className="form-panel__grouphead">
@@ -548,13 +580,18 @@ export default function FormPanel({
             </div>
           )}
 
-          {/* ---- templates ---- */}
-          <div className="form-panel__bar">
-            <p className="styles-panel__muted">Templates — the “Add” chips a crew picks from; each pre-fills values.</p>
-            <button type="button" className="btn btn--sm" onClick={addTemplate}>
-              <Plus size={13} aria-hidden="true" /> Template
-            </button>
-          </div>
+          </section>
+
+          <section className="form-block" aria-labelledby={`${ids}-templates`}>
+            <div className="form-block__head">
+              <h4 className="form-block__title" id={`${ids}-templates`}>
+                Templates
+              </h4>
+              <button type="button" className="btn btn--sm" onClick={addTemplate}>
+                Add template
+              </button>
+            </div>
+            <p className="form-block__line">The “Add” choices a crew picks from. Each one fills in values.</p>
           {templates.map((t) => (
             <div className="form-panel__group" key={t.id}>
               <div className="form-panel__grouphead">
@@ -600,16 +637,28 @@ export default function FormPanel({
             </div>
           ))}
 
-          {/* ---- inboxes ---- */}
-          <div className="form-panel__bar">
-            <p className="styles-panel__muted">
-              Inboxes — lists in Talus Field of the records a crew should work through, such as “Assigned to me”. A
-              list is not a permission: anyone who can see this layer can see every record.
-            </p>
-            <button type="button" className="btn btn--sm" onClick={addInbox} disabled={inboxes.length >= MAX_INBOXES}>
-              <Plus size={13} aria-hidden="true" /> Inbox
-            </button>
-          </div>
+          </section>
+
+          <section className="form-block" aria-labelledby={`${ids}-inboxes`}>
+            <div className="form-block__head">
+              <h4 className="form-block__title" id={`${ids}-inboxes`}>
+                Inboxes
+              </h4>
+              <button type="button" className="btn btn--sm" onClick={addInbox} disabled={inboxes.length >= MAX_INBOXES}>
+                Add inbox
+              </button>
+            </div>
+            {/* That a list hides nothing stays in view: it is the one thing here a person could get wrong
+                in a way that matters. */}
+            <Fold
+              className="form-block__line"
+              lead="Lists in Talus Field of records for a crew to work through. A list is not a permission."
+            >
+              <p>
+                An inbox such as “Assigned to me” lists the records that meet every one of its conditions. Anyone who
+                can see this layer can still see every record. A layer can have up to {MAX_INBOXES} inboxes.
+              </p>
+            </Fold>
           {inboxes.map((b) => (
             <div className="form-panel__group" key={b.id}>
               <div className="form-panel__grouphead">
@@ -681,6 +730,8 @@ export default function FormPanel({
             </div>
           ))}
 
+          </section>
+
           {attachmentsEnabled && (
             <label className="form-panel__mini form-panel__photo">
               <input type="checkbox" checked={photoPrompt} onChange={(e) => setPhotoPrompt(e.target.checked)} />
@@ -724,18 +775,22 @@ export default function FormPanel({
       )}
 
       <div className="sign-form__actions">
-        {(initial || groups.length || templates.length || inboxes.length) && (
-          <button type="button" className="btn btn--sm popups-panel__reset" disabled={saving} onClick={() => void reset()}>
+        {hasForm && (
+          <button type="button" className="btn btn--sm popups-panel__reset" disabled={saving} onClick={askReset}>
             Reset to default
           </button>
         )}
-        <button type="button" className="btn btn--sm" onClick={onClose}>
-          Cancel
-        </button>
-        <button type="button" className="btn btn--sm" onClick={() => void save()} disabled={!fields || saving}>
-          {saving ? 'Saving…' : savedFlash ? 'Saved ✓' : 'Save'}
-        </button>
+        {/* Kept together: where the three do not fit one line, these two move down as a pair. */}
+        <span className="inspector-actions__pair">
+          <button type="button" className="btn btn--sm btn--ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="button" className="btn btn--sm btn--primary" onClick={() => void save()} disabled={!fields || saving}>
+            {saving ? 'Saving…' : savedFlash ? 'Saved ✓' : SAVE_TO_LAYER}
+          </button>
+        </span>
       </div>
+      {confirmDialog}
     </div>
   )
 }

@@ -177,6 +177,20 @@ A normal upgrade takes **well under a minute** of installer time; the backup is 
 
 ## Per-version notes
 
+### Upgrading to v1.6.0
+
+- **From 1.5.1, 1.5.0, 1.4.0, any 1.3 release, 1.2.0 or any 1.1 release, with `scripts/talus-upgrade.sh` or by the standard procedure above.**
+  This release has no database migration of its own. Back up first all the same, as the procedure says; the upgrade command takes its own
+  safety copy. Coming from before 1.5.0, read its note below as well, and coming from before 1.3.0, that one too. The upgrade pulls a
+  new api image.
+- **Talus+ needs the 1.6.0 bundle.** Apply it as step 2 of **Talus+ installs** below; an earlier bundle is refused. With the upgrade
+  command, keep the bundle outside the install folder: the upgrade replaces what is in it.
+- **Talus Field updates itself.** People open it once with a signal, close it fully and open it again.
+- **The portal's screens change, so tell the people who use it.** The Catalog's six buttons are now Import and New layer, Manage stays
+  open after a save, and Admin's Backups page is Backups & recovery. Nothing has to be set up again. The user guides in `docs/` describe
+  the screens as they are now.
+- **Offboarding:** Delete is refused while a person still owns anything. Use **Transfer…** on the Users page first.
+
 ### Upgrading to v1.5.1
 
 - **From 1.5.0, 1.4.0, any 1.3 release, 1.2.0 or any 1.1 release, with `scripts/talus-upgrade.sh` or by the standard procedure above.**
@@ -352,6 +366,10 @@ it. If you instead run `sudo docker compose run --rm flyway migrate` directly, t
    geometry type or CRS are fine; only *new* functions need the re-scan.)
 
 ## Talus+ installs
+
+Download the Talus+ bundle for the new release before you start: from the link in the release email, or
+at any time from [download.talusgis.com](https://download.talusgis.com) with your license file
+(`talus-plus-runbook.md` §3).
 
 A Talus+ install upgrades in two steps, both re-runnable:
 

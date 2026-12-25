@@ -18,7 +18,7 @@ Only a raster's owner or an administrator can manage or delete it. Anyone else s
 ## Upload an aerial image
 
 1. Go to **Catalog** and choose **Rasters**.
-2. Click **+ Upload raster**. Only publishers and administrators see it.
+2. Click **Upload raster**. Only publishers and administrators see it.
 3. Under **File**, choose the file. The picker offers .tif, .tiff, .cog, .jp2 and .img files.
 4. Under **Details**, check **Title \*** (filled from the file name, up to 200 characters). **Description** is optional.
 5. Click **Upload**. The button reads **Uploading…** until the server finishes.
@@ -32,17 +32,17 @@ dialog closes. The default limit is 5,120 MB per file.
 
 ## Manage a raster
 
-Click the gear (**Manage raster**) on the raster's row. The dialog has four tabs.
+Click the gear (**Manage raster**) on the raster's row. The dialog lists four sections down the left.
 
 - **Sharing**: choose **Owner Only**, **Organization Only** or **Public Access**, tick any **Groups**, and click
   **Save**. **Public Access** works only when an administrator has turned public access on. A non-administrator also
   needs the organization to let non-admins share publicly.
-- **Metadata**: the descriptive record. It must be complete before the raster can go to Open Data.
 - **Open Data**: see below.
+- **Metadata**: the descriptive record. It must be complete before the raster can go to Open Data.
 - **Settings**:
-  - **Allow download / export**: when off, the raster can still be viewed and streamed as WMTS, but not downloaded or
+  - **Download and export**: when off, the raster can still be viewed and streamed as WMTS, but not downloaded or
     read over WCS. Use it for licensed imagery.
-  - **Protect this raster from deletion**: while on, nobody can delete the raster, administrators included.
+  - **Delete protection**: while on, nobody can delete the raster, administrators included.
   - **Used in**: the maps that use this raster.
   - **Transfer ownership**: shown to administrators, and to owners when the organization allows transfers.
 
@@ -54,7 +54,7 @@ removed from the server. This can’t be undone." A protected raster shows a pad
 ## Put a raster on a map
 
 - In the catalog, click the raster's name. A new map opens with the raster added.
-- In any map, click **Add layers**, find it under **Rasters**, and click **+ Add**.
+- In any map, click **Add layers**, find it under **Rasters**, and click **Add**.
 
 The raster goes to the bottom of the **Layers** list. Its row has a checkbox, an opacity slider, **Zoom to**, **Move
 up**, **Move down**, **Remove from map**, and, when downloads are allowed, an **Export / download** icon. A
@@ -79,18 +79,18 @@ megapixels (about 8,000 × 8,000). For a larger area, downsample to between 1 an
 
 ## Use a raster in QGIS, ArcGIS Pro or a script
 
-Click the plug icon (**Use in…**) on the raster's catalog row. Under **I want to…**, choose **Stream in ArcGIS Pro**,
+Click the plug icon (**Use in…**) on the raster's catalog row, then choose **Stream in ArcGIS Pro**,
 **Stream in QGIS** (WMTS imagery), **Query live values in ArcGIS Pro**, **Query live values in QGIS** (WCS pixel
-values), or **Download a copy**. The wizard gives the address, the steps, and a connection test. Live values and
-downloads need **Allow download / export** turned on. See `connect-desktop.md` for the details.
+values), or **Download a copy**. The dialog gives the address, the steps, and a connection test. Live values and
+downloads need **Download and export** turned on. See `connect-desktop.md` for the details.
 
 ## Publish a raster to Open Data
 
 You must be in the Open Data group or be an administrator, and public access must be on in **Admin** → **Sharing &
 access**.
 
-1. In **Manage raster**, complete the **Metadata** tab.
-2. On the **Open Data** tab, click **Curate into Open Data…**, then **Yes, publish publicly**.
+1. In **Manage raster**, complete the **Metadata** section.
+2. In the **Open Data** section, click **Curate into Open Data…**, then **Yes, publish publicly**.
 
 This makes the raster public. Its Open Data page shows a preview and a WMTS address, plus GeoTIFF and Cloud-Optimized
 GeoTIFF downloads and a WCS address when downloads are allowed. **Remove from Open Data** does not make it private;
@@ -168,8 +168,8 @@ lists**, because streamed maps cannot load there. Everything else here works off
 | "could not convert this raster to a COG." | Convert to Cloud-Optimized GeoTIFF in QGIS or GDAL, then upload that. |
 | "selected area is … px at native resolution, over the … MP export cap …" | Draw a smaller box, or fill in the downsample field. |
 | "the selected area does not overlap this raster" | Draw the box over the raster. |
-| "this raster is marked view-only (not downloadable)" | Ask the owner to turn on **Allow download / export**. |
-| "raster is delete-protected — turn off delete protection before deleting" | Untick **Protect this raster from deletion** in **Settings**. |
+| "this raster is marked view-only (not downloadable)" | Ask the owner to turn on **Download and export**. |
+| "raster is delete-protected — turn off delete protection before deleting" | Turn off **Delete protection** in **Settings**. |
 | "could not reach the Protomaps builds index — no egress? …" | The server has no internet access. Use **Upload .pmtiles…**. |
 | "a provisioning operation is already running" | Wait for the current fetch or upload to finish. |
 

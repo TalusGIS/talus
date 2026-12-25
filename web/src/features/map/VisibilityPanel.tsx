@@ -3,8 +3,8 @@
  * zooms at which a layer is drawn, in two halves in one place —
  *   - THIS MAP: "use the layer's range" (the default) or "set a range for this map", for anyone who can
  *     edit the map. Applied to the map like labels and filters, and saved with it.
- *   - THE LAYER'S DEFAULT: for the layer's owner or an admin, hosted layers and views only. Saved at once
- *     to the layer's style (the existing renderer route), so it reaches every map that uses the layer's
+ *   - THE LAYER'S DEFAULT: for the layer's owner or an admin, hosted layers and views only. Saved on
+ *     the press of its button to the layer's style (the existing renderer route), so it reaches every map that uses the layer's
  *     range.
  * The control is a two-ended slider with named local-government stops, a "current map view" choice and a
  * typed zoom for each end; each stop shows its zoom and the approximate scale at this map's centre. What is
@@ -16,6 +16,7 @@ import { useEffect, useId, useState } from 'react'
 import type maplibregl from 'maplibre-gl'
 
 import CloseButton from '@/components/CloseButton'
+import { SAVE_TO_LAYER, SAVED_ON_PRESS, SCOPE_WORDS } from '@/features/map/ScopeLine'
 import {
   describeRange,
   editorFrom,
@@ -268,6 +269,8 @@ export default function VisibilityPanel({
 
       <section className="visibility-panel__section" aria-label="This map">
         <h4 className="visibility-panel__heading">On this map</h4>
+        {/* This tab writes to both places, so each half says its own, in the words the other tabs use. */}
+        <p className="styles-panel__muted visibility-panel__when">{SCOPE_WORDS.map.when}</p>
         <label className="styles-panel__radio">
           <input type="radio" checked={!own} onChange={() => setOwn(false)} />
           Use the layer’s range: {describeRange(defaultRange)}
@@ -285,10 +288,10 @@ export default function VisibilityPanel({
           </p>
         )}
         <div className="sign-form__actions">
-          <button type="button" className="btn btn--sm" onClick={onClose}>
+          <button type="button" className="btn btn--sm btn--ghost" onClick={onClose}>
             Cancel
           </button>
-          <button type="button" className="btn btn--sm" disabled={!!mapProblem} onClick={() => onApplyMap(pendingMap)}>
+          <button type="button" className="btn btn--sm btn--primary" disabled={!!mapProblem} onClick={() => onApplyMap(pendingMap)}>
             Apply
           </button>
         </div>
@@ -298,7 +301,7 @@ export default function VisibilityPanel({
         <section className="visibility-panel__section" aria-label="The layer's default">
           <h4 className="visibility-panel__heading">The layer’s default</h4>
           <p className="styles-panel__muted">
-            Every map that uses the layer’s range draws it here. Saved to the layer straight away.
+            Every map that uses the layer’s range draws it here. {SAVED_ON_PRESS}
           </p>
           <RangeEditor
             value={defEdit}
@@ -313,13 +316,14 @@ export default function VisibilityPanel({
           {defError && <p className="sign-form__error">{defError}</p>}
           {defSaved && !defChanged && <p className="styles-panel__muted">Saved.</p>}
           <div className="sign-form__actions">
+            {/* Outlined: the tab has one filled button, and it is the map's. */}
             <button
               type="button"
               className="btn btn--sm"
               disabled={defBusy || !!defProblem || !defChanged}
               onClick={() => void saveDefault()}
             >
-              {defBusy ? 'Saving…' : 'Save default'}
+              {defBusy ? 'Saving…' : SAVE_TO_LAYER}
             </button>
           </div>
         </section>

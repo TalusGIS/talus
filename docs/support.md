@@ -7,8 +7,8 @@ For Talus+ customers, the signed agreement governs.
 ## Where to write
 
 - **Support and troubleshooting:** `support@talusgis.com`. Include your release version and, if you have one,
-  the request id from the Talus Helper's support summary. The first reply may come from an automated assistant,
-  so you get an answer quickly; it says it is AI-generated, and you can ask for a person to follow up.
+  the request id from the Talus Helper's support summary. For Talus+ customers, the first reply may come from an
+  automated assistant; it says it is AI-generated, and you can ask for a person to follow up.
 - **Security reports:** `security@talusgis.com`, or the repository's private vulnerability reporting. This mailbox
   is read by a person only. See `SECURITY.md`.
 - **Sales and general questions:** `info@talusgis.com`.

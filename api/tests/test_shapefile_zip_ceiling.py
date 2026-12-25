@@ -41,7 +41,7 @@ def test_past_the_ceiling_it_stops_with_413(monkeypatch):
     monkeypatch.setattr(file_ingest, "SHAPEFILE_UNPACKED_CEILING", 200)
     with pytest.raises(HTTPException) as exc:
         file_ingest.open_shapefile_zip(_zipped_shapefile())
-    assert exc.value.status_code == 413 and "Import data" in exc.value.detail
+    assert exc.value.status_code == 413 and "use Import in the Catalog" in exc.value.detail
 
 
 def test_no_member_is_read_whole_without_counting(monkeypatch):

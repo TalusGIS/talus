@@ -15,6 +15,7 @@ import { HIDDEN_FIELDS, fieldLabel } from '@/features/map/fields'
 import { ApiError, fetchLayerColumns, httpNote } from '@/lib/api'
 import type { LayerColumn, WebMapLabelConfig } from '@/lib/api'
 import CloseButton from '@/components/CloseButton'
+import ScopeLine from '@/features/map/ScopeLine'
 
 // The shared style defaults (§3.5 of the decision doc): 12px near-black text with a white halo reads on
 // BOTH light and dark basemaps, and never depends on which basemap was active when the author clicked.
@@ -106,6 +107,8 @@ export default function LabelsPanel({
         <CloseButton onClick={onClose} />
       </div>
 
+      <ScopeLine scope="map" />
+
       {/* Fields already read stay, with what is being set among them, when a later read fails. */}
       {!columns ? (
         columnsError ? (
@@ -189,10 +192,10 @@ export default function LabelsPanel({
             Remove labels
           </button>
         )}
-        <button type="button" className="btn btn--sm" onClick={onClose}>
+        <button type="button" className="btn btn--sm btn--ghost" onClick={onClose}>
           Cancel
         </button>
-        <button type="button" className="btn btn--sm" onClick={apply} disabled={!columns || !field}>
+        <button type="button" className="btn btn--sm btn--primary" onClick={apply} disabled={!columns || !field}>
           Apply
         </button>
       </div>

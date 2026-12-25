@@ -193,6 +193,8 @@ export default function GeocodeSearch({
       if (open && activeIdx >= 0 && suggestions[activeIdx]) pickSuggestion(suggestions[activeIdx])
       else submitFreeText()
     } else if (e.key === 'Escape') {
+      // Used here, and said to be: a dialog around this search must not also close on it.
+      e.preventDefault()
       if (open) setOpen(false)
       else collapse()
     }

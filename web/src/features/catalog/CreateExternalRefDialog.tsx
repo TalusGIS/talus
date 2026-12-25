@@ -4,7 +4,7 @@ import { EXT_KIND_LABEL, EXT_PALETTE, probeExternalUrl } from '@/features/map/ad
 import type { ExternalProbe } from '@/features/map/addFromUrl'
 import { ApiError, createExternalRef } from '@/lib/api'
 import type { ExternalRef } from '@/lib/api'
-import CloseButton from '@/components/CloseButton'
+import Dialog, { DialogActions } from '@/components/Dialog'
 
 /**
  * "+ New reference" (decision-external-catalog-items.md §2.4): the Catalog's create form for a
@@ -71,97 +71,81 @@ export default function CreateExternalRefDialog({
   }
 
   return (
-    <div className="modal__backdrop" role="presentation" onClick={onClose}>
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="New reference"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal__header">
-          <h2 className="modal__title">New reference</h2>
-          <CloseButton onClick={onClose} />
+    <Dialog
+      title="New reference"
+      onClose={onClose}
+      busy={saving}
+      dirty={urlText.trim() !== '' || probe !== null}
+    >
+      <section className="modal__section">
+        <p className="modal__muted">
+          Reference a service another organization hosts — an ArcGIS feature or image service, a
+          GeoJSON URL, or an XYZ tile template. Nothing is copied: the layer stays on the remote
+          server, and this item is a shareable pointer map authors can add from Add layers.
+        </p>
+        <div className="add-layers__url-row">
+          <input
+            type="url"
+            placeholder="Paste a service or file URL…"
+            value={urlText}
+            onChange={(e) => setUrlText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && urlText.trim() && !busy) runProbe()
+            }}
+            aria-label="Service URL"
+          />
+          <button type="button" className="btn btn--xs" disabled={busy || !urlText.trim()} onClick={runProbe}>
+            {busy ? 'Checking…' : 'Check'}
+          </button>
         </div>
+        {error && <p className="sign-form__error">{error}</p>}
+      </section>
 
+      {probe && (
         <section className="modal__section">
-          <p className="modal__muted">
-            Reference a service another organization hosts — an ArcGIS feature or image service, a
-            GeoJSON URL, or an XYZ tile template. Nothing is copied: the layer stays on the remote
-            server, and this item is a shareable pointer map authors can add from Browse.
-          </p>
-          <div className="add-layers__url-row">
-            <input
-              type="url"
-              placeholder="Paste a service or file URL…"
-              value={urlText}
-              onChange={(e) => setUrlText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && urlText.trim() && !busy) runProbe()
-              }}
-              aria-label="Service URL"
-            />
-            <button type="button" className="btn btn--xs" disabled={busy || !urlText.trim()} onClick={runProbe}>
-              {busy ? 'Checking…' : 'Check'}
-            </button>
-          </div>
-          {error && <p className="sign-form__error">{error}</p>}
-        </section>
-
-        {probe && (
-          <section className="modal__section">
-            <div className="modal__muted">{EXT_KIND_LABEL[probe.externalKind]}</div>
-            <input
-              type="text"
-              value={title}
-              maxLength={80}
-              onChange={(e) => setTitle(e.target.value)}
-              aria-label="Reference title"
-            />
-            <textarea
-              value={description}
-              maxLength={2000}
-              rows={2}
-              placeholder="Description (optional) — what this service is and who publishes it"
-              onChange={(e) => setDescription(e.target.value)}
-              aria-label="Description"
-            />
-            {(probe.externalKind === 'arcgis-feature' || probe.externalKind === 'geojson') && (
-              <div className="modal__swatches">
-                {EXT_PALETTE.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    className={`modal__swatch${color === c ? ' is-selected' : ''}`}
-                    style={{ background: c }}
-                    aria-label={`Color ${c}`}
-                    aria-pressed={color === c}
-                    onClick={() => setColor(c)}
-                  />
-                ))}
-              </div>
-            )}
-            <div className="modal__muted">
-              {probe.featureCount !== null && <>{probe.featureCount.toLocaleString()} features</>}
-              {probe.where && <> · filtered: <code>{probe.where}</code></>}
+          <div className="modal__muted">{EXT_KIND_LABEL[probe.externalKind]}</div>
+          <input
+            type="text"
+            value={title}
+            maxLength={80}
+            onChange={(e) => setTitle(e.target.value)}
+            aria-label="Reference title"
+          />
+          <textarea
+            value={description}
+            maxLength={2000}
+            rows={2}
+            placeholder="Description (optional) — what this service is and who publishes it"
+            onChange={(e) => setDescription(e.target.value)}
+            aria-label="Description"
+          />
+          {(probe.externalKind === 'arcgis-feature' || probe.externalKind === 'geojson') && (
+            <div className="modal__swatches">
+              {EXT_PALETTE.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  className={`modal__swatch${color === c ? ' is-selected' : ''}`}
+                  style={{ background: c }}
+                  aria-label={`Color ${c}`}
+                  aria-pressed={color === c}
+                  onClick={() => setColor(c)}
+                />
+              ))}
             </div>
-          </section>
-        )}
+          )}
+          <div className="modal__muted">
+            {probe.featureCount !== null && <>{probe.featureCount.toLocaleString()} features</>}
+            {probe.where && <> · filtered: <code>{probe.where}</code></>}
+          </div>
+        </section>
+      )}
 
-        <div className="sign-form__actions">
-          <button type="button" className="btn btn--sm" onClick={onClose} disabled={saving}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="btn btn--sm"
-            disabled={!probe || saving}
-            onClick={() => void create()}
-          >
-            {saving ? 'Creating…' : 'Create reference'}
-          </button>
-        </div>
-      </div>
-    </div>
+      <DialogActions>
+        <button type="button" className="btn btn--primary" disabled={!probe || saving} onClick={() => void create()}>
+          {saving ? 'Creating…' : 'Create reference'}
+        </button>
+      </DialogActions>
+    </Dialog>
   )
 }

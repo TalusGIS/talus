@@ -14,7 +14,7 @@ is a deliberate operator procedure, **not** an in-product button. Read the whole
 ## What a backup set contains
 
 Each backup writes to the backup target (the `talus-backups` folder on the storage volume by default, or your
-off-host S3 destination — set in **Admin → Backups & recovery → Destination**, or via `BACKUP_S3_*` in `.env`).
+off-host S3 destination — set in **Admin → Backups & recovery → Change destination**, or via `BACKUP_S3_*` in `.env`).
 
 Talus keeps its state in three databases and on the storage volume, so a backup set contains **three database
 dumps + the stored files**:
@@ -78,15 +78,15 @@ when it is off-host (see "Restoring media"). **A `talusgis`-only restore loses l
 The destination can be set two ways, and a restore on a dead or new host can't ask the portal which one
 was live:
 
-- **Portal-set:** Admin → Backups & recovery → Destination — stored in the database,
-  wins over env. The panel shows the endpoint, bucket, and access key; destination changes are also in the
+- **Portal-set:** Admin → Backups & recovery → Edit destination — stored in the database,
+  wins over env. The dialog shows the endpoint, bucket, and access key; destination changes are also in the
   admin audit log (`backup_destination_updated`).
 - **Env-set:** `BACKUP_S3_*` in `.env` (the deployment default when no portal override exists).
 
 **Write down, somewhere that survives the host: the endpoint URL, the bucket, the access key, and the
 secret key.** Talus stores the secret encrypted and **can never display it back** — the copy in your own
 password vault is the one a from-zero restore will use. Every catalog row also records the target it was
-written to, so the Admin → Backups & recovery table tells you where each existing set lives.
+written to, so the Admin → Backups & recovery table tells you where each existing set lives (open a row with the arrow at its left and read **Stored at**).
 
 If the destination was portal-set, the restore/drill scripts (which read env) need it **passed
 explicitly** — export `BACKUP_S3_ENDPOINT` / `BACKUP_S3_ACCESS_KEY` / `BACKUP_S3_SECRET_KEY` (and
@@ -101,7 +101,7 @@ destination, or from the `talus-backups` folder on the storage volume if it was 
 
 If encryption recipients were configured (the panel's **Encryption recipients**, or
 `BACKUP_AGE_RECIPIENTS` in `.env`), every artifact is stored as **ciphertext** with a **`.age`** suffix
-(the **Admin → Backups & recovery** page shows "encryption 🔒 on"). The running Talus system **cannot** decrypt
+(the **Admin → Backups & recovery** page shows **Encryption** as "On"). The running Talus system **cannot** decrypt
 them — that's the point. Decryption happens here, with the **`age` private key you kept off-host**:
 
 ```
@@ -126,7 +126,7 @@ Decrypt **all three** dumps (talusgis / keycloak / openfga) before restoring.
 If you enabled the lifeboat, the set carries an encrypted `.env`. Use it as the master key instead of an
 operator-preserved copy — it is point-in-time-consistent with the dumps (its OpenFGA IDs match the restored
 tuples by construction). On a server that still runs, download it from the backup's row on
-**Admin → Backups & recovery** (the **"🛟 .env (encrypted)"** button, separate from **Download**). Otherwise copy
+**Admin → Backups & recovery** (the **".env (encrypted)"** button, separate from **Download**). Otherwise copy
 `env/.env-<stamp>.age` from the backup target. Then decrypt it with the **same off-host private key**:
 
 ```
@@ -393,7 +393,7 @@ Keep the license file and the bundle where you keep your `.env` copy and your ba
 - On a Talus+ server: **Admin → Talus+ → License** shows your organization and modules.
 - **Delete drill throwaways.** A backup taken while a restore drill ran contains that drill's throwaway
   verification admin (`tverify-admin-<hex>` — effectively locked: random password, never persisted). After
-  a real restore, remove any `tverify-*` account: in **Admin → Users**, **Disable** it, then **Delete** it
+  a real restore, remove any `tverify-*` account: in **Admin → Users**, open its ⋯ menu and choose **Disable**, then **Delete**
   (which deletes its sign-in account too).
 
 ---
@@ -409,7 +409,7 @@ Keep the license file and the bundle where you keep your `.env` copy and your ba
 - **The three pre-restore dumps are your undo.** If a restore turns out wrong, restore all three back with the same commands (each database is dropped and created empty first).
 - **Off-host is the real protection.** If **Admin → Backups & recovery** warns that backups are on the same host, you are protected against bad
   data / bad upgrades but **not** host loss — set an off-host destination in **Admin → Backups & recovery →
-  Destination** (test it before you save; see `dr-hardening.md` for choosing and hardening a target).
+  Change destination** (test it before you save; see `dr-hardening.md` for choosing and hardening a target).
 - **Why no in-product restore button:** restoring the live database from inside the running api (its own
   connection pool live, restoring its own database) is a footgun. The portal deliberately keeps restore as
   this audited, deliberate operator procedure.
@@ -435,7 +435,7 @@ the data, the sign-in accounts and the sharing came back and work together.
 **What it does.** It starts the **real** compose file under a separate project (`-p talus-restoredrill`,
 overlay `docker-compose.drill.yml`), restores the three dumps into empty databases, starts sign-in,
 authorization and the api on them, copies the media archive, read through the api from your backup destination
-(set in Admin → Backups or in `.env`, on this machine or off-host), into the drill's storage volume, and checks:
+(set in Admin → Backups & recovery or in `.env`, on this machine or off-host), into the drill's storage volume, and checks:
 
 - the counts of layers, sign-in accounts and sharing records equal the live counts (with a fresh backup) or
   are at least one (with `--backup-id`);

@@ -3,6 +3,8 @@ import { useEffect, useState } from 'react'
 import { ApiError, fetchDeleteProtection, setDeleteProtection } from '@/lib/api'
 import type { FavoriteItemType } from '@/lib/api'
 
+import SettingRow from './SettingRow'
+
 /**
  * Talus 24 c4 — the "Delete protection" section shared by the map and layer Manage dialogs.
  *
@@ -63,28 +65,13 @@ export default function DeleteProtectionToggle({
   }
 
   return (
-    <section className="modal__section">
-      <p className="modal__section-title">Delete protection</p>
-      {value === null && loadError === null ? (
-        <p className="modal__muted">Loading…</p>
-      ) : (
-        <label className="share-dialog__row">
-          <input
-            type="checkbox"
-            checked={value ?? false}
-            disabled={saving || value === null}
-            onChange={(e) => void toggle(e.target.checked)}
-          />
-          <span className="share-dialog__text">
-            <span className="share-dialog__name">Protect this {itemNoun} from deletion</span>
-            <span className="share-dialog__hint">
-              While on, this {itemNoun} can’t be deleted by anyone — including administrators —
-              until you turn protection off.
-            </span>
-          </span>
-        </label>
-      )}
-      {(error ?? loadError) && <p className="modal__field-error">{error ?? loadError}</p>}
-    </section>
+    <SettingRow
+      name="Delete protection"
+      line={`While on, no one can delete this ${itemNoun}, administrators included.`}
+      checked={value}
+      disabled={saving}
+      onChange={(next) => void toggle(next)}
+      error={error ?? loadError}
+    />
   )
 }

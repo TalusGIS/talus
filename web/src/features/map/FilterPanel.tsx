@@ -18,6 +18,7 @@ import { HIDDEN_FIELDS, fieldLabel } from '@/features/map/fields'
 import { ApiError, fetchFieldValues, fetchLayerColumns, getCustomDomain, httpNote } from '@/lib/api'
 import type { FilterCondition, LayerColumn } from '@/lib/api'
 import CloseButton from '@/components/CloseButton'
+import ScopeLine from '@/features/map/ScopeLine'
 import { normaliseTimeRow, rowsFromSaved, TIME_OPS, timeConditions } from '@/features/map/timeFilter'
 
 // Backend op count cap — mirrors OperationalLayer.filters (web_maps.py _MAX_FILTERS). "is between" expands
@@ -380,6 +381,8 @@ export default function FilterPanel({
         <CloseButton onClick={onClose} />
       </div>
 
+      <ScopeLine scope="map" />
+
       <p className="styles-panel__muted">Show features where all of these are true:</p>
 
       {/* Fields already read stay, with what is being set among them, when a later read fails. */}
@@ -443,7 +446,7 @@ export default function FilterPanel({
           </ul>
 
           <button type="button" className="btn btn--sm filter-panel__add" onClick={addRow}>
-            + Add condition
+            Add condition
           </button>
         </>
       )}
@@ -454,10 +457,10 @@ export default function FilterPanel({
         <button type="button" className="btn btn--sm" onClick={clearAll} disabled={!columns}>
           Clear all
         </button>
-        <button type="button" className="btn btn--sm" onClick={onClose}>
+        <button type="button" className="btn btn--sm btn--ghost" onClick={onClose}>
           Cancel
         </button>
-        <button type="button" className="btn btn--sm" onClick={apply} disabled={!columns}>
+        <button type="button" className="btn btn--sm btn--primary" onClick={apply} disabled={!columns}>
           Apply
         </button>
       </div>

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp } from 'lucide-react'
+import { ArrowDown, ArrowUp, Plus } from 'lucide-react'
 import { useAuth } from 'react-oidc-context'
 
 import { Highlight } from '@/lib/highlight'
@@ -11,6 +11,7 @@ import {
   createCustomDomain,
   deleteCustomDomain,
   deleteDomainValue,
+  fetchOrgSettings,
   getCustomDomain,
   getDomainUsage,
   listCustomDomains,
@@ -23,6 +24,11 @@ import { readFault } from '@/lib/readFault'
 import Caret from '@/components/Caret'
 import ReadFailed from '@/components/ReadFailed'
 import useConfirm from '@/components/useConfirm'
+import Dialog, { DialogActions } from '@/components/Dialog'
+import PageHeader from '@/components/PageHeader'
+import EmptyState from '@/components/EmptyState'
+import TransferOwnershipSection from '@/features/catalog/TransferOwnershipSection'
+import { afterTransfer } from '@/features/catalog/handedOver'
 
 /**
  * The org-wide **Domains** management page (data-owner-independence arc, slice 2b). Reusable coded-value
@@ -53,6 +59,7 @@ export default function DomainsView() {
   const auth = useAuth()
   const token = auth.user?.access_token ?? ''
   const canCreate = useIsPublisher()
+  const isAdmin = useIsAdmin()
 
   const [domains, setDomains] = useState<CustomDomain[] | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null) // why the last read failed; cleared by the next good one
@@ -85,6 +92,21 @@ export default function DomainsView() {
     refresh()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token])
+
+  // Whether an owner may hand a domain on is the organization's choice. Asked only by somebody it is about;
+  // not knowing leaves the button out, and the server decides either way.
+  const [ownersMayTransfer, setOwnersMayTransfer] = useState(false)
+  const ownsOne = !isAdmin && (domains?.some((d) => d.canEdit) ?? false)
+  useEffect(() => {
+    if (!ownsOne) return
+    let active = true
+    fetchOrgSettings(token)
+      .then((org) => active && setOwnersMayTransfer(org.nonadminCanTransferOwnership))
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [ownsOne, token])
 
   const [valueReads] = useState(() => new LatestRead())
   async function loadAllValues(list: CustomDomain[]): Promise<void> {
@@ -153,22 +175,24 @@ export default function DomainsView() {
 
   return (
     <div className="mp-page">
-      <div className="mp-head">
-        <div>
-          <p className="eyebrow">Data model</p>
-          <h1 className="mp-title">Domains</h1>
-        </div>
-        {canCreate && (
-          <button type="button" className="btn btn--sm" onClick={() => setShowNew((s) => !s)} disabled={busy}>
-            {showNew ? 'Cancel' : '+ New domain'}
-          </button>
-        )}
-      </div>
-      <p className="mp-intro">
-        Reusable picklists. Define a domain once and bind it to fields on any layer — editing it updates
-        everywhere it’s used. You can edit the domains you own; anyone can reuse them.
-        {!canCreate && ' A publisher or an administrator can add a new one.'}
-      </p>
+      <PageHeader
+        eyebrow="Data model"
+        title="Domains"
+        intro={
+          <>
+            Reusable picklists. Define a domain once and bind it to fields on any layer — editing it updates
+            everywhere it’s used. You can edit the domains you own; anyone can reuse them.
+            {!canCreate && ' A publisher or an administrator can add a new one.'}
+          </>
+        }
+        actions={
+          canCreate && (
+            <button type="button" className={`btn ${showNew ? 'btn--ghost' : 'btn--primary'}`} onClick={() => setShowNew((s) => !s)} disabled={busy}>
+              {showNew ? 'Cancel' : <><Plus size={16} aria-hidden="true" />New domain</>}
+            </button>
+          )
+        }
+      />
 
       {showNew && canCreate && (
         <div className="grp-newform">
@@ -183,7 +207,7 @@ export default function DomainsView() {
           </label>
           {error !== null && <p className="sign-form__error">{error}</p>}
           <div>
-            <button type="button" className="btn btn--sm" disabled={busy || newName.trim() === ''} onClick={() => void createDomain()}>
+            <button type="button" className="btn btn--sm btn--primary" disabled={busy || newName.trim() === ''} onClick={() => void createDomain()}>
               {busy ? 'Saving…' : 'Create domain'}
             </button>
           </div>
@@ -216,7 +240,7 @@ export default function DomainsView() {
       ) : matched.length === 0 ? (
         // Not while the values are still being read: the match may be one of them.
         !(searching && valuesLoading) && (
-          <p className="dm-empty">{q ? `No domains matching “${query.trim()}”.` : 'No domains yet.'}</p>
+          <EmptyState className="empty-state--card" title={q ? `No domains matching “${query.trim()}”.` : 'No domains yet.'} />
         )
       ) : (
         <div className="dm-list">
@@ -225,6 +249,7 @@ export default function DomainsView() {
               key={d.id}
               domain={d}
               token={token}
+              mayTransfer={d.canEdit === true && (isAdmin || ownersMayTransfer)}
               onChanged={refresh}
               forceOpen={q !== ''}
               preloadedValues={searching ? valuesById[d.id] : undefined}
@@ -237,9 +262,60 @@ export default function DomainsView() {
   )
 }
 
+/** Hands a domain to another member. Fields on every layer go on using it. */
+function TransferDomainDialog({
+  domain,
+  token,
+  onClose,
+  onChanged,
+}: {
+  domain: CustomDomain
+  token: string
+  onClose: () => void
+  onChanged: () => void
+}) {
+  const [handedOver, setHandedOver] = useState<string[] | null>(null) // it has a new owner, and this is left to read
+  // The list is read again only when this closes: the card may lose its actions, and this dialog with them.
+  function close(): void {
+    if (handedOver) onChanged()
+    onClose()
+  }
+  return (
+    <Dialog title={handedOver ? 'Ownership transferred' : <>Transfer “{domain.name}”</>} onClose={close} cancelLabel={handedOver ? null : 'Cancel'}>
+      {handedOver ? (
+        <>
+          {handedOver.map((said) => (
+            <p key={said}>{said}</p>
+          ))}
+          <DialogActions>
+            <button type="button" className="btn btn--primary" onClick={close}>
+              Done
+            </button>
+          </DialogActions>
+        </>
+      ) : (
+        <TransferOwnershipSection
+          itemType="picklist"
+          itemId={domain.id}
+          itemNoun="domain"
+          currentOwnerId={domain.ownerId}
+          accessToken={token}
+          onTransferred={(result) => {
+            const said = afterTransfer(result, domain.name)
+            if (said.length > 0) return setHandedOver(said)
+            onChanged()
+            onClose()
+          }}
+        />
+      )}
+    </Dialog>
+  )
+}
+
 function DomainCard({
   domain,
   token,
+  mayTransfer,
   onChanged,
   forceOpen = false,
   preloadedValues,
@@ -247,6 +323,7 @@ function DomainCard({
 }: {
   domain: CustomDomain
   token: string
+  mayTransfer: boolean
   onChanged: () => void
   /** Search auto-expands every match. */
   forceOpen?: boolean
@@ -270,6 +347,7 @@ function DomainCard({
   const [busy, setBusy] = useState(false)
   const [newCode, setNewCode] = useState('')
   const [newLabel, setNewLabel] = useState('')
+  const [transferring, setTransferring] = useState(false)
   const canEdit = domain.canEdit === true
   const open = forceOpen || openState
   const ownIsNewest = own.beside === preloadedValues
@@ -431,7 +509,7 @@ function DomainCard({
             <div className="dm-addrow">
               <input className="field" type="text" placeholder="code" value={newCode} onChange={(e) => setNewCode(e.target.value)} />
               <input className="field" type="text" placeholder="label" value={newLabel} onChange={(e) => setNewLabel(e.target.value)} />
-              <button type="button" className="dm-addrow__btn" disabled={busy || !newCode.trim() || !newLabel.trim()} onClick={addValue}>+ value</button>
+              <button type="button" className="dm-addrow__btn" disabled={busy || !newCode.trim() || !newLabel.trim()} onClick={addValue}>Add value</button>
             </div>
           )}
 
@@ -464,7 +542,15 @@ function DomainCard({
               <button type="button" className="btn btn--xs btn--ghost" disabled={busy || boundCount > 0} onClick={remove}>
                 Delete domain
               </button>
+              {mayTransfer && (
+                <button type="button" className="btn btn--xs btn--ghost" disabled={busy} onClick={() => setTransferring(true)}>
+                  Transfer ownership…
+                </button>
+              )}
             </div>
+          )}
+          {transferring && (
+            <TransferDomainDialog domain={domain} token={token} onClose={() => setTransferring(false)} onChanged={onChanged} />
           )}
           {confirmDialog}
         </div>

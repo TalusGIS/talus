@@ -385,7 +385,7 @@ export default function FieldCalcEditor({
             <button type="button" className="btn btn--xs" disabled={busy} onClick={() => void recalculate()}>
               Recalculate now
             </button>
-            <button type="button" className="btn btn--xs" disabled={busy} onClick={onSaved}>
+            <button type="button" className="btn btn--xs btn--ghost" disabled={busy} onClick={onSaved}>
               Not now
             </button>
           </div>
@@ -596,7 +596,7 @@ export default function FieldCalcEditor({
                 ))}
                 {many.length < manyMax && (
                   <button type="button" className="btn btn--xs" onClick={() => setMany((m) => [...m, ''])}>
-                    + Field
+                    Add field
                   </button>
                 )}
               </div>
@@ -665,7 +665,7 @@ export default function FieldCalcEditor({
                   </div>
                 ))}
                 <button type="button" className="btn btn--xs" onClick={() => setRows((rs) => [...rs, { from: '', to: '' }])}>
-                  + Row
+                  Add row
                 </button>
                 <div style={{ display: 'flex', gap: 4, marginTop: 4 }}>
                   <span>Otherwise</span>
@@ -698,7 +698,7 @@ export default function FieldCalcEditor({
           )}
           {note && <p className="modal__muted">{note}</p>}
           <div className="sign-form__actions">
-            <button type="button" className="btn btn--xs" disabled={busy} onClick={() => void send(build())}>
+            <button type="button" className="btn btn--xs btn--primary" disabled={busy} onClick={() => void send(build())}>
               Save calculation
             </button>
             {field.calc && (
@@ -706,7 +706,7 @@ export default function FieldCalcEditor({
                 Remove calculation
               </button>
             )}
-            <button type="button" className="btn btn--xs" disabled={busy} onClick={onClose}>
+            <button type="button" className="btn btn--xs btn--ghost" disabled={busy} onClick={onClose}>
               Cancel
             </button>
           </div>

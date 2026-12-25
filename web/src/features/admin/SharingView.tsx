@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useAuth } from 'react-oidc-context'
 
 import ConfirmDialog from '@/components/ConfirmDialog'
+import Fold from '@/components/Fold'
 import {
   ApiError,
   fetchOrgSettings,
@@ -11,6 +12,7 @@ import {
   type OrgSettings,
   type PublicSharingState,
 } from '@/lib/api'
+import AdminHead from '@/features/admin/AdminHead'
 
 /** The two policies this page owns, or some of them. */
 type Policy = Partial<Pick<OrgSettings, 'nonadminCanSharePublic' | 'nonadminCanTransferOwnership'>>
@@ -254,22 +256,21 @@ export default function SharingView() {
 
   return (
     <div className="admin">
-      <h1 className="admin__title">Sharing &amp; access</h1>
-      <p className="admin__note">
-        Who may expose what: whether this organization publishes to the open internet at all,
-        and what non-admin owners may do on their own.
-      </p>
+      <AdminHead
+        page="sharing"
+        intro="Who may expose what: whether this organization publishes to the open internet at all, and what non-admin owners may do on their own."
+      />
 
       <section className="org-settings__card">
         <h2 className="org-settings__heading">Public access</h2>
-        <p className="admin__note">
-          Whether this organization publishes anything to the open internet. This one switch
-          governs three things: sharing a layer or map to <strong>Public Access</strong>,{' '}
-          <strong>embedding</strong> a public map in another website, and the{' '}
-          <strong>Open Data</strong> catalog and its DCAT-US feed (what a site like data.gov
-          harvests). While it is off, all three are unavailable — nothing is served to anonymous
-          visitors, whatever an item&rsquo;s own sharing says.
-        </p>
+        <Fold lead="Whether this organization publishes anything to the open internet.">
+          <p>
+            This one switch governs three things: sharing a layer or map to <strong>Public Access</strong>,{' '}
+            <strong>embedding</strong> a public map in another website, and the <strong>Open Data</strong> catalog
+            and its DCAT-US feed (what a site like data.gov harvests). While it is off, all three are unavailable —
+            nothing is served to anonymous visitors, whatever an item&rsquo;s own sharing says.
+          </p>
+        </Fold>
 
         {sharingError !== null && <p className="sa__error">{sharingError}</p>}
 
@@ -347,12 +348,12 @@ export default function SharingView() {
 
           <hr className="org-settings__rule" />
 
-          <p className="admin__note">
-            Transferring ownership hands a layer or map to another member, who becomes its owner.
-            Admins can always do this (e.g. to reassign a departing employee’s content); this
-            setting controls whether owners may also transfer their <strong>own</strong> items to
-            a colleague without an admin.
-          </p>
+          <Fold lead="Transferring ownership hands an item to another member, who becomes its owner.">
+            <p>
+              Admins can always do this (e.g. to reassign a departing employee’s content); this setting controls
+              whether owners may also transfer their <strong>own</strong> items to a colleague without an admin.
+            </p>
+          </Fold>
           <label className="sa-check">
             <input
               type="checkbox"
@@ -360,7 +361,7 @@ export default function SharingView() {
               disabled={working}
               onChange={(e) => choose({ nonadminCanTransferOwnership: e.target.checked })}
             />
-            <span>Allow members to transfer ownership of their own layers and maps</span>
+            <span>Allow members to transfer ownership of their own items</span>
           </label>
           {!nonadminTransfer && <p className="sa__muted">Off: only admins can transfer ownership.</p>}
 
@@ -368,7 +369,7 @@ export default function SharingView() {
             {justSaved && !dirty && <span className="org-settings__saved">Saved.</span>}
             <button
               type="button"
-              className="btn btn--sm"
+              className="btn btn--sm btn--primary"
               onClick={() => void savePolicy()}
               disabled={working || !dirty}
             >

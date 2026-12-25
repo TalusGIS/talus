@@ -30,23 +30,23 @@ A summary document and a per-feature report offer different sections. There is n
 
 ## Create a report
 
-1. Open **New** → **Report**, or **+ New Report** on the Reports list.
-2. Type a **Report title**. Optionally add a short description and a **Subtitle printed under the title**.
+1. Open **New** → **Report**, or **New report** on the Reports list.
+2. Type a **Report title** in the bar across the top. Optionally add a **Description** and a **Subtitle**, which is printed under the title.
 3. Under **What this report is**, choose **Summary document** or **One sheet per feature**.
 4. For **One sheet per feature**, choose the **Layer**, add any filters under **Which features**, and set **Per run** (at most 200). Features are rendered in object-ID order. The layer must have an object ID column.
-5. Under **Sections**, add sections with the **+** buttons. Reorder them with **↑** and **↓**, change one with **Configure**, and remove one with **×**.
+5. Under **Sections**, add sections with the buttons below the list. Reorder them with the up and down arrows, change one with **Configure**, and remove one with the trash icon.
 6. Set the schedule and **Keep last** (see *Schedule a report*).
-7. Select **Create report**.
+7. Select **Create report**, at the right of the bar.
 
 Every page carries the organization name (the portal's home page heading) and title at the top, and the generation time, filters and page number at the bottom. Paper is A4 when the organization's default units are metric, US Letter otherwise.
 
 ## Add a table section
 
-1. In a summary document, select **+ Summary table**.
+1. In a summary document, select **Summary table** under **Sections**.
 2. Under **Layer**, search with **Search your layers by name…** and pick a layer.
 3. Choose the **Aggregate**. For **count**, the **Field (optional)** can stay at **All rows**. For **sum** and **avg**, only numeric fields are offered.
 4. Choose the **Group by** field and the number of **Rows (≤ 50)**.
-5. Optionally use **+ Add filter**. Each filter is a field, an operator (**is**, **is not**, **>**, **≥**, **<**, **≤**, **is one of (a,b,c)**, **is not one of**, **contains**, **matches (LIKE)**) and a value. You can add up to 10.
+5. Optionally use **Add filter**. Each filter is a field, an operator (**is**, **is not**, **>**, **≥**, **<**, **≤**, **is one of (a,b,c)**, **is not one of**, **contains**, **matches (LIKE)**) and a value. You can add up to 10.
 6. Optionally add a **Label**, then select **Add section**.
 
 A **Feature list** works the same way but asks for **Columns**, a **Sort** (or **Default order**), and **Rows (≤ 200)**. When rows are cut off, the document says "Showing the first N rows."
@@ -62,14 +62,14 @@ A **Feature list** works the same way but asks for **Columns**, a **Sort** (or *
    - **One feature**: a single object ID.
 4. The button shows **Generating…** until the document appears under **Documents**. Select **Download**.
 
-Documents are PDFs. A per-feature report can instead use your own Word template: after creating the report, open **Edit** and use **Upload .docx template…** under **Word template (optional)** (the page lists the allowed placeholders; macro-enabled files are refused; 5 MB limit). Runs then produce one Word document per feature, zipped when there is more than one. **Remove** returns to PDFs. **Recent runs** lists each run's status (pending, running, completed, failed) and trigger (manual or scheduled).
+Documents are PDFs. A per-feature report can instead use your own Word template: after creating the report, open **Edit** and use **Upload .docx template…** under **Word template (optional)** (**How this works** lists the allowed placeholders; macro-enabled files are refused; 5 MB limit). Runs then produce one Word document per feature, zipped when there is more than one. **Remove** returns to PDFs. **Recent runs** lists each run's status (pending, running, completed, failed) and trigger (manual or scheduled).
 
 ## Schedule a report
 
 1. Open **Edit**. Under **Schedule and retention**, set **Run** to **Daily**, **Weekly** or **Monthly**. The default is **On demand only**.
 2. For weekly runs, choose the day under **On**. For monthly runs, choose a day from 1 to 28 under **On day**.
 3. Set **At** and **Time zone** (it starts as your browser's; any standard zone name, such as America/Chicago). Documents are stamped in this zone; a report with no schedule stamps UTC.
-4. Choose **Keep last** (1 to 24 documents, default 12). Scheduled documents and the ones people request (**Generate sheet**, **Run now**) are counted separately; older documents of each kind are deleted as new ones arrive.
+4. Choose **Keep last** (1 to 24 documents, default 12). Scheduled documents and the ones people request (**Generate sheet**, **Run…**) are counted separately; older documents of each kind are deleted as new ones arrive.
 5. Select **Save**.
 
 Saving never runs a slot that has already passed. A scheduled per-feature run continues after the last object ID the previous scheduled run covered, so it picks up newly added features. If a scheduled run fails, the schedule is **paused** with the reason shown; it resumes when the report is saved again or a run succeeds.
@@ -78,15 +78,15 @@ Saving never runs a slot that has already passed. A scheduled per-feature run co
 
 A delivery carries the document's facts and a sign-in link, never the document itself. An administrator sets up email once:
 
-1. Go to **Admin** → **Delivery targets** (in the **Talus+** group) and select **+ Add mail relay** (one per deployment).
+1. Go to **Admin** → **Delivery targets** (in the **Talus+** group) and select **Add mail relay** (one per deployment). A dialog opens.
 2. Enter **Name (what report owners see)**, **SMTP host**, **Port**, **TLS**, **Relay username**, **Relay password** and **From address**. TLS and relay sign-in are required.
-3. Select **Test** (a pass reads "relay accepted sign-in"; nothing is sent), then **Add**.
+3. Select **Test** (a pass reads "Relay accepted sign-in"; nothing is sent), then **Add mail relay**.
 4. Under **Delivery policy**, review **Allowed recipient domains**. The restriction is on by default, seeded from your users' email domains.
 
 The report owner then attaches it:
 
 1. On the report page, under **Deliveries**, select **Add targets** (or **Edit targets**).
-2. Choose the relay from **+ Add a delivery target…** and type **Recipients (comma-separated)**, then select **Save**.
+2. Choose the relay from **Add a delivery target…** and type **Recipients (comma-separated)**, then select **Save**.
 
 Each new document then sends one plain-text message with the subject "[organization] Report ready: title".
 
@@ -94,8 +94,8 @@ Each new document then sends one plain-text message with the subject "[organizat
 
 ## Send a report to a webhook
 
-1. An administrator selects **+ Add webhook** on **Delivery targets** and enters **Name (what report owners see)** and **HTTPS URL**, such as `https://hooks.example.org/talus`.
-2. Select **Generate secret** and copy it to the receiver now (it is shown only while the form is open), then **Test** and **Add**.
+1. An administrator selects **Add webhook** on **Delivery targets** and enters **Name (what report owners see)** and **HTTPS URL**, such as `https://hooks.example.org/talus`.
+2. Select **Generate secret** and copy it to the receiver now (it is shown only while the dialog is open), then **Test** and **Add webhook**.
 3. The report owner attaches the webhook in the report's **Deliveries** panel, as for email.
 
 **Where a webhook may point:** https only, to a public address; private and internal addresses are refused. An administrator may also turn on **Only allow webhooks to these hostnames** (exact names). With that list on, **Let these hostnames resolve to private (on-premises) addresses** allows a receiver on your own network; loopback, link-local and cloud-metadata addresses stay refused.
@@ -119,7 +119,7 @@ A **Map** section uses the map you are looking at when you make a sheet this way
 
 ## Share a report
 
-1. Select **Share** on the report page, or on its row in the list.
+1. Select **Share** on the report page, or **Share report** on its row in the list.
 2. Choose **Owner Only** or **Organization Only**, and tick any **Groups**. Non-admins can choose only groups they belong to.
 3. Select **Save**. Reports can never be shared publicly.
 
@@ -139,7 +139,7 @@ The content and member reports under **Admin** are a separate core feature, cove
 - **"the report owner cannot view layer(s) … share the layer to the owner or a group first"** when saving: share the layer to the owner; an admin role alone is not enough.
 - **"not authorized to create reports"**: you need the Publisher or Admin role.
 - **A paused badge reading "last scheduled run failed: …"**: fix the cause named, then save or run the report.
-- **"owner_unavailable: the report owner is disabled or removed"**: runs fail while the owner's account is disabled or removed. Ask an administrator.
+- **"owner_unavailable: the report owner is disabled or removed"**: runs fail while the owner's account is disabled or removed. Ask an administrator, who can give the report a new owner in its **Share** dialog or with **Transfer…** on the Users page.
 - **"A range may span at most N object IDs per run."**: use a narrower range.
 - **"unknown placeholder(s): …"** or **"macro-enabled templates are not accepted"**: fix the Word template and upload it again.
 - **"'name@example.org' is outside this organisation's allowed recipient domains …"**: ask an admin to add the domain.

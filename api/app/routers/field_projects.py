@@ -830,17 +830,17 @@ async def regenerate_field_project(
 ) -> dict[str, Any]:
     """F6: owner-or-admin AND can_view on the source map; recompiles from the CURRENT map +
     registry with the SAME embedded token (deliberate reuse — crews' imported copies keep
-    live-layer access), through the F4 replace-in-place discipline: validate fully, then
+    live-layer access) and only while that token is the project owner's, through the F4 replace-in-place discipline: validate fully, then
     overwrite the one object key; ETag/Last-Modified roll together."""
     project_id = await _load_for_manage(conn, claims, user, project_id)
     async with conn.cursor() as cur:
         await cur.execute(
-            "SELECT source_web_map_id, embedded_pat_id, embedded_pat_ciphertext "
+            "SELECT source_web_map_id, embedded_pat_id, embedded_pat_ciphertext, owner_id "
             "FROM platform.field_projects WHERE id = %s",
             (project_id,),
         )
         row = await cur.fetchone()
-    source_map_id, pat_id, ciphertext = row if row else (None, None, None)
+    source_map_id, pat_id, ciphertext, owner_id = row if row else (None, None, None, None)
     if source_map_id is None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -862,8 +862,9 @@ async def regenerate_field_project(
         )
     async with conn.cursor() as cur:
         await cur.execute(
-            "SELECT scope, revoked_at, (expires_at IS NOT NULL AND expires_at < now()) "
-            "FROM platform.personal_access_tokens WHERE id = %s",
+            "SELECT t.scope, t.revoked_at, (t.expires_at IS NOT NULL AND t.expires_at < now()), "
+            "(u.disabled_at IS NOT NULL OR u.removed_at IS NOT NULL), t.owner_id "
+            "FROM platform.personal_access_tokens t JOIN platform.users u ON u.id = t.owner_id WHERE t.id = %s",
             (pat_id,),
         )
         pat_state = await cur.fetchone()
@@ -872,6 +873,26 @@ async def regenerate_field_project(
             status_code=status.HTTP_409_CONFLICT,
             detail="the project's embedded token is revoked — delete this item and "
                    "generate a fresh field project",
+        )
+    if pat_state[3]:
+        # Refused at every door while the account is disabled, though it is not revoked: a project made again
+        # with it would open on the phone and load nothing. Deleting the item is not the advice here, since
+        # that revokes the token, and the account may only be disabled for a while.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="this field project signs its crews in as somebody whose account is disabled — "
+                   "generate a fresh field project from its map and send crews the new file",
+        )
+    # The caller is asked as well as the row: a transfer that failed halfway leaves the authorization store,
+    # which decides who may manage the project, naming the new owner and the row still naming the old one.
+    if str(pat_state[4]) != str(owner_id) or not (_has_admin_role(claims) or str(user.id) == str(owner_id)):
+        # The project has changed hands since it was generated. Making it again also sets which layers the
+        # token may write to, from the map as it is now, and whether it may is asked of the token's owner: the
+        # new owner could edit, in the other person's name, a layer they themselves may only view.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="this field project signs its crews in as somebody who does not own it any more — "
+                   "generate a fresh field project from its map and send crews the new file",
         )
     try:
         token = decrypt_secret(ciphertext)

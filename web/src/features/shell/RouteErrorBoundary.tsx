@@ -45,7 +45,7 @@ class Boundary extends Component<
           Try reloading. If it keeps happening, note what you clicked and let your administrator know —
           the details are in the browser console.
         </p>
-        <button type="button" className="btn" onClick={() => window.location.reload()}>
+        <button type="button" className="btn btn--primary" onClick={() => window.location.reload()}>
           Reload page
         </button>
       </div>

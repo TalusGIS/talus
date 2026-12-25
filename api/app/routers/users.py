@@ -49,6 +49,7 @@ from ..config import settings
 from ..db import get_db
 from ..item_ids import UuidText, path_id
 from ..deps import _require_admin
+from ..handover import BlockedReport, RenamedPicklist, hand_over_picklist, hand_over_report
 from ..models.user import User
 from ..ratelimit import forget_validated_pat
 
@@ -177,6 +178,9 @@ class UserOut(BaseModel):
     # None when Keycloak couldn't be reached to resolve roles (list degrades rather than failing).
     role: str | None
     groups: list[GroupRef]
+    # False when this person's groups could not be read: `groups` is then empty because nothing is known, not
+    # because there are none. Setting the groups replaces them all, so a caller must not offer that then.
+    groups_known: bool = True
     # F1 (decision-user-lifecycle.md): does this principal have a Keycloak identity at all? False =
     # an ATTRIBUTION-ONLY row — synthesised by bulk import so imported features have a valid
     # created_by, and unable to ever sign in. The page must not offer password/role actions on
@@ -205,7 +209,7 @@ async def _roles_by_sub() -> dict[str, str]:
 async def gather_human_users(conn: AsyncConnection) -> list[UserOut]:
     """The human-user roster (role + groups + status + last_seen). Shared by the Users list AND the
     Talus 29 Member report so the two can never drift. Best-effort per-row groups: OpenFGA down ->
-    that row's groups degrade to empty, never a failed list."""
+    that row's groups degrade to empty and are marked not known, never a failed list."""
     async with conn.cursor() as cur:
         # removed_at IS NULL = the ROSTER (V091). A removed row survives only to keep historical
         # created_by / updated_by / audit references resolvable — it is not a person on the books,
@@ -231,9 +235,9 @@ async def gather_human_users(conn: AsyncConnection) -> list[UserOut]:
     out: list[UserOut] = []
     for uid, username, email, display_name, created_at, disabled_at, last_seen_at in rows:
         try:
-            slugs = await _openfga_read_user_groups(uid)
+            slugs, groups_known = await _openfga_read_user_groups(uid), True
         except HTTPException:
-            slugs = []  # OpenFGA down — show the user without groups, don't fail the list
+            slugs, groups_known = [], False  # OpenFGA down: list the person, and say the groups are not known
         groups = [GroupRef(group_id=s, display_name=group_names.get(s, s)) for s in slugs]
         out.append(
             UserOut(
@@ -247,6 +251,7 @@ async def gather_human_users(conn: AsyncConnection) -> list[UserOut]:
                 last_seen_at=last_seen_at,
                 role=roles.get(str(uid)),
                 groups=groups,
+                groups_known=groups_known,
                 can_sign_in=(str(uid) in identities) if have_identities else True,
             )
         )
@@ -756,10 +761,29 @@ class GroupsUpdate(BaseModel):
 class OwnedContent(BaseModel):
     maps: int
     layers: int
+    rasters: int
+    field_projects: int
+    picklists: int
+    dashboards: int
+    stories: int
+    reports: int
+    groups: int
+    # What stops when the account is disabled, before anything is transferred: reports that run on a
+    # schedule, and field projects whose crews are signed in by a token of this person's.
+    scheduled_reports: int
+    crew_projects: int
+    # Field projects of theirs whose file holds a sign-in that works, whoever's it is: a new owner gets it.
+    live_project_files: int
 
 
 class ReassignRequest(BaseModel):
     successor_id: UuidText  # an account's id, kept in its standard spelling
+
+
+class ProjectToRemake(BaseModel):
+    title: str
+    signs_in_as: str | None  # nobody any more, when the token itself has been cleared away
+    still_works: bool
 
 
 class ReassignResult(BaseModel):
@@ -767,6 +791,20 @@ class ReassignResult(BaseModel):
     to_user: str
     moved_maps: list[str]
     moved_layers: list[str]
+    moved_rasters: list[str]
+    moved_field_projects: list[str]
+    moved_picklists: list[str]
+    moved_dashboards: list[str]
+    moved_stories: list[str]
+    moved_reports: list[str]
+    moved_groups: list[str]
+    # What is left to do by hand. A report runs as its owner, so one that reads a layer the successor cannot
+    # view has moved and will not run. A generated field project signs its crews in as whoever generated it,
+    # which no transfer can change. Neither is mended here: that would let somebody into a
+    # layer, or make a credential in their name, without anybody having asked for it.
+    blocked_reports: list[BlockedReport]
+    projects_to_remake: list[ProjectToRemake]
+    renamed_picklists: list[RenamedPicklist]
     # Items whose transfer errored mid-loop (each {type,id,error}); a re-run retries only these,
     # since a successful move removes the item from the leaver's owned set (idempotent).
     failed: list[dict[str, str]]
@@ -808,6 +846,98 @@ async def _require_human(conn: AsyncConnection, user_id: str) -> str:
             detail="this account was removed from the directory and cannot be changed",
         )
     return row[1]
+
+
+# The kinds whose own row names their owner, as the authorization store does: both move together. Every
+# installation has all of these tables. Dashboards, stories and reports outlast the licence they were made
+# under, so they are counted and moved whether or not anybody can open one here today.
+_OWNER_IN_ROW: tuple[tuple[str, str], ...] = (
+    ("web_map", "platform.web_maps"),
+    ("raster", "platform.rasters"),
+    ("field_project", "platform.field_projects"),
+    ("dashboard", "platform.dashboards"),
+    ("story_map", "platform.story_maps"),
+    ("report", "platform.reports"),  # last: see reassign_content
+)
+_PICKLISTS = "platform.domains"  # the row alone names its owner; the authorization store knows no picklists
+_OWNED_NOUNS: tuple[tuple[str, str, str], ...] = (  # in the order they are said
+    ("web_map", "map", "maps"), ("layer", "layer", "layers"), ("raster", "raster", "rasters"),
+    ("field_project", "field project", "field projects"), ("picklist", "picklist", "picklists"),
+    ("dashboard", "dashboard", "dashboards"), ("story_map", "story", "stories"), ("report", "report", "reports"),
+    ("group", "group", "groups"),
+)
+
+
+
+async def _groups_there(conn: AsyncConnection, group_ids: list[str]) -> set[str]:
+    async with conn.cursor() as cur:
+        await cur.execute("SELECT group_id FROM platform.groups WHERE group_id = ANY(%s)", (group_ids,))
+        return {r[0] for r in await cur.fetchall()}
+
+
+async def _owned_groups(conn: AsyncConnection, user_id: str) -> tuple[list[str], list[str]]:
+    """The groups this person owns: those that exist, and those the authorization store alone knows.
+    Creating a group writes who owns it before the group itself, so a creation that failed in between
+    leaves an owner of nothing. Such a group has no page and nobody can hand it on, so it must never be
+    a reason to keep an account."""
+    owned = sorted(await _openfga_list_objects(UUID(user_id), "owner", "group"))
+    there = await _groups_there(conn, owned) if owned else set()
+    return [g for g in owned if g in there], [g for g in owned if g not in there]
+
+
+async def _owned_by(conn: AsyncConnection, user_id: str) -> dict[str, list[str]]:
+    """Everything of this person's that Transfer moves, by kind. The count in the dialog, the refusal to
+    delete and the transfer all read this one list: a delete refused over something Transfer leaves
+    behind would be an account nobody could delete."""
+    owned: dict[str, list[str]] = {}
+    for kind, table in (*_OWNER_IN_ROW, ("picklist", _PICKLISTS)):
+        async with conn.cursor() as cur:
+            await cur.execute(
+                f"SELECT id::text FROM {table} WHERE owner_id = %s", (user_id,)  # noqa: S608 — table from the list above
+            )
+            owned[kind] = [r[0] for r in await cur.fetchall()]
+    owned["layer"] = await _openfga_list_objects(UUID(user_id), "owner", "layer")
+    owned["group"], _not_there = await _owned_groups(conn, user_id)
+    return owned
+
+
+def _say_owned(owned: dict[str, list[str]]) -> str:
+    """"1 map, 3 layers and 2 groups"; empty when there is nothing."""
+    said = [f"{len(owned[k])} {one if len(owned[k]) == 1 else many}" for k, one, many in _OWNED_NOUNS if owned[k]]
+    return " and ".join([", ".join(said[:-1]), said[-1]] if len(said) > 1 else said)
+
+
+async def _crew_sign_ins(conn: AsyncConnection, user_id: str) -> tuple[int, int]:
+    """A generated field project's file signs its crews in by a token of whoever generated it, who need not be
+    who owns it now. Of those that work today: how many stop when this person's account is disabled, and how
+    many are in projects this person owns, so that a new owner gets the file."""
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "SELECT count(*) FILTER (WHERE t.owner_id = %(who)s), count(*) FILTER (WHERE p.owner_id = %(who)s) "
+            "FROM platform.field_projects p JOIN platform.personal_access_tokens t ON t.id = p.embedded_pat_id "
+            "JOIN platform.users u ON u.id = t.owner_id "
+            "WHERE t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > now()) "
+            "AND u.disabled_at IS NULL AND u.removed_at IS NULL",
+            {"who": user_id},
+        )
+        stop, files = await cur.fetchone()
+    return stop, files
+
+
+async def _projects_to_remake(conn: AsyncConnection, project_ids: list[str], owner: str) -> list[ProjectToRemake]:
+    """Those of these field projects that sign their crews in as somebody other than their owner."""
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "SELECT p.title, COALESCE(u.display_name, u.username, u.email), "
+            "(t.id IS NOT NULL AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > now()) "
+            " AND u.disabled_at IS NULL AND u.removed_at IS NULL) "
+            "FROM platform.field_projects p LEFT JOIN platform.personal_access_tokens t ON t.id = p.embedded_pat_id "
+            "LEFT JOIN platform.users u ON u.id = t.owner_id "
+            "WHERE p.id = ANY(%s::uuid[]) AND p.embedded_pat_ciphertext IS NOT NULL "  # generated, not uploaded
+            "AND t.owner_id IS DISTINCT FROM %s::uuid ORDER BY p.title, p.id",
+            (project_ids, owner),
+        )
+        return [ProjectToRemake(title=t, signs_in_as=who, still_works=works) for t, who, works in await cur.fetchall()]
 
 
 # Held while one administrator is being disabled, demoted or deleted. A number of its own, as every
@@ -986,7 +1116,7 @@ async def update_groups(
 
 @router.get(
     "/admin/users/{user_id}/owned-content",
-    summary="Count the maps + layers a user owns (for the reassign dialog)",
+    summary="Count what a user owns that can be transferred (for the reassign dialog)",
 )
 async def owned_content(
     conn: AsyncConnection = Depends(get_db, scope="function"),
@@ -994,13 +1124,21 @@ async def owned_content(
     user_id: str = Depends(_account_id),
 ) -> OwnedContent:
     await _require_human(conn, user_id)
+    owned = await _owned_by(conn, user_id)
     async with conn.cursor() as cur:
         await cur.execute(
-            "SELECT count(*) FROM platform.web_maps WHERE owner_id = %s", (user_id,)
+            "SELECT count(*) FROM platform.reports WHERE owner_id = %s AND schedule IS NOT NULL "
+            "AND schedule_paused_reason IS NULL",
+            (user_id,),
         )
-        maps = (await cur.fetchone())[0]
-    layers = len(await _openfga_list_objects(UUID(user_id), "owner", "layer"))
-    return OwnedContent(maps=maps, layers=layers)
+        scheduled = (await cur.fetchone())[0]
+    crews, files = await _crew_sign_ins(conn, user_id)
+    return OwnedContent(
+        maps=len(owned["web_map"]), layers=len(owned["layer"]), rasters=len(owned["raster"]),
+        field_projects=len(owned["field_project"]), picklists=len(owned["picklist"]),
+        dashboards=len(owned["dashboard"]), stories=len(owned["story_map"]), reports=len(owned["report"]),
+        groups=len(owned["group"]), scheduled_reports=scheduled, crew_projects=crews, live_project_files=files,
+    )
 
 
 class DeleteResult(BaseModel):
@@ -1063,20 +1201,10 @@ async def delete_user(
     await _assert_not_last_admin(conn, user_id)
 
     # 3. The ownership gate. Name what they own — "you must transfer their material first" is only
-    #    actionable if the admin can see what "their material" is.
-    async with conn.cursor() as cur:
-        await cur.execute(
-            "SELECT count(*) FROM platform.web_maps WHERE owner_id = %s", (user_id,)
-        )
-        maps = (await cur.fetchone())[0]
-    layers = len(await _openfga_list_objects(UUID(user_id), "owner", "layer"))
-    if maps or layers:
-        owned = " and ".join(
-            p for p in (
-                f"{maps} map{'s' if maps != 1 else ''}" if maps else "",
-                f"{layers} layer{'s' if layers != 1 else ''}" if layers else "",
-            ) if p
-        )
+    #    actionable if the admin can see what "their material" is. A group counts: left with an owner who
+    #    is gone, it would go on naming them, and only an administrator could run it.
+    owned = _say_owned(await _owned_by(conn, user_id))
+    if owned:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
@@ -1095,6 +1223,21 @@ async def delete_user(
     #     after). Ownership of pulled layers was already forced through Transfer by the gate above, which
     #     detached those pulls. Commits.
     await sql_pulls.purge_owner_connections(conn, user_id, actor=_admin.id)
+
+    # 4c. What adding a person wrote in the authorization store goes too: that they belong to the
+    #     organization and to each of their groups. Left there it lets nobody in, but a group would go on
+    #     listing and counting them. Not before the identity: if that then failed, a person who can still
+    #     sign in would belong to no organization. Not after the row: once that is gone this door refuses a
+    #     second try. A failure here is a 503 with the row still on the roster, and a re-run completes it.
+    #     The gate above let through only a person who owns no group there is; what the store still says
+    #     they own is a group that was never made, and that goes as well.
+    groups = await _openfga_read_user_groups(UUID(user_id))
+    _none, never_made = await _owned_groups(conn, user_id)
+    await _openfga_delete([
+        (f"user:{user_id}", "member", _ORG_OBJECT),
+        *((f"user:{user_id}", "member", f"group:{g}") for g in groups),
+        *((f"user:{user_id}", "owner", f"group:{g}") for g in never_made),
+    ])
 
     # 5. Hard delete if the database permits it; tombstone if history does not. SAVEPOINT so the
     #    FK violation does not poison the transaction we still need for the fallback.
@@ -1145,7 +1288,7 @@ async def delete_user(
 
 @router.post(
     "/admin/users/{user_id}/reassign-content",
-    summary="Reassign ALL of a user's owned content to one successor (offboarding)",
+    summary="Reassign ALL of a user's owned content and groups to one successor (offboarding)",
 )
 async def reassign_content(
     payload: ReassignRequest,
@@ -1180,64 +1323,113 @@ async def reassign_content(
             status_code=status.HTTP_400_BAD_REQUEST, detail="successor is disabled"
         )
 
-    # Enumerate the leaver's owned content: maps via owner_id (DB), layers via the owner tuple
-    # (FGA). Ownerless system layers are not owned by anyone, so they never appear here.
-    async with conn.cursor() as cur:
-        await cur.execute(
-            "SELECT id::text FROM platform.web_maps WHERE owner_id = %s", (user_id,)
-        )
-        map_ids = [r[0] for r in await cur.fetchall()]
-    layer_ids = await _openfga_list_objects(UUID(user_id), "owner", "layer")
-
-    moved_maps: list[str] = []
-    moved_layers: list[str] = []
+    # Ownerless system layers and groups are not owned by anyone, so they never appear here.
+    owned = await _owned_by(conn, user_id)
+    moved: dict[str, list[str]] = {kind: [] for kind in owned}
     failed: list[dict[str, str]] = []
+    blocked_reports: list[BlockedReport] = []
+    renamed: list[RenamedPicklist] = []
 
     # Per-item, fail-safe (transfer_object_owner writes the new owner before dropping the old). A
     # failed item is collected and the loop continues; the op is re-runnable (a moved item drops
-    # out of the leaver's owned set next time). For a map, the FGA tuple move AND the owner_id
-    # update must both land — a divergence self-heals on a re-run.
-    for mid in map_ids:
+    # out of the leaver's owned set next time). Where the row names its owner too, the tuple move AND
+    # the owner_id update must both land — a divergence self-heals on a re-run.
+    # Layers and groups go first and reports last: a report is moved with an answer to whether the
+    # successor can view what it reads, and the layers and groups they have just been given decide that.
+    for lid in owned["layer"]:
         try:
-            await transfer_object_owner(f"web_map:{mid}", successor)
+            # A reference to a layer kept elsewhere is owned as a layer is, and its own row names the owner
+            # too. The row first, and kept only once the store has moved: a second try finds what to move in
+            # the store, so a row left behind there would stay behind.
             async with conn.cursor() as cur:
                 await cur.execute(
-                    "UPDATE platform.web_maps SET owner_id = %s WHERE id = %s", (successor, mid)
+                    "UPDATE platform.external_refs SET owner_id = %s WHERE id = %s", (successor, lid)
                 )
-            await conn.commit()
-            moved_maps.append(mid)
-        except Exception as exc:  # noqa: BLE001 — collect + continue; re-run retries the failures
-            failed.append({"type": "web_map", "id": mid, "error": str(exc)})
-    for lid in layer_ids:
-        try:
             await transfer_object_owner(f"layer:{lid}", successor)
+            await conn.commit()
             # §11.2 L4: a pulled layer is detached at transfer time — the successor gets an editable copy.
             await sql_pulls.detach_layer_pull(conn, lid, actor=_admin.id, previous_owner=user_id, new_owner=successor)
             # A web source holds no credential, so it stays on the layer: paused, and the successor's.
             await web_sources.follow_layer_owner(conn, lid, actor=_admin.id, previous_owner=user_id, new_owner=successor)
-            moved_layers.append(lid)
+            moved["layer"].append(lid)
         except Exception as exc:  # noqa: BLE001
+            await conn.rollback()
             failed.append({"type": "layer", "id": lid, "error": str(exc)})
+    for gid in owned["group"]:
+        try:
+            # Asked again, since everything above may have taken a while. A group deleted meanwhile must not
+            # be written to: its id comes from its name, and the next group of that name would have them in it.
+            if not await _groups_there(conn, [gid]):
+                continue
+            # A group is owned by one of its members: an owner outside it could run it and not see what is
+            # shared with it. So they join first, and a failure after that leaves the leaver the owner and
+            # the group to be tried again.
+            await _openfga_write([(f"user:{successor}", "member", f"group:{gid}")])
+            await transfer_object_owner(f"group:{gid}", successor)
+            moved["group"].append(gid)
+        except Exception as exc:  # noqa: BLE001
+            await conn.rollback()
+            failed.append({"type": "group", "id": gid, "error": str(exc)})
+    for kind, table in _OWNER_IN_ROW:
+        for item_id in owned[kind]:
+            try:
+                blocked = await hand_over_report(conn, item_id, successor) if kind == "report" else None
+                await transfer_object_owner(f"{kind}:{item_id}", successor)
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        f"UPDATE {table} SET owner_id = %s WHERE id = %s", (successor, item_id)  # noqa: S608 — table from a fixed list
+                    )
+                await conn.commit()
+                moved[kind].append(item_id)
+                if blocked:
+                    blocked_reports.append(blocked)
+            except Exception as exc:  # noqa: BLE001 — collect + continue; re-run retries the failures
+                await conn.rollback()  # or the database refuses everything after a statement that failed
+                failed.append({"type": kind, "id": item_id, "error": str(exc)})
+    for pid in owned["picklist"]:
+        try:
+            if new_name := await hand_over_picklist(conn, pid, successor):
+                renamed.append(new_name)
+            moved["picklist"].append(pid)
+        except Exception as exc:  # noqa: BLE001
+            await conn.rollback()
+            failed.append({"type": "picklist", "id": pid, "error": str(exc)})
 
     log.info(
         "user_content_reassigned",
         from_user=user_id,
         to_user=successor,
-        moved_maps=len(moved_maps),
-        moved_layers=len(moved_layers),
+        moved={kind: len(ids) for kind, ids in moved.items()},
         failed=len(failed),
         actor=str(_admin.id),
     )
     await admin_audit.record(
         conn, actor_id=_admin.id, action="user_content_reassigned", target_type="user",
         target_id=user_id,
-        detail={"successor": successor, "movedMaps": len(moved_maps),
-                "movedLayers": len(moved_layers), "failed": len(failed)},
+        # The groups by name, those that failed as well: joining comes first, so a successor who was not in
+        # one may have been let into what it shares either way. The reports by id: each now shows its readers
+        # what the successor can view.
+        detail={"successor": successor, "movedMaps": len(moved["web_map"]),
+                "movedLayers": len(moved["layer"]), "movedRasters": len(moved["raster"]),
+                "movedFieldProjects": len(moved["field_project"]), "movedPicklists": len(moved["picklist"]),
+                "movedDashboards": len(moved["dashboard"]), "movedStories": len(moved["story_map"]),
+                "movedReports": moved["report"], "movedGroups": moved["group"],
+                "failedGroups": [f["id"] for f in failed if f["type"] == "group"], "failed": len(failed)},
     )
     return ReassignResult(
         from_user=user_id,
         to_user=successor,
-        moved_maps=moved_maps,
-        moved_layers=moved_layers,
+        moved_maps=moved["web_map"],
+        moved_layers=moved["layer"],
+        moved_rasters=moved["raster"],
+        moved_field_projects=moved["field_project"],
+        moved_picklists=moved["picklist"],
+        moved_dashboards=moved["dashboard"],
+        moved_stories=moved["story_map"],
+        moved_reports=moved["report"],
+        moved_groups=moved["group"],
+        blocked_reports=blocked_reports,
+        projects_to_remake=await _projects_to_remake(conn, moved["field_project"], successor),
+        renamed_picklists=renamed,
         failed=failed,
     )

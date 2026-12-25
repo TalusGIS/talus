@@ -20,6 +20,9 @@ import {
   removedWhen,
   statusSentence,
 } from '@/features/admin/exportText'
+import Callout from '@/components/Callout'
+import Fold from '@/components/Fold'
+import AdminHead from '@/features/admin/AdminHead'
 
 /**
  * Admin -> Export everything. One act that writes every layer, table and attachment into one
@@ -99,10 +102,11 @@ export default function ExportView() {
 
   return (
     <div className="admin">
-      <div className="sa__head">
-        <div>
-          <h1 className="admin__title">Export everything</h1>
-          <p className="admin__note">
+      <AdminHead
+        page="export"
+        intro="A copy of everything that you can open without Talus. It is not a backup."
+        more={
+          <p>
             Talus can make three kinds of copy. A <strong>backup</strong> is a copy Talus can restore from: use it to
             recover this server. The <strong>upgrade’s safety copy</strong> is taken by the upgrade command so it can
             go back if an upgrade fails; it stays on this server and is replaced at the next upgrade. An{' '}
@@ -110,11 +114,13 @@ export default function ExportView() {
             and lists of maps, people and sharing. An export cannot be restored into Talus, and a backup cannot be
             opened in QGIS.
           </p>
-        </div>
-        <button type="button" className="btn" onClick={() => void reload()}>
-          Refresh
-        </button>
-      </div>
+        }
+        actions={
+          <button type="button" className="btn" onClick={() => void reload()}>
+            Refresh
+          </button>
+        }
+      />
 
       {error !== null && <p className="sa__error">{error}</p>}
       {readError !== null && <p className="sa__error">{readError}</p>}
@@ -169,14 +175,19 @@ export default function ExportView() {
             </tbody>
           </table>
 
-          <p className="admin__note" style={{ marginTop: '1rem' }}>
-            An export reads every layer, so on a busy server it is best run outside working hours. Also in the
-            archive: each web map’s definition, each item’s metadata, and lists of items, people, groups and sharing.
-            Never in it: passwords, access tokens, keys and stored connection details. The archive is a plain copy of
-            all your data, private layers and people’s names and email addresses included, so keep the downloaded
-            file as carefully as you keep the server. It stays on the server for {data.retentionDays} days and is
-            then removed; a file-level backup tool that sweeps the storage volume will carry it along until then.
-          </p>
+          {/* Stays in view: it says what the file about to be made holds, and how to keep it. */}
+          <Callout tone="warning" className="admin__callout">
+            The archive is a plain copy of all your data, private layers and people’s names and email addresses
+            included, so keep the downloaded file as carefully as you keep the server.
+          </Callout>
+          <Fold lead="An export reads every layer, so on a busy server it is best run outside working hours.">
+            <p>
+              Also in the archive: each web map’s definition, each item’s metadata, and lists of items, people,
+              groups and sharing. Never in it: passwords, access tokens, keys and stored connection details. It stays
+              on the server for {data.retentionDays} days and is then removed; a file-level backup tool that sweeps
+              the storage volume will carry it along until then.
+            </p>
+          </Fold>
 
           {!fits && (
             <p className="sa__error">
@@ -192,7 +203,7 @@ export default function ExportView() {
                 </span>
                 <button
                   type="button"
-                  className="btn"
+                  className="btn btn--primary"
                   disabled={busy}
                   onClick={() => void act(() => startExport(token, includeRasters), 'Could not start the export')}
                 >
@@ -205,7 +216,7 @@ export default function ExportView() {
             ) : (
               <button
                 type="button"
-                className="btn"
+                className="btn btn--primary"
                 disabled={busy || working || !fits}
                 onClick={() =>
                   hasArchive
@@ -301,7 +312,7 @@ export default function ExportView() {
                     >
                       Download
                     </button>{' '}
-                    <button type="button" className="btn" disabled={busy} onClick={() => setConfirming('delete')}>
+                    <button type="button" className="btn btn--danger" disabled={busy} onClick={() => setConfirming('delete')}>
                       Delete now
                     </button>
                   </>
@@ -311,7 +322,7 @@ export default function ExportView() {
                     <span className="admin__note">Delete this archive from the server? </span>
                     <button
                       type="button"
-                      className="btn"
+                      className="btn btn--primary btn--danger"
                       disabled={busy}
                       onClick={() => void act(() => deleteExport(token, job.id), 'Could not delete the archive')}
                     >

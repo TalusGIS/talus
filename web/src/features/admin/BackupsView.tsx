@@ -1,7 +1,12 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { ChevronDown, ChevronRight, LifeBuoy, Lock } from 'lucide-react'
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useAuth } from 'react-oidc-context'
 
+import Callout from '@/components/Callout'
 import ConfirmDialog from '@/components/ConfirmDialog'
+import Dialog, { DialogActions, DialogError } from '@/components/Dialog'
+import Fold from '@/components/Fold'
+import ListCard from '@/components/ListCard'
 import {
   ApiError,
   clearBackupDestination,
@@ -18,6 +23,7 @@ import {
   type BackupSettingsUpdate,
   type BackupsResponse,
 } from '@/lib/api'
+import AdminHead from '@/features/admin/AdminHead'
 
 /**
  * Admin → Backups (Talus 40). The disaster-recovery catalog: one row per backup artifact (a pg_dump plus
@@ -29,6 +35,9 @@ import {
  * restore is a documented, backup-gated operator runbook (docs/dr-restore-runbook.md). Admin-gated
  * server-side; this screen sits behind RequireAdmin.
  */
+/** How many backups the history shows before it is asked for all of them. */
+const NEWEST = 10
+
 function fmtDateTime(iso: string | null): string {
   if (!iso) return 'never'
   const d = new Date(iso)
@@ -182,7 +191,7 @@ function Knob({
       <div style={{ fontWeight: 600, marginBottom: '0.25rem' }}>{label}</div>
       <label style={{ display: 'inline-flex', gap: '0.4rem', alignItems: 'center' }}>
         <input type="checkbox" checked={useDefault} onChange={(e) => onUseDefault(e.target.checked)} />
-        Use deployment default <span className="sa__muted">({defaultText})</span>
+        Use deployment default <span className="backups__default">({defaultText})</span>
       </label>
       {!useDefault && <div style={{ marginTop: '0.4rem' }}>{children}</div>}
     </div>
@@ -211,6 +220,11 @@ export default function BackupsView() {
 
   // Editable settings (Talus 43): an inline form opened by "Edit settings".
   const [editing, setEditing] = useState(false)
+  // What Save was refused in one of the two forms below. Said in the form's own dialog: the page's
+  // line for an error is under the dialog and its dimming layer while the dialog is open.
+  const [formError, setFormError] = useState<string | null>(null)
+  // A setting changed with a button and not by typing: the dialog hears only a field's change.
+  const [formEdited, setFormEdited] = useState(false)
   const [form, setForm] = useState<SettingsForm | null>(null)
   const [saving, setSaving] = useState(false)
 
@@ -332,6 +346,8 @@ export default function BackupsView() {
     if (!c) return
     setForm(formFromConfig(c))
     setEditing(true)
+    setFormEdited(false)
+    setFormError(null)
     setError(null)
     setNotice(null)
   }, [data])
@@ -343,6 +359,7 @@ export default function BackupsView() {
 
   // Set every knob to "use deployment default" (a one-click revert-all; Save then clears all overrides).
   const useAllDefaults = useCallback(() => {
+    setFormEdited(true)
     setForm((f) =>
       f === null
         ? f
@@ -361,7 +378,7 @@ export default function BackupsView() {
   const save = useCallback(async () => {
     if (!token || !form || saving) return
     setSaving(true)
-    setError(null)
+    setFormError(null)
     try {
       const updated = await updateBackupSettings(token, bodyFromForm(form))
       setData(updated)
@@ -369,7 +386,7 @@ export default function BackupsView() {
       setForm(null)
       setNotice('Settings saved. They take effect automatically from the next scheduled backup — nothing to restart.')
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to save settings')
+      setFormError(err instanceof ApiError ? err.message : 'Failed to save settings')
     } finally {
       setSaving(false)
     }
@@ -390,6 +407,7 @@ export default function BackupsView() {
     })
     setDestTest(null)
     setDestEditing(true)
+    setFormError(null)
     setError(null)
     setNotice(null)
   }, [data])
@@ -418,7 +436,7 @@ export default function BackupsView() {
   const saveDest = useCallback(async () => {
     if (!token || !destForm || destSaving) return
     setDestSaving(true)
-    setError(null)
+    setFormError(null)
     try {
       const updated = await updateBackupDestination(token, destBody(destForm))
       setData(updated)
@@ -429,7 +447,7 @@ export default function BackupsView() {
         'Destination saved — the next backup (scheduled, or “Back up now” above) writes there. Nothing to restart.',
       )
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to save destination')
+      setFormError(err instanceof ApiError ? err.message : 'Failed to save destination')
     } finally {
       setDestSaving(false)
     }
@@ -438,6 +456,16 @@ export default function BackupsView() {
   // Reversible (re-enter the values to come back), but confirmed via ConfirmDialog (§5):
   // the next backup lands elsewhere.
   const [confirmRevert, setConfirmRevert] = useState(false)
+  // The history: the newest few in view, and which rows have their detail open.
+  const [showAll, setShowAll] = useState(false)
+  const [open, setOpen] = useState<ReadonlySet<number>>(new Set())
+  const toggleOpen = (id: number): void =>
+    setOpen((was) => {
+      const next = new Set(was)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
 
   const revertDest = useCallback(async () => {
     if (!token || destSaving) return
@@ -471,80 +499,140 @@ export default function BackupsView() {
         }
       : null
 
+  // What the page says first: the newest run, the last one that worked, and the part of the list in view.
+  const newest = data?.backups[0] ?? null
+  const lastGood = data?.backups.find((b) => b.status === 'ok') ?? null
+  const shownBackups = data ? (showAll ? data.backups : data.backups.slice(0, NEWEST)) : []
+  const destReady =
+    !!destForm &&
+    !!destForm.endpoint.trim() &&
+    !!destForm.accessKey.trim() &&
+    (!!destForm.secretKey.trim() || (cfg?.destination.source === 'override' && !!cfg.destination.secretKeySet))
+
   return (
     <div className="admin">
-      <div className="sa__head">
-        <div>
-          <h1 className="admin__title">Backups</h1>
-          <p className="admin__note">
-            Scheduled disaster-recovery backups: a full copy of all your databases — your GIS data, your user
-            logins, and your sharing and permissions — plus your attachments, written to object storage.
+      <AdminHead
+        page="backups"
+        intro="Scheduled disaster-recovery backups: a full copy of all your databases, plus your attachments."
+        more={
+          <p>
+            The databases hold your GIS data, your user logins, and your sharing and permissions. Attachments are
+            written to object storage.
           </p>
-        </div>
-        <div style={{ display: 'flex', gap: '0.5rem' }}>
-          <button type="button" className="btn" onClick={() => void backUpNow()} disabled={busy}>
-            {busy ? 'Backing up…' : 'Back up now'}
-          </button>
-          <button type="button" className="btn" onClick={() => void reload()}>
-            Refresh
-          </button>
-        </div>
-      </div>
+        }
+        actions={
+          <>
+            <button type="button" className="btn" onClick={() => void reload()}>
+              Refresh
+            </button>
+            <button type="button" className="btn btn--primary" onClick={() => void backUpNow()} disabled={busy}>
+              {busy ? 'Backing up…' : 'Back up now'}
+            </button>
+          </>
+        }
+      />
 
       {error !== null && <p className="sa__error">{error}</p>}
       {notice !== null && <p className="admin__note">{notice}</p>}
 
+      {/* Stays in view: it says what these backups do not protect against, and where to change that. */}
       {cfg && !cfg.offHost && (
-        <p
-          className="sa__error"
-          style={{ background: 'var(--warning-50)', color: 'var(--warning-600)' }}
-        >
-          ⚠ Backups are stored on the same host as your live data — this protects against accidental deletes
-          and bad upgrades, but <strong>not host loss</strong>. To send them off-host (e.g. Backblaze B2,
-          AWS S3, Wasabi, or a NAS with an S3 endpoint), set the destination in the{' '}
-          <strong>Destination</strong> section below — no <code>.env</code> edit, nothing to restart. See{' '}
-          <code>docs/dr-hardening.md</code> for the full off-host, encryption, and ransomware-hardening
-          guide (3-2-1, immutable buckets, key custody).
-        </p>
+        <Callout tone="warning" title="Backups are stored on the same host as your live data">
+          This protects against accidental deletes and bad upgrades, but <strong>not the loss of the host</strong>. To
+          send them off-host (Backblaze B2, AWS S3, Wasabi, or a NAS with an S3 endpoint), use{' '}
+          <strong>Change destination</strong> below: no <code>.env</code> edit, nothing to restart.{' '}
+          <code>docs/dr-hardening.md</code> is the full off-host, encryption and ransomware-hardening guide.
+        </Callout>
       )}
 
       {cfg && (
-        <section
-          style={{
-            border: '1px solid var(--border-default)',
-            borderRadius: '8px',
-            padding: '1rem',
-            marginTop: '0.5rem',
-            marginBottom: '1rem',
-          }}
-        >
-          <div className="sa__head" style={{ alignItems: 'center' }}>
-            <h2 className="admin__title" style={{ fontSize: '1.05rem', margin: 0 }}>
-              Settings
-            </h2>
-            {!editing && (
-              <button type="button" className="btn" onClick={startEdit}>
-                Edit settings
+        <section className="backups__now" aria-label="In effect now">
+          <div className="stat-tiles">
+            <div className="stat-tile">
+              <div className="stat-tile__label">Last good backup</div>
+              <div className="stat-tile__value">{lastGood ? fmtDateTime(lastGood.createdAt) : data === null ? '…' : 'None yet'}</div>
+              {newest && newest.status !== 'ok' && <div className="backups__tile-note backups__tile-note--bad">The newest run failed</div>}
+            </div>
+            <div className="stat-tile">
+              <div className="stat-tile__label">Schedule</div>
+              <div className="stat-tile__value">{cfg.enabled ? fmtCadence(cfg.intervalSeconds) : 'Paused'}</div>
+              {!cfg.enabled && <div className="backups__tile-note backups__tile-note--bad">Scheduled backups are off</div>}
+            </div>
+            <div className="stat-tile">
+              <div className="stat-tile__label">Kept for</div>
+              <div className="stat-tile__value">{cfg.retentionDays} days</div>
+              <div className="backups__tile-note">never fewer than {cfg.retentionMinKeep}</div>
+            </div>
+            <div className="stat-tile">
+              <div className="stat-tile__label">Encryption</div>
+              <div className="stat-tile__value">{cfg.encryptionEnabled ? 'On' : 'Off'}</div>
+              {cfg.encryptionEnabled && (
+                <div className="backups__tile-note">
+                  {cfg.encryptionRecipients} recipient{cfg.encryptionRecipients === 1 ? '' : 's'}
+                </div>
+              )}
+            </div>
+          </div>
+          <dl className="backups__facts">
+            <dt>Stored at</dt>
+            <dd>
+              <code>{cfg.destination.target}</code>{' '}
+              {cfg.destination.source === 'override'
+                ? <>(set here in the portal{cfg.destination.secretKeySet && ', credentials configured'})</>
+                : '(the deployment default)'}
+            </dd>
+            <dt>Holds</dt>
+            <dd>
+              the database
+              {cfg.includesKeycloak && ', identity'}
+              {cfg.includesOpenfga && ', authorization'} and media ({cfg.objectBuckets.join(', ')});{' '}
+              {cfg.includeEnvEffective
+                ? 'the .env file, encrypted'
+                : cfg.includeEnv
+                  ? 'the .env file is asked for but not included, because encryption is off'
+                  : 'not the .env file'}
+            </dd>
+          </dl>
+          <div className="backups__acts">
+            <button type="button" className="btn btn--sm" onClick={startEdit}>
+              Edit settings
+            </button>
+            <button type="button" className="btn btn--sm" onClick={startDestEdit}>
+              {cfg.destination.source === 'override' ? 'Edit destination' : 'Change destination'}
+            </button>
+            {cfg.destination.source === 'override' && (
+              <button
+                type="button"
+                className="btn btn--sm"
+                onClick={() => setConfirmRevert(true)}
+                disabled={destSaving}
+                title={`Revert to the deployment default (${cfg.envDefaults.destinationTarget})`}
+              >
+                Use deployment default
               </button>
             )}
           </div>
+        </section>
+      )}
 
-          {!editing ? (
-            <p className="admin__note" style={{ marginTop: '0.5rem' }}>
-              Change how often backups run, how long they're kept, who can decrypt them, and whether scheduled
-              backups are on. Each setting can follow the deployment default or use a custom value — changes
-              take effect automatically, with nothing to restart. <em>Where</em> backups go is its own section
-              below.
-            </p>
-          ) : (
-            form && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault()
-                  void save()
-                }}
-                style={{ marginTop: '0.75rem', maxWidth: '36rem' }}
-              >
+      {cfg && editing && form && (
+        <Dialog title="Backup settings" size="md" onClose={cancelEdit} busy={saving} dirty={formEdited ? true : 'auto'}>
+          {/* A form, so that Enter in a field saves as the button does. The button is drawn in the
+              dialog's footer, outside this element, and names the form it sends. */}
+          <form
+            id="backup-settings-form"
+            className="modal__section"
+            onSubmit={(e) => {
+              e.preventDefault()
+              void save()
+            }}
+          >
+            <Fold lead="How often backups run, how long they are kept, and who can decrypt them.">
+              <p>
+                Each setting can follow the deployment default or use a custom value. Changes take effect
+                automatically, with nothing to restart. Where backups go is its own form, Change destination.
+              </p>
+            </Fold>
                 <Knob
                   label="Scheduled backups"
                   useDefault={form.enabledUseDefault}
@@ -682,86 +770,40 @@ export default function BackupsView() {
                   )}
                 </Knob>
 
-                <div
-                  style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem', alignItems: 'center' }}
-                >
-                  <button type="submit" className="btn" disabled={saving}>
-                    {saving ? 'Saving…' : 'Save settings'}
-                  </button>
-                  <button type="button" className="btn" onClick={cancelEdit} disabled={saving}>
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={useAllDefaults}
-                    disabled={saving}
-                    title="Set every knob back to the deployment default"
-                    style={{ marginLeft: 'auto' }}
-                  >
-                    Use deployment defaults
-                  </button>
-                </div>
-              </form>
-            )
-          )}
-        </section>
+          </form>
+          <DialogError>{formError}</DialogError>
+          <DialogActions lead>
+            <button type="button" className="btn" onClick={useAllDefaults} disabled={saving} title="Set every setting back to the deployment default">
+              Use deployment defaults
+            </button>
+          </DialogActions>
+          <DialogActions>
+            <button type="submit" form="backup-settings-form" className="btn btn--primary" disabled={saving}>
+              {saving ? 'Saving…' : 'Save settings'}
+            </button>
+          </DialogActions>
+        </Dialog>
       )}
 
-      {cfg && (
-        <section
-          style={{
-            border: '1px solid var(--border-default)',
-            borderRadius: '8px',
-            padding: '1rem',
-            marginBottom: '1rem',
-          }}
-        >
-          <div className="sa__head" style={{ alignItems: 'center' }}>
-            <h2 className="admin__title" style={{ fontSize: '1.05rem', margin: 0 }}>
-              Destination
-            </h2>
-            {!destEditing && (
-              <div style={{ display: 'flex', gap: '0.5rem' }}>
-                <button type="button" className="btn" onClick={startDestEdit}>
-                  {cfg.destination.source === 'override' ? 'Edit destination' : 'Change destination'}
-                </button>
-                {cfg.destination.source === 'override' && (
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => setConfirmRevert(true)}
-                    disabled={destSaving}
-                    title={`Revert to the deployment default (${cfg.envDefaults.destinationTarget})`}
-                  >
-                    Use deployment default
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-
-          {!destEditing ? (
-            <p className="admin__note" style={{ marginTop: '0.5rem' }}>
-              Backups currently go to <code>{cfg.destination.target}</code>{' '}
-              {cfg.destination.source === 'override' ? (
-                <>— set here in the portal{cfg.destination.secretKeySet && ', credentials configured'}.</>
-              ) : (
-                <>— the deployment default.</>
-              )}{' '}
-              Point them at any S3-compatible store (Backblaze B2, AWS S3, Wasabi, MinIO, or a NAS with an
-              S3 endpoint): changes take effect from the next backup, with nothing to restart. Backups
-              already written stay where they are.
-            </p>
-          ) : (
-            destForm && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault()
-                  void saveDest()
-                }}
-                style={{ marginTop: '0.75rem', maxWidth: '36rem' }}
-              >
+      {cfg && destEditing && destForm && (
+        <Dialog title="Backup destination" size="md" onClose={cancelDestEdit} busy={destSaving || destTesting} dirty="auto">
+          {/* A form for the same reason, and for one more: the browser checks the address field
+              (type="url") only when a form is sent. */}
+          <form
+            id="backup-destination-form"
+            className="modal__section"
+            onSubmit={(e) => {
+              e.preventDefault()
+              void saveDest()
+            }}
+          >
+            <Fold lead="Any S3-compatible store: Backblaze B2, AWS S3, Wasabi, MinIO, or a NAS with an S3 endpoint.">
+              <p>
+                Changes take effect from the next backup, with nothing to restart. Backups already written stay where
+                they are. The test writes one tiny probe file to the bucket and removes it: run it before saving, then
+                use Back up now to land a real backup there.
+              </p>
+            </Fold>
                 <div style={{ marginBottom: '0.9rem' }}>
                   <div style={{ fontWeight: 600, marginBottom: '0.25rem' }}>Endpoint URL</div>
                   <input
@@ -776,17 +818,10 @@ export default function BackupsView() {
                     network) — just the server, no bucket or path.
                   </p>
                   {destForm.endpoint.trim().startsWith('http://') && (
-                    <p
-                      className="sa__error"
-                      style={{
-                        background: 'var(--warning-50)',
-                        color: 'var(--warning-600)',
-                        margin: '0.3rem 0 0',
-                      }}
-                    >
-                      ⚠ <code>http://</code> sends backups <strong>unencrypted in transit</strong> — use it
+                    <Callout tone="warning">
+<code>http://</code> sends backups <strong>unencrypted in transit</strong> — use it
                       only for a device on your own trusted network.
-                    </p>
+                    </Callout>
                   )}
                 </div>
 
@@ -832,210 +867,185 @@ export default function BackupsView() {
                 </div>
 
                 {!cfg.encryptionEnabled && (
-                  <p
-                    className="sa__error"
-                    style={{
-                      background: 'var(--warning-50)',
-                      color: 'var(--warning-600)',
-                    }}
-                  >
-                    ⚠ Backup encryption is <strong>off</strong>, so backups arrive at this destination as
+                  <Callout tone="warning">
+Backup encryption is <strong>off</strong>, so backups arrive at this destination as
                     plaintext copies of your data. Consider adding <code>age</code> encryption recipients in
                     Settings above before sending backups off-site.
-                  </p>
+                  </Callout>
                 )}
 
                 {destTest && (
-                  <p
-                    className={destTest.ok ? 'admin__note' : 'sa__error'}
-                    style={destTest.ok ? { color: 'var(--success-600)', fontWeight: 600 } : undefined}
+                  <Callout
+                    tone={destTest.ok ? 'success' : 'danger'}
+                    role="status"
+                    title={destTest.ok ? 'Connection test passed' : 'Connection test failed'}
                   >
-                    {destTest.ok ? '✓ Connection test passed — ' : '✗ Connection test failed — '}
                     {destTest.detail}
-                  </p>
+                  </Callout>
                 )}
 
-                <div
-                  style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem', alignItems: 'center' }}
-                >
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => void testDest()}
-                    disabled={
-                      destTesting ||
-                      destSaving ||
-                      !destForm.endpoint.trim() ||
-                      !destForm.accessKey.trim() ||
-                      (!destForm.secretKey.trim() &&
-                        !(cfg.destination.source === 'override' && cfg.destination.secretKeySet))
-                    }
-                  >
-                    {destTesting ? 'Testing…' : 'Test connection'}
-                  </button>
-                  <button
-                    type="submit"
-                    className="btn"
-                    disabled={
-                      destSaving ||
-                      destTesting ||
-                      !destForm.endpoint.trim() ||
-                      !destForm.accessKey.trim() ||
-                      (!destForm.secretKey.trim() &&
-                        !(cfg.destination.source === 'override' && cfg.destination.secretKeySet))
-                    }
-                  >
-                    {destSaving ? 'Saving…' : 'Save destination'}
-                  </button>
-                  <button type="button" className="btn" onClick={cancelDestEdit} disabled={destSaving}>
-                    Cancel
-                  </button>
-                </div>
-                <p className="sa__muted" style={{ margin: '0.5rem 0 0' }}>
-                  The test writes one tiny probe file to the bucket and removes it — run it before saving,
-                  then use “Back up now” to land a real backup there.
-                </p>
-              </form>
-            )
-          )}
-        </section>
+          </form>
+          <DialogError>{formError}</DialogError>
+          <DialogActions>
+            <button type="button" className="btn" onClick={() => void testDest()} disabled={destTesting || destSaving || !destReady}>
+              {destTesting ? 'Testing…' : 'Test connection'}
+            </button>
+            <button type="submit" form="backup-destination-form" className="btn btn--primary" disabled={destSaving || destTesting || !destReady}>
+              {destSaving ? 'Saving…' : 'Save destination'}
+            </button>
+          </DialogActions>
+        </Dialog>
       )}
 
-      {cfg && (
-        <p className="admin__note">
-          <strong>In effect now:</strong> backs up {fmtCadence(cfg.intervalSeconds)} · keeps backups{' '}
-          {cfg.retentionDays} days (never fewer than {cfg.retentionMinKeep}) · stores to{' '}
-          <code>{cfg.target}</code> · includes database
-          {cfg.includesKeycloak && ' + identity'}
-          {cfg.includesOpenfga && ' + authz'} + media ({cfg.objectBuckets.join(', ')}) · encryption{' '}
-          {cfg.encryptionEnabled
-            ? `🔒 on (${cfg.encryptionRecipients} recipient${cfg.encryptionRecipients === 1 ? '' : 's'})`
-            : 'off'}
-          {' · '}
-          {cfg.includeEnvEffective
-            ? '.env lifeboat 🛟 included (encrypted)'
-            : cfg.includeEnv
-              ? '.env lifeboat on but INACTIVE (encryption off)'
-              : '.env not included'}
-          {!cfg.enabled && ' · scheduled backups PAUSED'}
-        </p>
-      )}
-
-      <h2
-        className="admin__title"
-        style={{ fontSize: '1.05rem', marginTop: '1.5rem', marginBottom: '0.25rem' }}
+      <ListCard
+        title="Backups"
+        line={<>Newest first. A backup’s number is what the restore drill and single-item recovery take as <code>--backup-id</code>.</>}
       >
-        Recovery
-      </h2>
-      <p className="admin__note">
-        Restoring from a backup is a deliberate, documented procedure (see{' '}
-        <code>docs/dr-restore-runbook.md</code>) — there's intentionally <strong>no one-click restore
-        button</strong>, so live data can never be overwritten by accident.
-      </p>
-      {cfg?.includeEnvEffective ? (
-        <p className="admin__note">
-          <strong>Lifeboat on 🛟</strong> — these backups also include your <code>.env</code> (the master key:
-          secrets + IDs a restore must match), written <strong>only as <code>age</code> ciphertext</strong>. So
-          one backup set is self-contained: keep just the <code>age</code> <strong>private key</strong> off-host
-          (never in a backup) and it opens everything. Download <code>.env</code> on its own, below. See{' '}
-          <code>docs/dr-restore-runbook.md</code>.
-        </p>
-      ) : (
-        <p className="admin__note">
-          Backups capture all of Talus's databases (data, identity, authz) + media — but <strong>not your{' '}
-          <code>.env</code></strong> file, which holds the secrets and IDs a restore needs to match. Keep{' '}
-          <code>.env</code> somewhere safe of its own; it's the master key. (Turn on the <em>“Include the .env
-          file (lifeboat)”</em> setting above, with encryption, to fold an encrypted copy into each backup
-          instead.) See <code>docs/dr-restore-runbook.md</code>.
-        </p>
-      )}
-      {cfg?.encryptionEnabled && (
-        <p className="admin__note">
-          Encryption is on, so the files you download are <strong>ciphertext</strong>. Decrypt them with your{' '}
-          <code>age</code> private key (kept off-host) per <code>docs/dr-restore-runbook.md</code>; this
-          system cannot decrypt them itself.
-        </p>
-      )}
-
-      {data === null ? (
-        <p className="sa__muted">Loading…</p>
-      ) : data.backups.length === 0 ? (
-        <p className="sa__muted">No backups yet. The first scheduled backup runs on the configured cadence, or click “Back up now”.</p>
-      ) : (
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th title="The backup's number — the restore drill and single-item recovery take it as --backup-id">ID</th>
-              <th>Taken</th>
-              <th>Kind</th>
-              <th>Status</th>
-              <th>DB size</th>
-              <th>Media added</th>
-              <th>Target</th>
-              <th>Detail</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {data.backups.map((b) => (
-              <tr key={b.id}>
-                <td>{b.id}</td>
-                <td>{fmtDateTime(b.createdAt)}</td>
-                <td>{b.kind}</td>
-                <td>
-                  <StatusPill status={b.status} />
-                </td>
-                <td>
-                  {fmtBytes(b.dbSizeBytes)}
-                  {b.encrypted && (
-                    <span title="Encrypted (age)" style={{ marginLeft: '0.35rem' }}>
-                      🔒
-                    </span>
-                  )}
-                  {b.envInBackup && (
-                    <span title="Includes the .env lifeboat (encrypted)" style={{ marginLeft: '0.35rem' }}>
-                      🛟
-                    </span>
-                  )}
-                </td>
-                <td>
-                  {b.mediaObjectsCopied > 0
-                    ? `${b.mediaObjectsCopied} (${fmtBytes(b.mediaBytesCopied)})`
-                    : '—'}
-                </td>
-                <td>{b.target}</td>
-                <td>{b.detail ?? <span className="sa__muted">—</span>}</td>
-                <td>
-                  {b.status === 'ok' && b.dbObjectKey ? (
-                    <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
-                      <button
-                        type="button"
-                        className="btn btn--sm"
-                        title="Download this backup — the database dumps it contains (data, identity, authorization), as separate files"
-                        onClick={() => void onDownload(b.id, b.keycloakSizeBytes > 0, b.openfgaSizeBytes > 0)}
-                      >
-                        Download
-                      </button>
-                      {b.envInBackup && (
-                        <button
-                          type="button"
-                          className="btn btn--sm"
-                          title="Download the encrypted .env lifeboat on its own — live infra secrets; decrypt off-host with your age private key. Only needed at a full from-zero restore."
-                          onClick={() => void onDownloadEnv(b.id)}
-                        >
-                          🛟 .env (encrypted)
-                        </button>
+        {data === null ? (
+          <p className="list-card__none">Loading…</p>
+        ) : data.backups.length === 0 ? (
+          <p className="list-card__none">No backups yet. The first scheduled backup runs on the configured cadence, or press Back up now.</p>
+        ) : (
+          <>
+            <table className="data-table backups__list">
+              <thead>
+                <tr>
+                  <th aria-label="More about this backup" />
+                  <th>ID</th>
+                  <th>Taken</th>
+                  <th>Kind</th>
+                  <th>Status</th>
+                  <th>Size</th>
+                  <th aria-label="Actions" />
+                </tr>
+              </thead>
+              <tbody>
+                {shownBackups.map((b) => {
+                  const isOpen = open.has(b.id)
+                  return (
+                    <Fragment key={b.id}>
+                      <tr>
+                        <td>
+                          <button
+                            type="button"
+                            className="backups__more"
+                            aria-expanded={isOpen}
+                            aria-controls={`backup-${b.id}`}
+                            aria-label={`More about backup ${b.id}`}
+                            onClick={() => toggleOpen(b.id)}
+                          >
+                            {isOpen ? <ChevronDown size={15} aria-hidden="true" /> : <ChevronRight size={15} aria-hidden="true" />}
+                          </button>
+                        </td>
+                        <td>{b.id}</td>
+                        <td>{fmtDateTime(b.createdAt)}</td>
+                        <td>{b.kind}</td>
+                        <td>
+                          <StatusPill status={b.status} />
+                        </td>
+                        <td>
+                          {fmtBytes(b.dbSizeBytes)}
+                          {b.encrypted && (
+                            <span className="backups__mark" title="Encrypted (age)">
+                              <Lock size={13} aria-label="Encrypted" />
+                            </span>
+                          )}
+                          {b.envInBackup && (
+                            <span className="backups__mark" title="Includes the .env file (encrypted)">
+                              <LifeBuoy size={13} aria-label="Includes the .env file" />
+                            </span>
+                          )}
+                        </td>
+                        <td>
+                          {b.status === 'ok' && b.dbObjectKey && (
+                            <div className="row-acts">
+                              <button
+                                type="button"
+                                className="btn btn--sm"
+                                title="Download this backup — the database dumps it contains (data, identity, authorization), as separate files"
+                                onClick={() => void onDownload(b.id, b.keycloakSizeBytes > 0, b.openfgaSizeBytes > 0)}
+                              >
+                                Download
+                              </button>
+                              {b.envInBackup && (
+                                <button
+                                  type="button"
+                                  className="btn btn--sm"
+                                  title="Download the encrypted .env file on its own — live infra secrets; decrypt off-host with your age private key. Only needed at a full from-zero restore."
+                                  onClick={() => void onDownloadEnv(b.id)}
+                                >
+                                  .env (encrypted)
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                      {/* What the job wrote of itself, for the person who is reading why one failed. */}
+                      {isOpen && (
+                        <tr id={`backup-${b.id}`} className="backups__detail">
+                          <td />
+                          <td colSpan={6}>
+                            <dl className="backups__facts">
+                              <dt>Stored at</dt>
+                              <dd><code>{b.target}</code></dd>
+                              <dt>Media added</dt>
+                              <dd>{b.mediaObjectsCopied > 0 ? `${b.mediaObjectsCopied} (${fmtBytes(b.mediaBytesCopied)})` : 'none'}</dd>
+                              <dt>The job’s own line</dt>
+                              <dd><code>{b.detail ?? '—'}</code></dd>
+                            </dl>
+                          </td>
+                        </tr>
                       )}
-                    </div>
-                  ) : (
-                    <span className="sa__muted">—</span>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+                    </Fragment>
+                  )
+                })}
+              </tbody>
+            </table>
+            {data.backups.length > NEWEST && (
+              <p className="backups__all">
+                <button type="button" className="btn btn--sm" onClick={() => setShowAll((v) => !v)}>
+                  {showAll ? `Show the newest ${NEWEST}` : `Show all ${data.backups.length} backups`}
+                </button>
+              </p>
+            )}
+          </>
+        )}
+      </ListCard>
+
+      <ListCard
+        title="Recovery"
+        line={<>Restoring is a deliberate, documented procedure: <code>docs/dr-restore-runbook.md</code>. There is no one-click restore.</>}
+        more={
+          <>
+            <p>There is no restore button on purpose, so live data can never be overwritten by accident.</p>
+            {cfg?.includeEnvEffective && (
+              <p>
+                These backups also include your <code>.env</code> (the master key: secrets and IDs a restore must
+                match), written <strong>only as <code>age</code> ciphertext</strong>. So one backup set is
+                self-contained: keep just the <code>age</code> <strong>private key</strong> off-host (never in a
+                backup) and it opens everything. Download <code>.env</code> on its own from a backup’s row.
+              </p>
+            )}
+            {cfg?.encryptionEnabled && (
+              <p>
+                Encryption is on, so the files you download are <strong>ciphertext</strong>. Decrypt them with your{' '}
+                <code>age</code> private key (kept off-host) per <code>docs/dr-restore-runbook.md</code>; this system
+                cannot decrypt them itself.
+              </p>
+            )}
+          </>
+        }
+      >
+        {/* Stays in view: without the .env file a restore cannot be matched to what it restores. */}
+        {cfg && !cfg.includeEnvEffective && (
+          <Callout tone="warning" title="These backups do not include your .env file">
+            It holds the secrets and IDs a restore needs to match: it is the master key. Keep it somewhere safe of its
+            own, or turn on “Include the .env file (lifeboat)” in Edit settings, with encryption, to fold an encrypted
+            copy into each backup.
+          </Callout>
+        )}
+      </ListCard>
 
       {confirmRevert && (
         <ConfirmDialog

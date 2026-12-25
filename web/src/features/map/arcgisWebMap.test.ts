@@ -546,6 +546,7 @@ test('kinds Talus has no reference layer for are left out by name', () => {
       { layerType: 'VectorTileLayer', title: 'VT', styleUrl: 'https://tiles.example.net/style.json' },
       { layerType: 'WMS', title: 'W', url: 'https://gis.example.org/wms' },
       { layerType: 'CSV', title: 'C', url: 'https://gis.example.org/a.csv' },
+      { layerType: 'KML', title: 'K', url: 'https://gis.example.org/a.kml' },
       { layerType: 'ArcGISFeatureLayer', title: 'Notes', featureCollection: { layers: [] } },
       { layerType: 'SomethingNew<script>', title: 'X', url: 'https://gis.example.org/x' },
       { title: 'No kind at all' },
@@ -555,7 +556,8 @@ test('kinds Talus has no reference layer for are left out by name', () => {
   const text = reportText('T', out.report)
   assert.match(text, /vector tile layer/)
   assert.match(text, /WMS layer/)
-  assert.match(text, /Import the file from Import data/)
+  assert.match(text, /a CSV file by address\. Import the file instead \(Catalog → Import → A file\)\./)
+  assert.match(text, /a KML layer\. Import the KML file instead \(Catalog → Import → A file\)\./)
   assert.match(text, /held inside the map itself/)
   assert.match(text, /does not say what kind of layer/)
 })
@@ -758,7 +760,7 @@ test('a GeoJSON layer says what it lost', () => {
   const lost = one(doc({ layerDefinition: { definitionExpression: "STATUS LIKE 'A%'", drawingInfo: { renderer: { type: 'uniqueValue', field1: 'STATUS', uniqueValueInfos: [{}, {}] } } }, popupInfo: { fieldInfos: [{ fieldName: 'GONE' }] } }), facts)
   assert.equal(lost.op.filters, undefined)
   assert.match(lost.text, /Left out: The layer's filter\. .*Every feature is drawn\./)
-  assert.match(lost.text, /2 categories on “STATUS”.*bring it into Talus with Import data and style that layer/)
+  assert.match(lost.text, /2 categories on “STATUS”.*To keep the categories, bring it into Talus with Import in the Catalog \(choose A web address\) and style that layer\./)
   assert.match(lost.text, /1 pop-up field: the layer's server lists no such field/)
   assert.deepEqual(one(doc({ disablePopup: true }), facts).op.popup, { enabled: false })
 })
@@ -1024,10 +1026,10 @@ test('settings written as empty are not reported; real ones are', () => {
 test("a basemap an organization runs itself is not called ArcGIS's, and its address is given", () => {
   const said = (baseMapLayers: object[]) => reportText('T', importOf({ operationalLayers: [], baseMap: { title: 'County Aerials 2023', baseMapLayers } }).out.report)
   const own = said([{ url: 'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer' }, { url: 'https://gis.example.org/arcgis/rest/services/Aerials/MapServer?token=SECRET' }])
-  assert.match(own, /Basemap “County Aerials 2023”: a basemap does not come across\. The map is saved on Talus's Imagery basemap\. This one is a service of its own, which you could add as a layer with Add from URL: https:\/\/gis\.example\.org\/arcgis\/rest\/services\/Aerials\/MapServer\n/)
+  assert.match(own, /Basemap “County Aerials 2023”: a basemap does not come across\. The map is saved on Talus's Imagery basemap\. This one is a service of its own, which you could add to the map from a web address in Add layers: https:\/\/gis\.example\.org\/arcgis\/rest\/services\/Aerials\/MapServer\n/)
   assert.doesNotMatch(own, /SECRET|ArcGIS's own/)
   for (const none of [[{ url: 'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer' }], [{ url: 'http://127.0.0.1/a/MapServer' }], [{ styleUrl: 'https://gis.example.org/root.json' }], []]) {
-    assert.doesNotMatch(said(none), /Add from URL/)
+    assert.doesNotMatch(said(none), /a service of its own|Add layers/)
   }
 })
 

@@ -9,6 +9,7 @@ import {
   updateOrgHome,
   type OrgHome,
 } from '@/lib/api'
+import AdminHead from '@/features/admin/AdminHead'
 
 /**
  * Admin → Home page (handoff-admin-1a §3.3, split out of the Settings catch-all). The
@@ -96,12 +97,16 @@ export default function HomePageView() {
 
   return (
     <div className="admin">
-      <h1 className="admin__title">Home page</h1>
-      <p className="admin__note">
-        Customize the public landing page — the first thing visitors (public, contractors,
-        staff) see. Maps and layers shared to the <strong>Home (Featured)</strong> group appear
-        in the featured gallery. Leave a field blank to use the built-in default.
-      </p>
+      <AdminHead
+        page="home"
+        intro="The public landing page: the first thing visitors (public, contractors, staff) see."
+        more={
+          <p>
+            Maps and layers shared to the <strong>Home (Featured)</strong> group appear in the featured gallery.
+            Leave a field blank to use the built-in default.
+          </p>
+        }
+      />
 
       {error !== null && <p className="sa__error">{error}</p>}
 
@@ -157,7 +162,7 @@ export default function HomePageView() {
               {justSaved && !dirty && <span className="org-settings__saved">Saved.</span>}
               <button
                 type="button"
-                className="btn btn--sm"
+                className="btn btn--sm btn--primary"
                 onClick={() => void save()}
                 disabled={busy || !dirty}
               >

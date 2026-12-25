@@ -13,7 +13,7 @@ creating a pull, and reading what a refresh did. It is part of Talus Community a
 |---|---|
 | Publisher | Add their own database connections, create pulls, set schedules, refresh, detach |
 | Administrator | Everything a publisher can, plus an overview of every connection and pull in the organization, and the ability to remove a connection or detach a pull |
-| Editor, viewer | Use the resulting table or layer if it is shared with them. They see the message *"Pulling data from a database creates tables, so this is for publishers. Ask an admin for the publisher role."* |
+| Editor, viewer | Use the resulting table or layer if it is shared with them. They see the message *"Copying data from a database or a web address creates tables and layers, so this is for publishers. Ask an admin for the publisher role."* |
 
 Connections and pulls belong to the person who made them. Sharing the **copy** works like sharing any layer and never
 exposes the database login.
@@ -46,7 +46,7 @@ columns in a view. Binary and geometry columns are skipped, and the column list 
 ## Add a connection
 
 1. Open the **Catalog** and choose the **Data sources** tab, or open **New** in the top bar and choose **Database pull**. Both open the same page.
-2. Choose **+ Add connection**.
+2. Choose **Add connection**. A form opens.
 3. Fill in **Name**, **Database type**, **Server (host name or IP address)**, **Port**, **Database**, **User name**, and
    **Password**.
 4. Under **Encryption (TLS)**, pick one:
@@ -56,7 +56,7 @@ columns in a view. Binary and geometry columns are skipped, and the column list 
      server answered. Treat it as a setting for a trusted local network.
    - **Not encrypted (LAN only, last resort)**. Everything, including the password, crosses the network in clear.
 5. Enter the **Time zone of the server's date-and-time values**, for example `America/Chicago`.
-6. Choose **Save**.
+6. Choose **Add connection** at the bottom of the form.
 7. Choose **Test** on the connection's row. **Last test** shows **OK**, or **failed** with a plain reason. The password is
    never shown in a failure message.
 
@@ -76,8 +76,8 @@ again: Talus does not send a saved password to a server it was not entered for.
    - **Points from two coordinate columns**. Choose the **X or longitude column** and the **Y or latitude column**, and
      enter the **Coordinate system (EPSG code)**, such as `4326` for longitude and latitude.
    - **Addresses — geocode the table after the pull**. The pull creates a plain table. Turning its addresses into
-     points is a separate step: when the pull finishes, open **Geocode addresses** in the Catalog and choose the table
-     under **A table or layer already in Talus**. The point layer it makes is a copy made at that moment. It does not
+     points is a separate step: when the pull finishes, open **Import** in the Catalog, choose **A list of addresses**, and
+     choose the table under **A table or layer already in Talus**. The point layer it makes is a copy made at that moment. It does not
      refresh with the pull; geocode the table again when you want a fresh copy. See `guide-geocoding.md`.
 5. *Which column identifies a row?* Pick the key column so later refreshes can tell which rows changed. If you pick
    **none**, rows are matched by their content: an unchanged row is left alone, and a row whose values changed is

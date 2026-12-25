@@ -31,6 +31,12 @@ export interface AssetFormProps<P = unknown, U = unknown> {
   // The layer's geometry noun ('point' | 'line' | 'polygon'), for the form title (line/polygon slice c6a) —
   // a drawn line/polygon must not read "New point". Optional; SlotForm falls back to 'feature'.
   noun?: string
+  // The form is the content of a shared dialog: the dialog draws the title and Cancel, and the form hands
+  // its Save (and the row-scoped action) to the dialog's footer in place of drawing a row of its own.
+  inDialog?: boolean
+  // Called when something in the form is typed, chosen or attached, so the dialog knows there is input
+  // that closing would lose.
+  onDirty?: () => void
   // True when the caller can edit this layer ONLY via talus-admin override (no genuine edit access) — the form
   // shows a "editing is restricted but you have admin privileges" notice (admin-edit-all). Optional.
   editViaAdmin?: boolean

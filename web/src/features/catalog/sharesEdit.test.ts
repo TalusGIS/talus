@@ -51,14 +51,32 @@ test('a group the item is shared with is listed, also when this person cannot sh
 })
 
 test('every sharing dialog asks before it saves, sends what it shows, and lists every group it sends', () => {
-  const dialogs = ['Layer', 'Map', 'Raster', 'ExternalRef', 'FieldProject'].map((d) => `./Manage${d}Dialog.tsx`)
-  for (const dialog of [...dialogs, '../../../../paid/web/src/talus_plus/ShareDialog.tsx']) {
-    const file = new URL(dialog, import.meta.url)
-    if (dialog.includes('/paid/') && !existsSync(file)) continue // not in every copy of the source
-    const source = readFileSync(file, 'utf8')
-    assert.match(source, /if \(sharingMoved\(shared, level, selected, now\)\)/, dialog)
-    assert.match(source, /asShown\(level, selected\)/, dialog)
-    assert.match(source, /sharedWith=\{shared\?\.groups\}/, dialog)
-    assert.match(source, /busy=\{(saving|shareSaving)\}/, dialog)
+  const source = (name: string): string | null => {
+    const file = new URL(name, import.meta.url)
+    return existsSync(file) ? readFileSync(file, 'utf8') : null
+  }
+  // The five Manage dialogs share one reading and saving and one drawing of it; that is where it is done.
+  const saving = source('./useSharing.ts')!
+  assert.match(saving, /if \(sharingMoved\(shared, level, selected, now\)\)/)
+  assert.match(saving, /asShown\(level, selected\)/)
+  const drawing = source('./SharingPanel.tsx')!
+  assert.match(drawing, /sharedWith=\{sharing\.shared\.groups\}/)
+  assert.match(drawing, /busy=\{sharing\.saving\}/)
+  // And each of the five goes through them, with no saving of its own beside it.
+  for (const d of ['Layer', 'Map', 'Raster', 'ExternalRef', 'FieldProject']) {
+    const dialog = source(`./Manage${d}Dialog.tsx`)!
+    assert.match(dialog, /useSharing\(\{/, d)
+    assert.match(dialog, /<SharingPanel\b/, d)
+    assert.match(dialog, /sharing\.save\(/, d)
+    assert.doesNotMatch(dialog, /asShown\(|sharingMoved\(|<SharingSection\b/, d)
+    assert.doesNotMatch(dialog, new RegExp(`set${d === 'Map' ? 'WebMap' : d}Shares\\(`), `${d}: the write is given to useSharing, not called`)
+  }
+  // The Talus+ share dialog does its own; not in every copy of the source.
+  const paid = source('../../../../paid/web/src/talus_plus/ShareDialog.tsx')
+  if (paid !== null) {
+    assert.match(paid, /if \(sharingMoved\(shared, level, selected, now\)\)/)
+    assert.match(paid, /asShown\(level, selected\)/)
+    assert.match(paid, /sharedWith=\{shared\?\.groups\}/)
+    assert.match(paid, /busy=\{(saving|shareSaving)\}/)
   }
 })

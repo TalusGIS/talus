@@ -18,6 +18,9 @@ export default function useAdvertisedBase(accessToken: string): {
   /** Read, and there is none. */
   unset: boolean
   notice: ReactNode
+  /** Said when none is set: what is copied or downloaded holds this portal's own address. Show it in
+   *  view, above what carries the address, not folded away. */
+  unsetNote: ReactNode
 } {
   const [read, setRead] = useState<{ advertised: string | null } | null>(null)
   const [unread, setUnread] = useState<string | null>(null)
@@ -33,9 +36,16 @@ export default function useAdvertisedBase(accessToken: string): {
     }
   }, [accessToken, attempt])
 
+  const unset = read !== null && read.advertised === null
   return {
     base: (read?.advertised ?? apiOrigin()).replace(/\/+$/, ''),
-    unset: read !== null && read.advertised === null,
+    unset,
+    unsetNote: unset && (
+      <p className="modal__muted">
+        Connection URLs currently use this portal’s API address. An administrator can set the organization’s advertised
+        base URL under Admin → Connections so they always show an address other machines can reach.
+      </p>
+    ),
     notice: read === null && unread !== null && (
       <>
         <ReadFailed

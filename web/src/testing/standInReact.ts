@@ -32,6 +32,10 @@ export function useEffect(effect: () => void, deps?: unknown[]): void {
   effects.push(effect)
 }
 
+let ids = 0
+/** A name of its own for each part each time it is started, the same from drawing to drawing. */
+export const useId = (): string => useState(() => `:id${++ids}:`)[0]
+
 /** Worked out afresh at each drawing, which a test cannot tell from a kept one. */
 export const useMemo = <T>(work: () => T): T => work()
 export const useCallback = <T>(f: T): T => f

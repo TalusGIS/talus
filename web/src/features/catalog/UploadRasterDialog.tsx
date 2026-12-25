@@ -1,7 +1,8 @@
 import { type ChangeEvent, useEffect, useState } from 'react'
 
 import { ApiError, uploadRaster } from '@/lib/api'
-import CloseButton from '@/components/CloseButton'
+import FilePicker from '@/components/FilePicker'
+import Dialog, { DialogActions, DialogError } from '@/components/Dialog'
 
 interface UploadRasterDialogProps {
   open: boolean
@@ -71,73 +72,61 @@ export default function UploadRasterDialog({ open, onClose, onUploaded, accessTo
   }
 
   return (
-    <div className="modal__backdrop" role="presentation" onClick={onClose}>
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Upload raster"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal__header">
-          <h2 className="modal__title">Upload raster</h2>
-          <CloseButton onClick={onClose} />
-        </div>
+    <Dialog
+      title="Upload raster"
+      onClose={onClose}
+      busy={busy}
+      dirty={file !== null || title.trim() !== '' || description.trim() !== ''}
+    >
+      {/* ① Type — a fixed fact: served as dynamic tiles; stored internally as a COG. */}
+      <section className="modal__section">
+        <h3 className="modal__section-title">Type</h3>
+        <p className="modal__muted">Raster · GeoTIFF, COG, or JPEG 2000</p>
+      </section>
 
-        {/* ① Type — a fixed fact: served as dynamic tiles; stored internally as a COG. */}
-        <section className="modal__section">
-          <h3 className="modal__section-title">Type</h3>
-          <p className="modal__muted">Raster · GeoTIFF, COG, or JPEG 2000</p>
-        </section>
+      {/* ② File — the raster to ingest (converted to a COG server-side if it isn't one already). */}
+      <section className="modal__section">
+        <h3 className="modal__section-title">File</h3>
+        <FilePicker accept=".tif,.tiff,.cog,.jp2,.img,image/tiff,image/jp2" onChange={onPickFile} ariaLabel="raster file" />
+        {touched && fileMissing && <p className="modal__field-error">Choose a raster file to upload</p>}
+        <p className="modal__muted">
+          GeoTIFF, COG, or JPEG 2000 from QGIS/ArcGIS. It’s stored and served as a Cloud-Optimized
+          GeoTIFF (COG) for fast tiling — non-COG uploads are converted automatically.
+        </p>
+      </section>
 
-        {/* ② File — the raster to ingest (converted to a COG server-side if it isn't one already). */}
-        <section className="modal__section">
-          <h3 className="modal__section-title">File</h3>
-          <input type="file" accept=".tif,.tiff,.cog,.jp2,.img,image/tiff,image/jp2" onChange={onPickFile} />
-          {file && <p className="modal__muted">{file.name} · {(file.size / (1024 * 1024)).toFixed(1)} MB</p>}
-          {touched && fileMissing && <p className="modal__field-error">Choose a raster file to upload</p>}
-          <p className="modal__muted">
-            GeoTIFF, COG, or JPEG 2000 from QGIS/ArcGIS. It’s stored and served as a Cloud-Optimized
-            GeoTIFF (COG) for fast tiling — non-COG uploads are converted automatically.
-          </p>
-        </section>
+      {/* ③ Details — title + optional description. */}
+      <section className="modal__section">
+        <h3 className="modal__section-title">Details</h3>
+        <label className="sign-form__field">
+          <span>Title *</span>
+          <input
+            type="text"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            onBlur={() => setTouched(true)}
+          />
+        </label>
+        {touched && nameMissing && <p className="modal__field-error">Title is required</p>}
 
-        {/* ③ Details — title + optional description. */}
-        <section className="modal__section">
-          <h3 className="modal__section-title">Details</h3>
-          <label className="sign-form__field">
-            <span>Title *</span>
-            <input
-              type="text"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              onBlur={() => setTouched(true)}
-            />
-          </label>
-          {touched && nameMissing && <p className="modal__field-error">Title is required</p>}
+        <label className="sign-form__field">
+          <span>Description</span>
+          <input type="text" value={description} onChange={(e) => setDescription(e.target.value)} />
+        </label>
+      </section>
 
-          <label className="sign-form__field">
-            <span>Description</span>
-            <input type="text" value={description} onChange={(e) => setDescription(e.target.value)} />
-          </label>
-        </section>
+      <DialogError>{error}</DialogError>
 
-        {error !== null && <p className="sign-form__error">{error}</p>}
-
-        <div className="sign-form__actions">
-          <button type="button" className="btn btn--sm" onClick={onClose} disabled={busy}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="btn btn--sm"
-            onClick={() => void submit()}
-            disabled={busy || nameMissing || fileMissing}
-          >
-            {busy ? 'Uploading…' : 'Upload'}
-          </button>
-        </div>
-      </div>
-    </div>
+      <DialogActions>
+        <button
+          type="button"
+          className="btn btn--primary"
+          onClick={() => void submit()}
+          disabled={busy || nameMissing || fileMissing}
+        >
+          {busy ? 'Uploading…' : 'Upload'}
+        </button>
+      </DialogActions>
+    </Dialog>
   )
 }

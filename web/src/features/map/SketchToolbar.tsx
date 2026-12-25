@@ -145,7 +145,7 @@ export function SketchFeatureCard({
               ? 'Move'
               : 'Reshape'}
         </button>
-        <button type="button" className="btn btn--sm" onClick={onDelete}>
+        <button type="button" className="btn btn--sm btn--danger" onClick={onDelete}>
           Delete
         </button>
       </div>

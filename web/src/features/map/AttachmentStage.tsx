@@ -39,7 +39,7 @@ export default function AttachmentStage({ staged, onChange, disabled = false }: 
       <div className="attach-stage__head">
         <span className="attach-stage__title">Attachments</span>
         <label className={`btn btn--sm${disabled ? ' is-disabled' : ''}`} title="Add an attachment">
-          + Add
+          Add
           <input
             type="file"
             multiple

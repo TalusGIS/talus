@@ -51,6 +51,389 @@ body .maplibregl-map {
   font-family: var(--font-sans);
 }
 
+/* Form controls, styled once. Every text box, select and text area in the portal takes this look
+   without carrying a class; a checkbox, a radio, a slider, a colour box and a file input keep their
+   own. Each selector is wrapped in :where(), so the rule weighs nothing and a block that draws a
+   control its own way (a title typed straight onto the page, a search box inside a pill) still wins.
+   Scoped to the portal's document: the phone app loads this stylesheet too and sizes its controls
+   for a thumb. The map library's own controls are left alone. */
+:where(html.portal)
+  :where(input, select, textarea):where(
+    :not(
+      [type='checkbox'],
+      [type='radio'],
+      [type='range'],
+      [type='color'],
+      [type='file'],
+      [type='hidden'],
+      [type='image'],
+      [type='submit'],
+      [type='button'],
+      [type='reset'],
+      .maplibregl-ctrl *
+    )
+  ) {
+  height: 36px;
+  max-width: 100%;
+  padding: 0 10px;
+  font-size: var(--text-base);
+  line-height: 1.3;
+  color: var(--text-strong);
+  background-color: var(--surface-card);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  transition:
+    border-color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out);
+}
+
+:where(html.portal) :where(textarea) {
+  height: auto;
+  min-height: 72px;
+  padding: 8px 10px;
+  line-height: var(--leading-normal);
+  resize: vertical;
+}
+
+/* The select keeps the browser's own list and loses its arrow, which differs on every system; the
+   chevron is two short strokes drawn from the theme's muted text colour, so it follows the theme
+   and needs no image. A rule that sets `background` on a select wipes it: set background-color. */
+:where(html.portal) :where(select):where(:not(.maplibregl-ctrl *)) {
+  appearance: none;
+  padding-right: 30px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  background-image:
+    linear-gradient(
+      to top right,
+      transparent calc(50% - 0.9px),
+      var(--text-muted) calc(50% - 0.9px),
+      var(--text-muted) calc(50% + 0.9px),
+      transparent calc(50% + 0.9px)
+    ),
+    linear-gradient(
+      to top left,
+      transparent calc(50% - 0.9px),
+      var(--text-muted) calc(50% - 0.9px),
+      var(--text-muted) calc(50% + 0.9px),
+      transparent calc(50% + 0.9px)
+    );
+  background-repeat: no-repeat;
+  background-position:
+    right 16px center,
+    right 11px center;
+  background-size: 5px 5px;
+}
+
+:where(html.portal) :where(input[type='search']) {
+  appearance: none;
+}
+
+:where(html.portal) :where(input, select, textarea)::placeholder {
+  color: var(--text-subtle);
+}
+
+:where(html.portal) :where(input, select, textarea):where(:disabled) {
+  background-color: var(--surface-sunken);
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+:where(html.portal)
+  :where(input, select, textarea):where(
+    :not([type='checkbox'], [type='radio'], [type='range'], [type='color'], [type='file'], .maplibregl-ctrl *)
+  ):where(:focus) {
+  outline: none;
+  border-color: var(--border-focus);
+  box-shadow: var(--ring);
+}
+
+/* The shared focus mark squares every focused corner a little; a field keeps its own corner, so it
+   does not twitch when it takes focus. This one has to outweigh that mark, hence no :where(). */
+html.portal input:not([type='checkbox'], [type='radio'], [type='range'], [type='color'], [type='file']):focus-visible,
+html.portal select:focus-visible,
+html.portal textarea:focus-visible {
+  border-radius: var(--radius-sm);
+}
+
+/* Dense places: the map page (its inspector, flyouts and panels) and the data grid's own bars. */
+:where(html.portal) :where(.map, .dtable, .controls-dense)
+  :where(input, select):where(
+    :not(
+      [type='checkbox'],
+      [type='radio'],
+      [type='range'],
+      [type='color'],
+      [type='file'],
+      [type='hidden'],
+      .maplibregl-ctrl *
+    )
+  ) {
+  height: 30px;
+  padding-left: 8px;
+  font-size: var(--text-sm);
+}
+
+/* A dialog is roomy wherever it was opened from, the map page included. */
+:where(html.portal) :where(.modal, .dialog)
+  :where(input, select):where(
+    :not(
+      [type='checkbox'],
+      [type='radio'],
+      [type='range'],
+      [type='color'],
+      [type='file'],
+      [type='hidden'],
+      .maplibregl-ctrl *
+    )
+  ) {
+  height: 36px;
+  padding-left: 10px;
+  font-size: var(--text-base);
+}
+
+/* A list box (a select that shows several rows at once: `multiple`, or `size` above one) is not a
+   one-line field. It is as tall as its rows and is the browser's own list, with no drop-down arrow
+   drawn on it: squeezed to one line it reads as a closed drop-down, and the other chosen rows are
+   out of sight. Placed after the three rules that set a field's height so that it outlasts them;
+   like them it weighs nothing. */
+:where(html.portal) :where(select):where([multiple], [size]:not([size='1'])):where(:not(.maplibregl-ctrl *)) {
+  height: auto;
+  padding: 2px;
+  appearance: auto;
+  background-image: none;
+  cursor: default;
+}
+
+/* A file input left bare still gets a button of the portal's own; components/FilePicker.tsx is the
+   one to use, because it also words the button the same in every browser. */
+:where(html.portal) :where(input[type='file']) {
+  max-width: 100%;
+  font-size: var(--text-sm);
+  color: var(--text-body);
+}
+
+:where(html.portal) :where(input[type='file'])::file-selector-button {
+  min-height: 28px;
+  margin-right: 10px;
+  padding: 2px 10px;
+  font: inherit;
+  font-weight: var(--weight-semibold);
+  color: var(--text-strong);
+  background: var(--surface-card);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+/* The file picker (components/FilePicker.tsx): a box that holds the chosen file, with the button that
+   chooses another at its right end. */
+.file-pick {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px 8px 6px 12px;
+  background: var(--surface-card);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+}
+
+/* Nothing chosen yet: the box reads as a place for a file, not as a field that holds one. */
+.file-pick--empty {
+  background: var(--surface-sunken);
+  border-style: dashed;
+}
+
+.file-pick__icon {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.file-pick .btn {
+  flex: none;
+}
+
+/* The name over the size, or over the kinds of file the box takes. The row's own label is small
+   capitals in some forms; what is in the box is always plain. */
+.file-pick__what {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-weight: var(--weight-regular);
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.file-pick__name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  color: var(--text-strong);
+}
+
+.file-pick__name--none {
+  font-weight: var(--weight-regular);
+  color: var(--text-muted);
+}
+
+.file-pick__hint {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+/* A sentence about the file, written straight under the box, keeps a little air from it. */
+.file-pick + p {
+  margin-top: 8px;
+}
+
+/* The explanation of a field, folded, sits a little below the field it explains. */
+:where(.form-row, .sign-form__field) + .fold {
+  margin-top: 8px;
+}
+
+/* And a field that follows a folded explanation keeps its distance from it, open or closed. */
+.fold + :where(.form-row, .sign-form__field) {
+  margin-top: 12px;
+}
+
+/* Choice cards (components/ChoiceCards.tsx): one choice out of a few, each a card. The chosen card
+   takes the brand's edge and tint, as a selected row does everywhere else. */
+.choices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--surface-card);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+
+.choice:hover {
+  border-color: var(--border-strong);
+}
+
+.choice.is-on {
+  background: var(--brand-subtle);
+  border-color: var(--border-brand);
+}
+
+.choice.is-off {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* The radio sits level with the first line of text. */
+.choice > input[type='radio'] {
+  flex: none;
+  width: auto;
+  margin: 3px 0 0;
+  accent-color: var(--brand);
+}
+
+/* The keyboard's mark goes round the whole card, which is what the arrow keys move between; the
+   small radio inside it would carry it otherwise, where it is easy to miss. */
+.choice:has(input:focus-visible) {
+  box-shadow: var(--ring);
+}
+
+.choice > input[type='radio']:focus-visible {
+  box-shadow: none;
+}
+
+.choice__icon {
+  flex: none;
+  display: inline-flex;
+  margin-top: 1px;
+  color: var(--text-muted);
+}
+
+.choice.is-on .choice__icon {
+  color: var(--brand);
+}
+
+.choice__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.choice__title {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  color: var(--text-strong);
+}
+
+.choice__detail {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+/* The form row: a label above its control. `.sign-form__field` is the same row under the name its
+   first caller gave it. */
+.form-row,
+.sign-form__field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  /* Let the row (often a grid item) shrink below its content's own width: without this a <select>
+     with a long option refuses to shrink and pushes the panel sideways. */
+  min-width: 0;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  color: var(--text-strong);
+}
+
+/* Room between one row and the next: a row never touches the control above it. Only where rows are
+   stacked as plain blocks; a grid or a flex row spaces its own with its gap, and a margin there
+   would push one column below its neighbour. */
+.form-row + .form-row,
+:where(.modal__section, .modal, .dialog__body, .org-settings__card, form) > .sign-form__field + .sign-form__field {
+  margin-top: 14px;
+}
+
+.sign-form__grid > .sign-form__field,
+.sign-form__grid > .form-row {
+  margin-top: 0;
+}
+
+/* A notice under a form row keeps the same distance. */
+.form-row + .callout,
+.sign-form__field + .callout {
+  margin-top: 14px;
+}
+
+.form-row > :where(input:not([type='checkbox'], [type='radio']), select, textarea),
+.sign-form__field input,
+.sign-form__field select,
+.sign-form__field textarea {
+  /* Fill the row and never exceed it. */
+  width: 100%;
+  min-width: 0;
+  font-weight: var(--weight-regular);
+}
+
+.form-row__hint {
+  font-weight: var(--weight-regular);
+  color: var(--text-muted);
+}
+
+.form-row__error {
+  font-weight: var(--weight-regular);
+  color: var(--danger-600);
+}
+
 /* --- Sign-in: the front door (handoff-auth-opendata-4 §2.1-2.2) ---
    Replaces `.placeholder*`, which stacked "Talus GIS" over "Talus GIS Portal" and put a raw
    OIDC exception string on screen as the whole page.
@@ -216,72 +599,128 @@ body .maplibregl-map {
   color: var(--text-muted);
 }
 
-/* Base .btn == the DS Button "primary" variant: brand fill, inverse text.
-   color reads --text-inverse (white in both themes), NOT --color-bg — the
-   latter is the page surface and would go near-black on a brand fill in dark
-   (the 00-shared-conventions §4 / migration-global-css "--color-bg does two
-   jobs" bug). --text-inverse is the correct on-brand text token. */
+/* Buttons. The plain button is the quiet one, an outline on the card surface, so a button written
+   without a kind never competes with the main action beside it. The one filled button of a view, a
+   dialog or a card asks for it by name: btn--primary. Red (btn--danger) is for destroying only: an
+   outline where it starts the act, filled (with btn--primary) where it confirms it.
+
+   Sizes: 36px where a button stands in a page header or a dialog's footer; 28px (btn--sm) in
+   toolbars, panels and table rows; btn--xs is the dense size inside the field and widget editors.
+   These are minimum heights: a long label in a narrow panel wraps and the button grows.
+   A button has no outer margin; the row that holds buttons spaces them. */
 .btn {
-  margin-top: 0.5rem;
-  padding: 0.55rem 1.25rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 4px 14px;
   font: inherit;
-  font-weight: 600;
-  color: var(--text-inverse);
-  background: var(--brand);
-  border: 1px solid var(--brand);
-  border-radius: 0.4rem;
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+  line-height: 1.2;
+  text-decoration: none;
+  color: var(--text-strong);
+  background: var(--surface-card);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
   cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out);
 }
 
-.btn:hover {
-  filter: brightness(1.08);
+.btn:hover:not(:disabled) {
+  text-decoration: none;
+  background: var(--surface-sunken);
 }
 
-.btn:disabled {
+/* The focus mark, restated here so that no button kind's own shadow can paint over it, and so the
+   corner does not change as the button takes focus. */
+.btn:focus-visible {
+  border-radius: var(--radius-sm);
+  box-shadow: var(--ring);
+}
+
+.btn:disabled,
+.btn.is-disabled {
   opacity: 0.55;
   cursor: default;
 }
 
 .btn--sm {
-  margin-top: 0;
-  padding: 0.35rem 0.8rem;
-  font-size: 0.85rem;
+  min-height: 28px;
+  padding: 2px 10px;
+  font-size: var(--text-sm);
 }
 
-/* Extra-small button — toolbar actions like the view builder's Select all / Sort (Talus 38). */
 .btn--xs {
-  margin-top: 0;
-  padding: 0.15rem 0.5rem;
-  font-size: 0.75rem;
+  min-height: 24px;
+  padding: 1px 8px;
+  font-size: var(--text-xs);
 }
 
-/* Ghost button == the DS Button "ghost" variant: neutral, lowest-emphasis
-   (transparent fill, body text, transparent border; a soft sunken tint on
-   hover). Used for Cancel/Done/close-style actions across the app and, per
-   00-shared-conventions §3, for the wizard/dialog bars' Cancel. */
+/* The filled button: the one main action. Its text is --text-inverse (white in both themes), never
+   the page surface, which goes near-black on a brand fill in the dark theme. */
+.btn--primary {
+  color: var(--text-inverse);
+  background: var(--brand);
+  border-color: var(--brand);
+}
+
+.btn--primary:hover:not(:disabled) {
+  background: var(--brand-hover);
+  border-color: var(--brand-hover);
+}
+
+/* The lowest emphasis: no fill, no edge until hovered. Cancel in a dialog's footer, Dismiss, Not now. */
 .btn--ghost {
   color: var(--text-body);
   background: transparent;
-  border: 1px solid transparent;
+  border-color: transparent;
 }
 
-.btn--ghost:hover {
-  filter: none;
+.btn--ghost:hover:not(:disabled) {
   background: var(--surface-sunken);
 }
 
-/* Secondary button == the DS Button "secondary" variant: neutral card fill,
-   strong text, default border. Medium emphasis — the wizard/dialog bars' Back
-   (00-shared-conventions §3). */
-.btn--secondary {
-  color: var(--text-strong);
-  background: var(--surface-card);
-  border: 1px solid var(--border-default);
+/* A toolbar button whose panel is open: brand blue means "this is open" on the map's bars. */
+.btn.is-active,
+.btn.is-active:hover:not(:disabled) {
+  color: var(--text-inverse);
+  background: var(--brand);
+  border-color: var(--brand);
 }
 
-.btn--secondary:hover {
-  filter: none;
-  background: var(--surface-sunken);
+.btn--danger {
+  color: var(--danger-600);
+  border-color: var(--danger-600);
+}
+
+.btn--danger:hover:not(:disabled) {
+  background: var(--danger-50);
+}
+
+/* Filled red: the button that confirms a destroying act. */
+.btn--primary.btn--danger,
+.btn--primary.btn--danger:hover:not(:disabled) {
+  color: var(--text-inverse);
+  background: var(--danger-solid);
+  border-color: var(--danger-solid);
+}
+
+.btn--primary.btn--danger:hover:not(:disabled) {
+  filter: brightness(0.92);
+}
+
+/* Amber: a test or verify step, used sparingly (the connection checklists). */
+.btn--accent {
+  color: var(--text-onaccent);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.btn--accent:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
 /* Inline link-styled button (e.g. "Download template") — no chrome, accent text. */
@@ -478,7 +917,7 @@ body .maplibregl-map {
   height: 2.15rem;
   font-size: 1.2rem;
   line-height: 1;
-  color: var(--accent);
+  color: var(--accent-strong);
   background: var(--surface-card);
   border: 1px solid var(--border-default);
   border-radius: 0.5rem;
@@ -786,6 +1225,20 @@ body .maplibregl-map {
   color: var(--text-subtle);
 }
 
+/* A small label that is also the way back to the list its page belongs to. */
+.eyebrow a {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.eyebrow a:hover {
+  color: var(--text-body);
+  text-decoration: underline;
+}
+
 .mp-title {
   margin: 0;
   font: 800 26px var(--font-sans);
@@ -799,6 +1252,314 @@ body .maplibregl-map {
   font-size: 13px;
   line-height: 1.6;
   color: var(--text-muted);
+}
+
+/* The page head (components/PageHeader.tsx). Two page widths: .mp-page for lists and settings, and
+   .mp-page--wide for the Catalog and tables, which use the window. */
+.mp-page--wide {
+  max-width: none;
+}
+
+/* With no line of introduction under it, the head keeps the same room below. */
+.mp-header > .mp-head:last-child {
+  margin-bottom: 18px;
+}
+
+.mp-head__actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* A page's actions are full height, whatever size they were written with. */
+.mp-head__actions .btn {
+  min-height: 36px;
+  padding: 4px 14px;
+  font-size: var(--text-base);
+}
+
+/* A named list in a card (components/ListCard.tsx): its name, one line and its action in the head,
+   the list under it, edge to edge. */
+.list-card {
+  margin-top: 18px;
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+.list-card__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px 12px;
+}
+.list-card__about {
+  min-width: 0;
+}
+.list-card__title {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+  color: var(--text-strong);
+}
+.list-card__line,
+.list-card__head .fold,
+.list-card__head .fold__body p {
+  margin: 2px 0 0;
+  max-width: 70ch;
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  color: var(--color-muted);
+}
+.list-card__head .fold__body {
+  margin-top: 6px;
+}
+.list-card__action {
+  flex: none;
+}
+.list-card__body {
+  border-top: 1px solid var(--border-subtle);
+}
+.list-card__body > .data-table {
+  margin: 0;
+}
+.list-card__body > .data-table :is(th, td):first-child {
+  padding-left: 16px;
+}
+.list-card__body > .data-table :is(th, td):last-child {
+  padding-right: 16px;
+}
+.list-card__body > .data-table tbody tr:last-child td {
+  border-bottom: none;
+}
+.list-card__body > .data-table small {
+  color: var(--color-muted);
+}
+.list-card__none {
+  margin: 0;
+  padding: 14px 16px;
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+}
+.list-card__body > :is(.callout, .sa__error) {
+  margin: 12px 16px;
+}
+/* A setting that governs the whole list is the card's first row. */
+.list-card__body > .setting {
+  padding: 12px 16px;
+  border-top: none;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+/* Admin ▸ Backups & recovery: what is in effect now (tiles, two facts, the buttons that change them),
+   and the history, each backup one line with the job's own line behind it. */
+.backups__now {
+  margin-top: 18px;
+}
+.backups__now .stat-tiles {
+  margin: 0;
+}
+/* A date and time is longer than a count: these tiles' values are a size down, on one line. */
+.backups__now .stat-tile__value {
+  font-size: 1.1rem;
+}
+.backups__now .stat-tile__value::first-letter {
+  text-transform: uppercase;
+}
+.backups__default {
+  color: var(--color-muted);
+}
+.list-card__line code {
+  white-space: nowrap;
+}
+.backups__tile-note {
+  margin-top: 2px;
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+}
+.backups__tile-note--bad {
+  color: var(--danger-600);
+  font-weight: var(--weight-semibold);
+}
+.backups__facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 14px;
+  margin: 14px 0 0;
+  font-size: var(--text-sm);
+}
+.backups__facts dt {
+  color: var(--color-muted);
+}
+.backups__facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.backups__acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+.backups__more {
+  display: inline-flex;
+  padding: 4px;
+  color: var(--color-muted);
+  background: none;
+  border: none;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.backups__more:hover {
+  color: var(--text-strong);
+  background: var(--surface-sunken);
+}
+.backups__mark {
+  display: inline-flex;
+  margin-left: 6px;
+  vertical-align: -2px;
+  color: var(--color-muted);
+}
+.backups__detail td {
+  padding-top: 0;
+  background: var(--surface-sunken);
+}
+.backups__detail .backups__facts {
+  margin: 10px 0;
+}
+.backups__all {
+  margin: 0;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* A row's menu (components/Menu.tsx): a three-dot button, and under it a short list of acts. */
+.menu {
+  position: relative;
+  display: inline-flex;
+}
+.menu__button {
+  padding-inline: 6px;
+}
+.menu__list {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: var(--z-panel);
+  min-width: 180px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-raised);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+}
+.menu__list[hidden] {
+  display: none;
+}
+.menu__list--up {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+.menu__item {
+  display: block;
+  width: 100%;
+  padding: 7px 10px;
+  font: var(--text-sm) var(--font-sans);
+  text-align: left;
+  white-space: nowrap;
+  color: var(--text-strong);
+  background: none;
+  border: none;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.menu__item:hover:not(:disabled),
+.menu__item:focus-visible {
+  background: var(--surface-sunken);
+}
+.menu__item:disabled {
+  color: var(--text-subtle);
+  cursor: default;
+}
+.menu__item--danger {
+  color: var(--danger-600);
+}
+.menu__rule {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--border-subtle);
+}
+
+/* Folded explanatory text (components/Fold.tsx): one line in view, the rest behind its toggle. */
+.fold__line {
+  margin: 0;
+}
+
+.fold__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  font: inherit;
+  font-weight: var(--weight-medium);
+  color: var(--text-link);
+  background: none;
+  border: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.fold__toggle:hover {
+  text-decoration: underline;
+}
+
+.fold__body {
+  margin-top: 8px;
+}
+
+.fold__body > :first-child {
+  margin-top: 0;
+}
+
+.fold__body > :last-child {
+  margin-bottom: 0;
+}
+
+/* An empty list (components/EmptyState.tsx), inside the list's own card: a line, a second line if it
+   helps, and the action that would put the first thing there. */
+.empty-state {
+  padding: 28px 16px;
+  text-align: center;
+}
+
+.empty-state__title {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+  color: var(--text-strong);
+}
+
+.empty-state__detail {
+  margin: 4px auto 0;
+  max-width: 52ch;
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  color: var(--text-muted);
+}
+
+.empty-state__action {
+  margin-top: 14px;
+}
+
+/* An empty list that has no card of its own gets one. */
+.empty-state--card {
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
 }
 
 /* segmented control */
@@ -882,7 +1643,7 @@ body .maplibregl-map {
 /* favorited star sits amber even at rest (a high-signal accent, per §2) */
 .iact.is-fav,
 .iact.is-fav:hover:not(:disabled) {
-  color: var(--accent);
+  color: var(--accent-strong);
 }
 
 .iact.danger:hover:not(:disabled) {
@@ -931,7 +1692,7 @@ body .maplibregl-map {
 .field:focus {
   outline: none;
   border-color: var(--border-focus);
-  box-shadow: 0 0 0 3px var(--accent-subtle);
+  box-shadow: var(--ring);
 }
 
 .mp-search {
@@ -1461,23 +2222,6 @@ body .maplibregl-map {
   font-weight: 600;
 }
 
-/* Published (05-manage-layer-dialog.md, Open Data): a success tick — green,
-   not brand — so the live-on-Open-Data state reads as "good/complete". */
-.curate__status--on {
-  color: var(--success-600);
-}
-
-/* Publish-confirm caution == a warning (00-shared-conventions §2): amber tint. */
-.curate__warn {
-  margin: 0 0 0.75rem;
-  padding: 0.7rem 0.85rem;
-  font-size: 0.88rem;
-  line-height: 1.45;
-  color: var(--warning-600);
-  background: var(--warning-50);
-  border: 1px solid var(--warning-500);
-  border-radius: 0.4rem;
-}
 
 /* --- Admin placeholder (Talus 17) — role-gated "coming next" seam --- */
 
@@ -1500,7 +2244,8 @@ body .maplibregl-map {
   overflow: auto;
   max-width: var(--page-max);
   margin: 0 auto;
-  padding: 3.5rem 2rem;
+  /* the same room around the page's head as the Catalog, Groups and Domains give theirs */
+  padding: 30px 32px 72px;
 }
 
 /* (.admin__eyebrow retired — handoff-admin-1a §1.3 / finding D4: the rail already says Admin.) */
@@ -1529,16 +2274,6 @@ body .maplibregl-map {
   font-size: 12px;
   color: var(--text-muted);
   white-space: nowrap;
-}
-
-.dm-empty {
-  margin: 0;
-  padding: 16px;
-  font-size: 12.5px;
-  color: var(--text-muted);
-  background: var(--surface-card);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
 }
 
 .dm-list {
@@ -1711,6 +2446,8 @@ body .maplibregl-map {
 }
 
 .dm-card__footer {
+  display: flex;
+  gap: 8px;
   margin-top: 14px;
 }
 
@@ -1730,12 +2467,24 @@ body .maplibregl-map {
   letter-spacing: -0.02em;
 }
 
+/* Explanatory text in Admin is the size of a page's line of introduction, not of a lead paragraph. */
 .admin__note {
   margin: 0.6rem 0 0;
-  max-width: 52ch;
-  font-size: 1.05rem;
-  line-height: 1.5;
+  max-width: 70ch;
+  font-size: 13px;
+  line-height: 1.6;
   color: var(--color-muted);
+}
+.admin .fold,
+.admin .fold__body p {
+  max-width: 70ch;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--color-muted);
+}
+.admin__callout {
+  margin-top: 1rem;
+  max-width: 70ch;
 }
 
 /* --- Admin landing: multi-section switcher (Talus 22) --- */
@@ -1833,7 +2582,7 @@ body .maplibregl-map {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--warning-500);
+  background: var(--accent-strong);
 }
 
 .admin-shell__body {
@@ -1845,38 +2594,92 @@ body .maplibregl-map {
 
 /* --- Admin → Health (handoff-admin-1a §2): callout → stat tiles → probes → state grid --- */
 
-/* Issue callout — tone follows the server's worst-wins verdict (ok → success, warn →
-   warning, bad → danger). Links inherit the tone so the remedy reads as part of the issue. */
+/* The callout (components/Callout.tsx): a tinted block with an edge, an icon at the left, an optional
+   title and its text. The text is the body colour, not the tone's: the tint, the edge and the icon
+   carry the tone, and a paragraph in red or amber is hard to read. */
 .callout {
-  padding: 0.75rem 1rem;
-  border-radius: var(--radius-md);
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
   margin-bottom: 1rem;
+  padding: 12px 14px;
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  color: var(--text-body);
+  background: var(--surface-sunken);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.callout__icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--text-muted);
+}
+
+.callout__text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.callout__text > :first-child {
+  margin-top: 0;
+}
+
+.callout__text > :last-child {
+  margin-bottom: 0;
+}
+
+.callout--info {
+  /* The blue tint pair, not --info-*: the dark theme re-maps the blue steps and not the info ramp. */
+  background: var(--blue-50);
+  border-color: var(--blue-100);
+}
+
+.callout--info .callout__icon {
+  color: var(--blue-700);
 }
 
 .callout--success {
   background: var(--success-50);
+  border-color: color-mix(in srgb, var(--success-600) 35%, var(--success-50));
+}
+
+.callout--success .callout__icon {
   color: var(--success-600);
 }
 
 .callout--warning {
   background: var(--warning-50);
+  border-color: color-mix(in srgb, var(--warning-600) 35%, var(--warning-50));
+}
+
+.callout--warning .callout__icon {
   color: var(--warning-600);
 }
 
 .callout--danger {
   background: var(--danger-50);
+  border-color: color-mix(in srgb, var(--danger-600) 35%, var(--danger-50));
+}
+
+.callout--danger .callout__icon {
   color: var(--danger-600);
 }
 
 .callout__headline {
   margin: 0;
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
+  color: var(--text-strong);
+}
+
+.callout__headline + * {
+  margin-top: 3px;
 }
 
 .callout__list {
-  margin: 0.5rem 0 0;
+  margin: 0.4rem 0 0;
   padding-left: 1.1rem;
-  font-size: 0.95rem;
 }
 
 .callout__list li + li {
@@ -1884,7 +2687,7 @@ body .maplibregl-map {
 }
 
 .callout a {
-  color: inherit;
+  color: var(--text-link);
   text-decoration: underline;
 }
 
@@ -2063,8 +2866,8 @@ body .maplibregl-map {
   width: 34px;
   height: 20px;
   border-radius: 999px;
-  background: var(--surface-sunken);
-  border: 1px solid var(--border-subtle);
+  background: var(--border-strong);
+  border: 1px solid var(--border-strong);
   transition: background 0.15s ease;
 }
 
@@ -2205,13 +3008,16 @@ body .maplibregl-map {
   gap: 0.6rem;
 }
 
+/* A notice on the Basemap page: its sentence, then its buttons, side by side while there is room. */
 .basemap__notice {
+  margin: 0;
+}
+
+.basemap__notice .callout__text {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.6rem;
-  margin: 0;
-  font-size: 0.9rem;
 }
 
 .basemap__notice p {
@@ -2540,7 +3346,7 @@ body .maplibregl-map {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--accent-strong);
 }
 .layer-inspector__tab .layer-inspector__dot {
   position: absolute;
@@ -2571,6 +3377,23 @@ body .maplibregl-map {
 .layer-inspector .styles-panel > .sign-form__actions {
   margin-top: auto;
   padding-top: 0.75rem;
+  /* Up to three buttons share a column about 290px wide, and the longest set ("Reset to default",
+     Cancel, "Save to layer") is wider than that at the usual spacing. A little less space around each
+     keeps them on one line. Where a set still does not fit, Cancel and the filled button move down
+     together as a pair, so the filled one is never left alone on a line. */
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+/* A label is never broken in two inside its button. */
+.layer-inspector .styles-panel > .sign-form__actions .btn {
+  padding-inline: 7px;
+  white-space: nowrap;
+}
+
+.inspector-actions__pair {
+  display: flex;
+  gap: 0.4rem;
 }
 
 .layer-inspector .popups-panel__rows,
@@ -2588,6 +3411,28 @@ body .maplibregl-map {
 /* Docked panels lose their float-era chrome: the inspector header owns title + close. */
 .layer-inspector .styles-panel__header {
   display: none;
+}
+
+/* Where a change made on this tab goes: the first line of the tab, above its controls, set off by a rule
+   so it reads as a statement about the whole tab and not as the first control's hint. */
+.inspector-scope {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+  margin: 0 0 0.7rem;
+  padding-bottom: 0.6rem;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 0.8rem;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+.inspector-scope strong {
+  color: var(--text-body);
+  font-weight: var(--weight-semibold);
+}
+.inspector-scope__icon {
+  flex-shrink: 0;
+  margin-top: 0.15rem;
 }
 
 .map__canvas {
@@ -2657,8 +3502,8 @@ body .maplibregl-map {
 .layer-toggle__colormap {
   width: 100%;
   margin-top: 0.2rem;
+  height: 26px;
   font-size: 0.78rem;
-  padding: 0.1rem 0.2rem;
 }
 /* External attribute table (decision-add-from-url.md, revisited): the lean read-only grid in the
    docked panel. Server-paged; both axes scroll INSIDE the panel, never the page. */
@@ -2720,15 +3565,7 @@ body .maplibregl-map {
   background: color-mix(in srgb, var(--brand) 10%, transparent);
 }
 
-/* Add-from-URL section (decision-add-from-url.md): paste → Check → confirm card. */
-.add-layers__url {
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
-  margin: 0.4rem 0;
-  padding-top: 0.4rem;
-  border-top: 1px solid var(--border-default);
-}
+/* The Web address source: paste → Check → confirm card. */
 .add-layers__url-row {
   display: flex;
   gap: 0.4rem;
@@ -2738,7 +3575,7 @@ body .maplibregl-map {
   min-width: 0;
 }
 
-/* The way forward under an over-size refusal: Open Import data. */
+/* The way forward under an over-size refusal: the button that opens Import in the Catalog. */
 .add-layers__file-next {
   margin: 0.4rem 0 0.6rem;
 }
@@ -2891,7 +3728,7 @@ img.catalog__thumb {
 
 .layer-toggle__layer.is-selected {
   background: var(--accent-subtle);
-  box-shadow: inset 2px 0 0 var(--accent);
+  box-shadow: inset 2px 0 0 var(--accent-strong);
 }
 
 .layer-toggle__actions {
@@ -3365,7 +4202,7 @@ button.layer-toggle__range:hover {
 .edit-toolbar__iconbtn.is-active {
   color: var(--amber-700);
   background: var(--accent-subtle);
-  border-color: var(--accent);
+  border-color: var(--accent-strong);
 }
 
 /* Rail clusters (handoff-map-2a §3.1) — Navigate, then Tools: one bordered card per group with
@@ -3400,7 +4237,7 @@ button.layer-toggle__range:hover {
 
 .map__cluster .map__iconbtn--armed {
   background: var(--accent-subtle);
-  box-shadow: inset 2px 0 0 var(--accent);
+  box-shadow: inset 2px 0 0 var(--accent-strong);
 }
 
 /* Map header bar (handoff-map-2a §2) — document actions in flow above the map body: title
@@ -3461,7 +4298,7 @@ button.layer-toggle__range:hover {
   text-transform: uppercase;
   color: var(--amber-700);
   background: var(--accent-subtle);
-  border: 1px solid var(--accent);
+  border: 1px solid var(--accent-strong);
   border-radius: var(--radius-pill);
 }
 
@@ -3479,6 +4316,84 @@ button.layer-toggle__range:hover {
 
 .map-header__spacer {
   flex: 1;
+}
+
+/* An editor's frame (components/EditorBar.tsx): the bar, then the editor's page, which is what scrolls.
+   The bar is the map's own and takes its look from the rules above; these are what an editor adds. */
+.editor {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.editor > .page {
+  flex: 1;
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  padding-top: 20px;
+}
+
+/* Why Save did not save (EditorError): a line straight under the bar, outside the page that scrolls. */
+.editor__error {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 8px 0.9rem;
+  font-size: var(--text-sm);
+  color: var(--danger-600);
+  background: var(--danger-50);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+/* The way back to the list: quiet, at the left end, before the title. */
+.editor-bar__back {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  padding: 0.2rem 0.35rem 0.2rem 0.15rem;
+  font-size: 0.85rem;
+  font-weight: var(--weight-medium);
+  color: var(--text-muted);
+  text-decoration: none;
+  white-space: nowrap;
+  border-radius: var(--radius-sm);
+}
+
+.editor-bar__back:hover {
+  color: var(--text-strong);
+  background: var(--surface-sunken);
+}
+
+/* The title takes the room it is given, up to the map title's width. Empty, it keeps a frame: a new
+   item has no name yet, and a field nobody can see is a field nobody fills. */
+.editor-bar__title {
+  flex: 0 1 22rem;
+}
+
+.editor-bar__title:placeholder-shown {
+  font-weight: var(--weight-regular);
+  border-color: var(--border-default);
+}
+
+.editor-bar .map-header__actions {
+  align-items: center;
+  flex: none;
+}
+
+/* What an editor keeps about the item besides its title (a description, who it is by): a small headed
+   block at the top of the page, each thing a labelled field. */
+.editor-details {
+  margin: 0 0 var(--space-4);
+}
+
+.editor-details__title {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-subtle);
 }
 
 /* Raster clip-export prompt (decision-raster-export.md): centered banner shown while drawing the box. */
@@ -3686,21 +4601,6 @@ button.layer-toggle__range:hover {
   font-size: 0.72rem;
   color: var(--color-muted);
   white-space: nowrap;
-}
-
-.btn.is-active {
-  color: var(--text-inverse);
-  background: var(--brand);
-}
-
-.btn--danger {
-  color: var(--text-inverse);
-  background: var(--danger-500);
-}
-
-.btn--success {
-  color: var(--text-inverse);
-  background: var(--success-500);
 }
 
 /* Docked table panel (decision-map-tables.md) — the map's bottom strip hosting the existing Data grid
@@ -3980,7 +4880,7 @@ button.layer-toggle__range:hover {
   display: grid;
   place-items: center;
   padding-left: 0.5rem;
-  color: rgba(232, 237, 233, 0.55);
+  color: var(--text-muted);
 }
 
 /* "Search in" locator picker — shown only when >1 locator is configured. */
@@ -3988,13 +4888,9 @@ button.layer-toggle__range:hover {
   flex: none;
   max-width: 8rem;
   margin-left: 0.4rem;
-  padding: 0.2rem 0.3rem;
+  height: 26px;
   font-size: 0.78rem;
-  color: var(--color-text);
-  background: var(--surface-sunken);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-xs);
-  cursor: pointer;
+  background-color: var(--surface-sunken);
 }
 
 .geocode-search__scope:focus {
@@ -4293,7 +5189,7 @@ button.layer-toggle__range:hover {
   position: relative; /* anchor for the badge + flyout; the button flows in the .map__tools column */
 }
 .rail-flyout__btn--on {
-  color: var(--accent); /* amber = configured (§3.2): the funnel when filters are active + the flyout closed */
+  color: var(--accent-strong); /* amber = configured (§3.2): the funnel when filters are active + the flyout closed */
 }
 .rail-flyout__badge {
   position: absolute;
@@ -4428,6 +5324,9 @@ button.layer-toggle__range:hover {
   margin: 0 0 0.4rem;
   font-size: 0.85rem;
 }
+.visibility-panel__when {
+  margin: -0.2rem 0 0.5rem;
+}
 .visibility-panel__section .styles-panel__radio {
   margin-bottom: 0.3rem;
 }
@@ -4475,7 +5374,7 @@ button.layer-toggle__range:hover {
   width: 2px;
   height: 1.2rem;
   margin-left: -1px;
-  background: var(--accent);
+  background: var(--accent-strong);
 }
 .visibility-panel__slider input[type='range'] {
   position: absolute;
@@ -4516,7 +5415,7 @@ button.layer-toggle__range:hover {
   cursor: pointer;
 }
 .visibility-panel__slider input[type='range']:focus-visible::-webkit-slider-thumb {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--accent-strong);
   outline-offset: 1px;
 }
 .visibility-panel__scale-ends {
@@ -4939,13 +5838,44 @@ button.layer-toggle__range:hover {
   opacity: 1;
 }
 
-.add-layers__sources {
+/* Where the layer comes from: one row under the dialog's title, as wide as the dialog, each source an
+   equal share. Wider than the scope filter below it in the Catalog pane, so the two rows do not read
+   as one control. (Named with the dialog's class so that it outweighs the shared control's own width.) */
+.add-layers .add-layers__switch {
   display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  margin-bottom: 0.65rem;
 }
 
+.add-layers .add-layers__switch .catalog__seg {
+  flex: 1;
+  font-size: 13px;
+}
+
+/* The room the four stacked bars took goes to the list: about ten rows in view where there were seven. */
+.modal.add-layers .add-layers__list {
+  max-height: 20rem;
+}
+
+.modal.add-layers .add-layers__item {
+  padding-block: 0.2rem;
+}
+
+/* One source's own part of the dialog (File, Web address, Sketch). */
+.add-layers__pane {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.add-layers__pane > p {
+  margin: 0;
+}
+
+.add-layers__lead {
+  font-size: 0.85rem;
+  color: var(--text-body);
+}
+
+/* A tool button of the sketch toolbar (the class is older than its name). */
 .add-layers__source {
   display: flex;
   align-items: center;
@@ -4966,30 +5896,9 @@ button.layer-toggle__range:hover {
   background: rgba(106, 208, 192, 0.12);
 }
 
-.add-layers__source.is-soon {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.add-layers__soon {
-  font-size: 0.62rem;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  border: 1px solid currentColor;
-  border-radius: 0.25rem;
-  padding: 0 0.25rem;
-}
-
 .add-layers__search {
   width: 100%;
-  box-sizing: border-box;
   margin-bottom: 0.6rem;
-  padding: 0.4rem 0.55rem;
-  font-size: 0.85rem;
-  color: var(--color-text);
-  background: var(--surface-sunken);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-sm);
 }
 
 .add-layers__search::placeholder {
@@ -5038,9 +5947,13 @@ button.layer-toggle__range:hover {
   background: var(--surface-sunken);
 }
 
+/* An added row dims, all but its last word, which says why it cannot be pressed. */
 .add-layers__item.is-added {
-  opacity: 0.55;
   cursor: default;
+}
+
+.add-layers__item.is-added > :not(.add-layers__state) {
+  opacity: 0.55;
 }
 
 .add-layers__swatch {
@@ -5074,12 +5987,22 @@ button.layer-toggle__range:hover {
 }
 
 .add-layers__fav {
-  color: var(--accent);
+  color: var(--accent-strong);
 }
 
+/* The end of a picker row. Not yet added: a small outlined "Add" (the shared small button's look; the
+   whole row is what is pressed). Added: a tick and the word, with no outline, since it can no longer
+   be pressed. */
 .add-layers__state {
-  font-size: 0.72rem;
-  opacity: 0.7;
+  flex: 0 0 auto;
+}
+
+.add-layers__state.is-added {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
 }
 
 .add-layers__empty {
@@ -5548,44 +6471,13 @@ button.layer-toggle__range:hover {
 
 .sign-form__grid {
   display: grid;
-  gap: 0.6rem;
-}
-
-.sign-form__field {
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
-  /* Let the field (a grid item) shrink below its content's intrinsic width — without this a
-     <select> with a long option refuses to shrink and overflows the panel horizontally. */
-  min-width: 0;
-  font-size: 0.72rem;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-  color: var(--color-muted);
+  gap: 14px;
 }
 
 /* The time-zone question in the import dialogs is a full sentence, so it reads as body text. */
 .sign-form__field .zone-choice__question {
   font-size: 0.85rem;
-  letter-spacing: normal;
-  text-transform: none;
-  color: var(--color-text);
-}
-
-.sign-form__field input,
-.sign-form__field select {
-  /* Fill the field and never exceed it (global box-sizing: border-box) — avoids horizontal scroll. */
-  width: 100%;
-  min-width: 0;
-  padding: 0.4rem 0.5rem;
-  font: inherit;
-  font-size: 0.9rem;
-  text-transform: none;
-  letter-spacing: normal;
-  color: var(--color-text);
-  background: var(--surface-card);
-  border: 1px solid var(--border-default);
-  border-radius: 0.35rem;
+  font-weight: var(--weight-regular);
 }
 
 .sign-form__error {
@@ -5706,12 +6598,6 @@ button.layer-toggle__range:hover {
 
 .signs__controls input {
   width: 8rem;
-  padding: 0.4rem 0.5rem;
-  font: inherit;
-  color: var(--color-text);
-  background: var(--surface-card);
-  border: 1px solid var(--border-default);
-  border-radius: 0.35rem;
 }
 
 .signs__error {
@@ -5748,68 +6634,320 @@ button.layer-toggle__range:hover {
   font-weight: 600;
 }
 
-/* --- Slot notes textarea (SlotForm reuses .sign-form__field chrome) --- */
-
-.sign-form__field textarea {
-  width: 100%;
-  min-width: 0;
-  min-height: 4rem;
-  padding: 0.4rem 0.5rem;
-  font: inherit;
-  font-size: 0.9rem;
-  text-transform: none;
-  letter-spacing: normal;
-  color: var(--color-text);
-  background: var(--surface-card);
-  border: 1px solid var(--border-default);
-  border-radius: 0.35rem;
-  resize: vertical;
-}
-
-/* --- Create-layer modal (Talus 10) --- */
+/* --- Dialogs ---
+   Every dialog sits on .modal__backdrop in a .modal. The ones drawn by components/Dialog.tsx also
+   carry .modal--shell and its head, body and foot; the ones still built by hand get as much of the
+   same behaviour as a stylesheet can give them (the place, the widths, a title and a row of buttons
+   that stay put), so the two kinds look alike while the rest move over. */
 
 .modal__backdrop {
   position: fixed;
   inset: 0;
   z-index: 10;
   display: flex;
-  align-items: center;
+  /* Anchored a fixed distance from the top, not centred on its height: a dialog whose content grows
+     or shrinks (a tab, a step, an error) stays under the pointer. */
+  align-items: flex-start;
   justify-content: center;
-  padding: 1rem;
-  background: rgba(0, 0, 0, 0.5);
+  padding: 64px 16px 24px;
+  background: var(--surface-overlay);
 }
 
 .modal {
-  width: 360px;
+  /* Three widths. Small is the default: a question, a short form. */
+  width: 440px;
   max-width: 100%;
-  max-height: calc(100% - 2rem);
+  max-height: 100%;
   overflow: auto;
-  padding: 1.25rem;
+  padding: 20px;
   color: var(--color-text);
   background: var(--surface-card);
   border: 1px solid var(--border-default);
-  border-radius: 0.5rem;
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-xl);
 }
 
-/* Wider modal for the bulk-import preview/results table (decision-bulk-user-import.md). */
+/* Medium: a form with sections, a preview table. */
+.modal--md,
 .modal--wide {
-  width: 680px;
+  width: 640px;
 }
 
-/* Layer from an XLSForm (forms-and-tasks ft6): the report scrolls inside the dialog. */
-.xlsform {
-  width: min(880px, 96vw);
-  max-height: 92vh;
+/* Large: a wide table or a report. */
+.modal--lg {
+  width: 880px;
+}
+
+/* A short window gives the dialog its height back. */
+@media (max-height: 640px) {
+  .modal__backdrop {
+    padding-top: 16px;
+    padding-bottom: 16px;
+  }
+}
+
+/* A narrow window is all dialog. */
+@media (max-width: 560px) {
+  .modal__backdrop {
+    padding: 0;
+  }
+
+  .modal {
+    width: 100%;
+    height: 100%;
+    max-height: 100%;
+    border: 0;
+    border-radius: 0;
+  }
+}
+
+/* The shared shell: the title and the buttons stay put, the content between them scrolls. */
+.modal--shell {
   display: flex;
   flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
+.modal--shell:focus {
+  outline: none;
+}
+
+.modal__head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 12px 14px 20px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.modal__head .modal__close {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-sm);
+}
+
+.modal__head .modal__close:hover:not(:disabled) {
+  color: var(--text-strong);
+  background: var(--surface-sunken);
+}
+
+.modal__subhead {
+  flex: none;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.modal__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 20px 20px;
+}
+
+/* A section draws a line above itself; the first one already has the head's line. */
+.modal__body > .modal__section:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.modal__body > :first-child {
+  margin-top: 0;
+}
+
+.modal__body > :last-child {
+  margin-bottom: 0;
+}
+
+.modal__lede {
+  margin: 0;
+  font-size: var(--text-base);
+  line-height: var(--leading-normal);
+  color: var(--text-body);
+}
+
+/* Why the dialog's button did not do its work (DialogError): above the footer, outside what scrolls. */
+.modal__alerts {
+  flex: none;
+}
+.modal__alerts:empty {
+  display: none;
+}
+.modal__error {
+  margin: 0;
+  padding: 8px 20px;
+  font-size: var(--text-sm);
+  color: var(--danger-600);
+  background: var(--danger-50);
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* The footer: Cancel at the left, then room, then Back and the one filled button, last. */
+.modal__foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.modal__foot-space {
+  flex: 1 1 auto;
+}
+
+.modal__foot-actions,
+.modal__foot-lead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.modal__foot-actions {
+  justify-content: flex-end;
+}
+
+.modal__foot-lead:empty {
+  display: none;
+}
+
+/* A dialog's footer is one of the two places a button is full height, whatever size it was written
+   with. The hand-built dialogs' own rows are matched by where they sit. */
+.modal__foot .btn,
+.modal > .sign-form__actions:last-child .btn,
+.modal > form > .sign-form__actions:last-child .btn,
+.modal > .wizard__actions .btn {
+  min-height: 36px;
+  padding: 4px 14px;
+  font-size: var(--text-base);
+}
+
+/* A hand-built dialog scrolls as one box; its title and its last row of buttons hold their place at
+   the box's edges, over the content, which is as near to a fixed head and foot as it gets without
+   the shell. The negative margins carry their background across the dialog's own padding. */
+.modal:not(.modal--shell) > .modal__header,
+.modal:not(.modal--shell) > form > .modal__header {
+  position: sticky;
+  top: -20px;
+  z-index: 1;
+  margin: -20px -20px 8px;
+  padding: 16px 20px 10px;
+  background: var(--surface-card);
+}
+
+.modal:not(.modal--shell) > .sign-form__actions:last-child,
+.modal:not(.modal--shell) > form > .sign-form__actions:last-child,
+.modal:not(.modal--shell) > .wizard__actions {
+  position: sticky;
+  bottom: -20px;
+  z-index: 1;
+  margin: 16px -20px -20px;
+  padding: 12px 20px;
+  background: var(--surface-card);
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* A wizard's steps (components/Wizard.tsx): a numbered trail with the steps' names. */
+.steps__trail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 20px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.steps__step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.steps__badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-pill);
+}
+
+.steps__step.is-done .steps__badge {
+  color: var(--success-600);
+  background: var(--success-50);
+  border-color: var(--success-600);
+}
+
+.steps__step.is-done {
+  color: var(--text-body);
+}
+
+.steps__step.is-current {
+  font-weight: var(--weight-semibold);
+  color: var(--text-strong);
+}
+
+.steps__step.is-current .steps__badge {
+  color: var(--text-inverse);
+  background: var(--brand);
+  border-color: var(--brand);
+}
+
+.steps__short {
+  display: none;
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  color: var(--text-strong);
+}
+
+@media (max-width: 560px) {
+  .steps__trail {
+    /* Still read by a screen reader; out of sight, the one line below says the same. */
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .steps__short {
+    display: block;
+  }
+}
+
+/* Import, an XLSForm: the report scrolls inside its step. */
+.xlsform {
+  display: flex;
+  flex-direction: column;
+}
+/* The note about who sees the lists, and the name under it, keep a little air from the lines above. */
+.xlsform .callout {
+  margin: 8px 0 12px;
+}
+.webmapimport > .sign-form__field {
+  margin-top: 10px;
 }
 .xlsform__summary {
   margin: 8px 0 4px;
 }
+/* The step itself scrolls, under a title and buttons that stay put; only a wide table scrolls sideways here. */
 .xlsform__report {
-  overflow: auto;
-  min-height: 120px;
-  max-height: 46vh;
+  overflow-x: auto;
   margin: 8px 0;
 }
 .xlsform__report td {
@@ -5822,10 +6960,8 @@ button.layer-toggle__range:hover {
   color: var(--warning-600);
 }
 
-/* Import an ArcGIS web map: the host list and the report scroll inside the dialog. */
+/* Import, an ArcGIS web map: the host list and the report scroll inside their steps. */
 .webmapimport {
-  width: min(880px, 96vw);
-  max-height: 92vh;
   display: flex;
   flex-direction: column;
 }
@@ -5840,9 +6976,7 @@ button.layer-toggle__range:hover {
   color: var(--warning-600);
 }
 .webmapimport__report {
-  overflow: auto;
-  min-height: 120px;
-  max-height: 46vh;
+  overflow-x: auto;
   margin: 8px 0;
 }
 .webmapimport__report h3 {
@@ -5870,26 +7004,13 @@ p.webmapimport__line--dropped {
   color: var(--warning-600);
 }
 
-/* ConfirmDialog (handoff-admin-1a §5): paragraph copy + a callout need more room than the
-   base 360px form modal. */
-.modal--confirm {
-  width: 440px;
-}
-
-.modal--confirm .modal__section p {
+.modal--confirm .modal__body p {
   margin: 0 0 0.75rem;
   line-height: 1.5;
 }
 
 .modal--confirm .callout {
-  margin-bottom: 0.75rem;
-  font-size: 0.95rem;
-}
-
-/* The create-layer wizard's button bar carries 5 buttons (Cancel · Back · + Field · Next ·
-   Finish); the base 360px modal clips the leading Cancel, so the wizard gets a touch more width. */
-.modal--wizard {
-  width: 440px;
+  margin-bottom: 0;
 }
 
 .import-stats {
@@ -5936,7 +7057,9 @@ p.webmapimport__line--dropped {
 
 .modal__title {
   margin: 0;
-  font-size: 1.15rem;
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-snug);
 }
 
 /* handoff-record-table-3 §1.1 — the shared close/dismiss shell. Every <CloseButton> carries
@@ -6091,10 +7214,13 @@ fieldset.cf-calc__row label {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 0.5rem;
+  margin-bottom: 0.6rem;
 }
 .cf-fields__head-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.35rem;
 }
 .cf-linkbtn {
@@ -6119,66 +7245,14 @@ fieldset.cf-calc__row label {
   font-size: 0.82rem;
 }
 
-/* --- Import data dialog: three short steps.
+/* --- Import, from a file or a web address: three short steps.
    The old form put its radios inside
    `.sign-form__field`, whose `input { width: 100% }` stretched each radio across the dialog; the
    target is a segmented control now, and the file picker and the coordinate-system search wear the
    app's own chrome instead of the browser's. --- */
-.import-dlg__steps {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  margin: 0 0 0.6rem;
-  padding: 0;
-  list-style: none;
-  font-size: 0.8rem;
-  color: var(--text-muted);
-}
-
-.import-dlg__steps li {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-}
-
-.import-dlg__steps li + li::before {
-  content: '›';
-  color: var(--text-subtle);
-}
-
-.import-dlg__steps li[aria-current='step'] {
-  font-weight: 600;
-  color: var(--text-strong);
-}
-
 .import-dlg .catalog__seg:disabled {
   opacity: 0.5;
   cursor: default;
-}
-
-.import-dlg__file {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  min-width: 0;
-  margin-top: 0.7rem;
-}
-
-.import-dlg__file .btn {
-  flex: none;
-}
-
-.import-dlg__file-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.85rem;
-  color: var(--color-muted);
-}
-
-.import-dlg__file-name--picked {
-  color: var(--color-text);
 }
 
 .modal__section .import-dlg__hint {
@@ -6188,30 +7262,44 @@ fieldset.cf-calc__row label {
   color: var(--color-muted);
 }
 
-.import-dlg__more {
+/* The folded explanations of the file and address steps: small and quiet, like the hints above them. */
+.import-dlg .fold {
   margin-top: 0.4rem;
   font-size: 0.82rem;
   line-height: 1.45;
+}
+
+.import-dlg .fold__body {
   color: var(--color-muted);
 }
 
-.import-dlg__more summary {
-  width: fit-content;
-  color: var(--text-brand);
-  cursor: pointer;
-}
-
-.modal__section .import-dlg__more p {
+.modal__section .import-dlg .fold__body p,
+.import-dlg .fold__body p {
   margin: 0.35rem 0 0;
   font-size: 0.82rem;
 }
 
-.import-dlg__more ul {
+.import-dlg__address {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.import-dlg__address input {
+  flex: 1;
+  min-width: 0;
+}
+
+.import-dlg__address .btn {
+  flex: none;
+}
+
+.import-dlg__limits {
   margin: 0.35rem 0 0;
   padding-left: 1.1rem;
 }
 
-.import-dlg__more li + li {
+.import-dlg__limits li + li {
   margin-top: 0.3rem;
 }
 
@@ -6343,12 +7431,6 @@ fieldset.cf-calc__row label {
 .crs-field__input {
   width: 100%;
   margin-top: 0.4rem;
-  padding: 0.4rem 0.5rem;
-  font-size: 0.9rem;
-  color: var(--color-text);
-  background: var(--surface-card);
-  border: 1px solid var(--border-default);
-  border-radius: 0.35rem;
 }
 
 .crs-field__list {
@@ -6427,12 +7509,6 @@ fieldset.cf-calc__row label {
   color: var(--text-body);
 }
 
-.metadata__next .btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
 .metadata__next-note {
   margin: 8px 0 0;
   font-size: 11.5px;
@@ -6476,6 +7552,221 @@ fieldset.cf-calc__row label {
 .modal__tab--active {
   color: var(--text-strong);
   border-bottom-color: var(--brand);
+}
+
+/* Manage: an item's sections down the left, the open one at the right. The height is fixed, so the
+   list and the buttons stay where they are from one section to the next; the section scrolls. */
+.manage {
+  height: 640px;
+}
+
+.manage > .modal__subhead {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.manage > .modal__body {
+  display: grid;
+  grid-template-columns: 184px minmax(0, 1fr);
+  padding: 0;
+  overflow: hidden;
+}
+
+.manage__nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  padding: 12px 8px;
+  overflow: auto;
+  background: var(--surface-sunken);
+  border-right: 1px solid var(--border-subtle);
+}
+
+.manage__link {
+  position: relative;
+  padding: 7px 12px;
+  font: inherit;
+  font-size: 0.875rem;
+  text-align: left;
+  color: var(--text-body);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.manage__link:hover:not(:disabled) {
+  color: var(--text-strong);
+  background: var(--surface-card);
+}
+
+/* The open section: a bar at its edge as well as the tint, which alone is faint on the light theme. */
+.manage__link.is-open,
+.manage__link.is-open:hover:not(:disabled) {
+  font-weight: 600;
+  color: var(--text-strong);
+  background: var(--brand-subtle);
+  box-shadow: inset 3px 0 0 var(--brand);
+}
+
+/* The first section of a group: room above it, and a rule in that room. */
+.manage__link--rule {
+  margin-top: 13px;
+}
+
+.manage__link--rule::before {
+  content: '';
+  position: absolute;
+  top: -8px;
+  right: 4px;
+  left: 4px;
+  border-top: 1px solid var(--border-default);
+}
+
+.manage__pick {
+  display: none;
+}
+
+.manage__panel {
+  min-width: 0;
+  min-height: 0;
+  padding: 16px 20px 20px;
+  overflow: auto;
+}
+
+.manage__panel > .modal__section:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.manage__panel > :first-child {
+  margin-top: 0;
+}
+
+.manage__panel > :last-child {
+  margin-bottom: 0;
+}
+
+/* A form inside a section, watched for something typed and not saved. The wrapper is only for the
+   listening: it takes no part in the layout. */
+.manage__form {
+  display: contents;
+}
+
+/* Beside a Save that kept the dialog open: said in words, and with a tick, so it is seen to have worked. */
+.manage__saved {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--success-600);
+}
+
+/* Settings: one row a setting, its name and one line at the left and the switch at the right. A
+   switch, not a tick box, because it takes effect at once and nothing waits for Save. */
+.setting__row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  cursor: pointer;
+}
+.setting__text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+.setting__name {
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+.setting__line,
+.setting__wait {
+  font-size: 0.82rem;
+  color: var(--color-muted);
+}
+.setting__switch {
+  position: relative;
+  flex: none;
+  margin-top: 0.15rem;
+}
+.setting .fold {
+  margin-top: 0.25rem;
+}
+
+/* A heading inside a section is one size and weight in Manage, whichever element carries it. */
+.manage__panel .modal__section-title {
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+/* A notice under a control it speaks of needs room above it as well as below. */
+.manage__panel .modal__section > .callout {
+  margin-top: 0.5rem;
+}
+
+/* Giving the item to someone else is not a setting: more room above it, and a firmer rule. */
+.manage__panel .transfer {
+  margin-top: 0.75rem;
+  padding-top: 1rem;
+  border-top-color: var(--border-default);
+}
+
+/* The line under the title: kind, owner, sharing, each after a dot. */
+.manage__about {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.manage__about > * + *::before {
+  content: '·';
+  margin-right: 8px;
+}
+
+.manage__about-share {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* A narrow window is all dialog, and has no room for a list beside the section: a select above it. */
+@media (max-width: 560px) {
+  .manage {
+    height: 100%;
+  }
+
+  .manage > .modal__body {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .manage__nav {
+    display: none;
+  }
+
+  .manage__pick {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 20px;
+    font-size: 0.82rem;
+    color: var(--text-muted);
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .manage__pick select {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .manage__panel {
+    flex: 1 1 auto;
+  }
 }
 
 /* Member picker (Talus 31) — type-to-filter list for Transfer ownership; mirrors the geocode typeahead. */
@@ -6554,17 +7845,6 @@ fieldset.cf-calc__row label {
 /* --- Catalog + Data table (Talus 15) --- */
 
 /* Catalog page header (06-main-pages.md): eyebrow + big title */
-.catalog__head {
-  margin-bottom: 18px;
-}
-
-.catalog__title {
-  margin: 0;
-  font: 800 26px var(--font-sans);
-  letter-spacing: -0.025em;
-  color: var(--text-strong);
-}
-
 .catalog__list {
   list-style: none;
   margin: 18px 0 0;
@@ -6579,6 +7859,8 @@ fieldset.cf-calc__row label {
   display: flex;
   align-items: center;
   gap: 6px;
+  /* As tall as a row with its action buttons, also where a row has none (an item only shared with the person). */
+  min-height: 54px;
   padding: 8px 10px 8px 14px;
   background: var(--surface-card);
   border: 1px solid var(--border-subtle);
@@ -6620,6 +7902,12 @@ fieldset.cf-calc__row label {
   height: 1.15rem;
   flex: none;
   color: var(--color-muted);
+}
+
+/* The name, its pills and its sharing icon. Together only on a narrow screen (the end of this block);
+   on a wide one the row lays each of them out itself. */
+.catalog__title {
+  display: contents;
 }
 
 .catalog__name {
@@ -6722,7 +8010,60 @@ fieldset.cf-calc__row label {
   font-family: var(--font-mono);
   font-size: 11.5px;
   color: var(--text-subtle);
-  white-space: nowrap;
+  /* Short of room it takes two lines, close enough together that the row keeps its height. Kept on one line,
+     a report's two dates ran over the buttons beside them. */
+  line-height: 1.2;
+  text-align: right;
+}
+
+/* A narrow screen: the owner and the date go under the name, and a long name wraps instead of being cut. */
+@media (max-width: 900px) {
+  .catalog__item {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 13px;
+    row-gap: 4px;
+  }
+
+  .catalog__title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    min-width: 0;
+  }
+
+  .catalog__name {
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .catalog__meta {
+    grid-column: 2;
+    flex-wrap: wrap;
+    margin-left: 0;
+    gap: 2px 12px;
+  }
+
+  .catalog__id {
+    text-align: left;
+  }
+}
+
+/* A phone: the buttons go on a line of their own, so the name has the row's whole width. */
+@media (max-width: 560px) {
+  .catalog__row {
+    flex-wrap: wrap;
+  }
+
+  .catalog__item {
+    flex-basis: 100%;
+  }
+
+  .catalog__item + .iact {
+    margin-left: auto;
+  }
 }
 
 /* At-a-glance share-status icon (Talus 36, replacing the text pill). Muted by default; public is
@@ -6741,7 +8082,7 @@ fieldset.cf-calc__row label {
 }
 
 .catalog__share-icon--public {
-  color: var(--accent);
+  color: var(--accent-strong);
 }
 
 /* Layer-health tell (Talus 36): an empty layer (zero features) tints its type icon orange so an
@@ -6868,20 +8209,15 @@ fieldset.cf-calc__row label {
   margin-top: 0.15rem;
 }
 
-/* Catalog name search — sits above the filter row; same field styling as .add-layers__search,
-   width-capped so it doesn't stretch across the whole page. */
+/* Catalog name search — sits above the filter row, width-capped so it doesn't stretch across the
+   whole page. The toolbar's height, like the filters beside it. */
 .catalog__search {
   display: block;
   width: 100%;
   max-width: 26rem;
-  box-sizing: border-box;
   margin-top: 0.85rem;
-  padding: 0.4rem 0.55rem;
-  font-size: 0.85rem;
-  color: var(--color-text);
-  background: var(--surface-sunken);
-  border: 1px solid var(--border-default);
-  border-radius: 0.35rem;
+  height: 30px;
+  font-size: var(--text-sm);
 }
 
 .catalog__search::placeholder {
@@ -6893,14 +8229,57 @@ fieldset.cf-calc__row label {
   border-color: var(--brand);
 }
 
-/* Talus 18 — catalog scope filter (All · Owned by me · Shared with me) */
+/* The bar above a list of the Catalog (CatalogToolbar.tsx): the search and the tab's actions on one
+   row, the filters on the next. Two rows, so that neither has to wrap at a desktop's width. */
+.catalog__toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin-top: 0.85rem;
+}
 
+.catalog__toolbar-top {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.catalog__toolbar-top .catalog__search {
+  flex: 1 1 auto;
+  margin-top: 0;
+}
+
+/* What this tab can make or bring in: at the right, the filled button last. */
+.catalog__actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-left: auto;
+}
+
+/* The filters: whose items (All · Owned by me · Shared with me), a star, how shared, the order. */
 .catalog__filters {
   display: flex;
   align-items: center;
   gap: 0.75rem;
-  margin-top: 0.85rem;
   flex-wrap: wrap;
+}
+
+/* A narrow window: the actions go under the search, in the same order. */
+@media (max-width: 720px) {
+  .catalog__toolbar-top {
+    flex-wrap: wrap;
+  }
+
+  .catalog__actions {
+    margin-left: 0;
+  }
+}
+
+/* An empty list sits where the list would, at the list's distance from the bar. */
+.catalog__empty {
+  margin-top: 18px;
 }
 
 /* segmented control == the shared .seg pill-track (06-main-pages.md): a sunken
@@ -6961,11 +8340,11 @@ fieldset.cf-calc__row label {
 .catalog__favtoggle--active {
   color: var(--text-strong);
   background: var(--accent-subtle);
-  border-color: var(--accent);
+  border-color: var(--accent-strong);
 }
 
 .catalog__favstar {
-  color: var(--accent);
+  color: var(--accent-strong);
 }
 
 /* Talus 24 c3 — share-status filter + Modified sort toggle (shared by both lists) */
@@ -6982,13 +8361,8 @@ fieldset.cf-calc__row label {
 }
 
 .catalog__select {
-  font: 12px var(--font-sans);
-  color: var(--text-strong);
-  background: var(--surface-card);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-sm);
-  padding: 7px 9px;
-  cursor: pointer;
+  height: 30px;
+  font-size: var(--text-sm);
 }
 
 .catalog__sort {
@@ -7062,7 +8436,7 @@ fieldset.cf-calc__row label {
 }
 
 .catalog__star--on {
-  color: var(--accent); /* gold — a set favorite reads at a glance */
+  color: var(--accent-strong); /* gold — a set favorite reads at a glance */
 }
 
 /* Talus 24 c4 — delete-protection padlock superimposed on the trash, so a protected item reads at a
@@ -7102,6 +8476,12 @@ fieldset.cf-calc__row label {
   flex: none;
 }
 
+/* The way back has no edge of its own, so it is pulled left by its own padding: its arrow then
+   starts on the line the toolbar's buttons start on, not a little inside it. */
+.dview__back {
+  margin-left: -10px;
+}
+
 .dview__title {
   margin: 0 auto 0 0;
   font-size: 1.1rem;
@@ -7132,13 +8512,8 @@ fieldset.cf-calc__row label {
 .dtable__fsearch,
 .dtable__fcol input,
 .dtable__fcol select {
-  padding: 0.35rem 0.5rem;
-  font: inherit;
-  font-size: 0.85rem;
-  color: var(--color-text);
-  background: var(--surface-card);
-  border: 1px solid var(--border-default);
-  border-radius: 0.35rem;
+  width: 100%;
+  min-width: 0;
 }
 
 .dtable__cols {
@@ -7428,7 +8803,7 @@ fieldset.cf-calc__row label {
    inset rule ties the row to the selection bar above it. */
 .dtable tbody tr.is-selected {
   background: var(--accent-subtle);
-  box-shadow: inset 2px 0 0 var(--accent);
+  box-shadow: inset 2px 0 0 var(--accent-strong);
 }
 
 /* §4.1 column-type discipline. `data-kind` comes from format.ts columnKind(), the same source the
@@ -7478,10 +8853,6 @@ fieldset.cf-calc__row label {
   color: var(--text-muted);
 }
 
-.sign-form__actions-lead {
-  margin-right: auto;
-}
-
 .dtable__coded {
   color: var(--color-muted);
 }
@@ -7503,13 +8874,6 @@ fieldset.cf-calc__row label {
 
 .dtable__pagesize input {
   width: 4.5rem;
-  padding: 0.25rem 0.4rem;
-  font: inherit;
-  font-size: 0.85rem;
-  color: var(--color-text);
-  background: var(--surface-sunken);
-  border: 1px solid var(--border-default);
-  border-radius: 0.3rem;
 }
 
 /* Clickable Data-table rows open the record-detail drawer (the checkbox cell stops
@@ -7574,7 +8938,7 @@ fieldset.cf-calc__row label {
   gap: 0.5rem;
   padding: 0.4rem 0.6rem;
   background: var(--accent-subtle);
-  box-shadow: inset 2px 0 0 var(--accent);
+  box-shadow: inset 2px 0 0 var(--accent-strong);
   border-radius: var(--radius-xs);
 }
 
@@ -8200,6 +9564,16 @@ fieldset.cf-calc__row label {
 .data-table tr.is-disabled td {
   opacity: 0.5;
 }
+/* The cell that holds a row's buttons and its menu is not dimmed whole. Opacity makes one layer of a
+   cell and everything in it, the menu's open list included: the list would be drawn pale, and under
+   the dimmed cells of the rows after it, where a press lands on those rows and not on the list.
+   The cell's buttons are dimmed one by one instead, and the list not at all. */
+.data-table tr.is-disabled td.data-table__acts {
+  opacity: 1;
+}
+.data-table tr.is-disabled td.data-table__acts .btn {
+  opacity: 0.5;
+}
 
 .sa-code {
   font-family: var(--font-mono);
@@ -8279,6 +9653,64 @@ fieldset.cf-calc__row label {
   color: var(--color-text);
   background: var(--surface-sunken);
   border-radius: 0.3rem;
+}
+
+/* Admin ▸ Users: the search and the role filter above the list, and a person's row. */
+.users__find {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 18px 0 6px;
+}
+.users__find .mp-search {
+  flex: 1;
+}
+.users__find select {
+  width: auto;
+}
+.users__count,
+.users__none {
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+}
+.users__none {
+  margin: 1.5rem 0 0;
+}
+.users__name {
+  font-weight: var(--weight-semibold);
+}
+.users__you {
+  font-weight: var(--weight-regular);
+  color: var(--color-muted);
+}
+.users__id {
+  margin-top: 2px;
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+  overflow-wrap: anywhere;
+}
+.users__id .sa-code {
+  font-size: inherit;
+  color: inherit;
+}
+.row-acts .btn {
+  flex: none;
+  white-space: nowrap;
+}
+.row-acts__said {
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+}
+.geocoders__on {
+  display: inline-flex;
+  font-size: var(--text-sm);
+}
+.users__acts,
+.row-acts {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
 }
 
 .sa-actions {
@@ -8441,10 +9873,6 @@ fieldset.cf-calc__row label {
   font-size: 1rem;
 }
 
-/* "+ New layer" sits at the right end of the Layers filter row. */
-.catalog__newlayer {
-  margin-left: auto;
-}
 
 /* --- Talus 21: web-map sharing --------------------------------------------- */
 
@@ -8498,10 +9926,18 @@ fieldset.cf-calc__row label {
 /* Manage ▸ Settings ▸ Editing (decision-layer-edit-capabilities.md §3.5): the four capability checkboxes
    sit indented under the master switch and read as one group; greyed while the switch is off. */
 .editing-ops {
-  margin: 0.25rem 0 0 1.75rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
+  margin: 0.5rem 0 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 0.35rem 0.5rem;
+}
+.editing-ops .editing-ops__lead {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 0.82rem;
+}
+.editing-ops .share-dialog__row {
+  margin-top: 0;
 }
 .editing-ops--off {
   opacity: 0.55;
@@ -8539,6 +9975,13 @@ fieldset.cf-calc__row label {
   border-bottom: 1px solid var(--border-default);
 }
 
+.share-dialog__link-label {
+  display: block;
+  margin-bottom: 0.3rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
 .share-dialog__link-row {
   display: flex;
   gap: 0.4rem;
@@ -8550,11 +9993,7 @@ fieldset.cf-calc__row label {
   min-width: 0;
   font-size: 0.78rem;
   font-family: var(--font-mono);
-  padding: 0.35rem 0.45rem;
-  color: inherit;
-  background: var(--surface-sunken);
-  border: 1px solid var(--border-default);
-  border-radius: 4px;
+  background-color: var(--surface-sunken);
 }
 
 /* Offline edit-queue status (Talus 35) — the NavBar indicator pills + the "saved offline" toast. */
@@ -8584,7 +10023,7 @@ fieldset.cf-calc__row label {
   gap: 0.35rem;
   color: var(--amber-700);
   background: var(--accent-subtle);
-  box-shadow: inset 2px 0 0 var(--accent);
+  box-shadow: inset 2px 0 0 var(--accent-strong);
   border-radius: var(--radius-sm);
 }
 
@@ -8625,10 +10064,10 @@ fieldset.cf-calc__row label {
   width: 0.5rem;
   height: 0.5rem;
   border-radius: 50%;
-  background: var(--border, rgba(120, 130, 140, 0.4));
+  background: var(--border-default);
 }
 .wizard__dot--active {
-  background: var(--accent);
+  background: var(--accent-strong);
   box-shadow: 0 0 0 3px var(--accent-subtle);
 }
 .wizard__dot--done {
@@ -8640,7 +10079,7 @@ fieldset.cf-calc__row label {
   padding: 0;
   max-height: 13rem;
   overflow-y: auto;
-  border: 1px solid var(--border, rgba(120, 130, 140, 0.3));
+  border: 1px solid var(--border-default);
   border-radius: var(--radius-sm, 6px);
 }
 .wizard__crs-list li {
@@ -8653,7 +10092,7 @@ fieldset.cf-calc__row label {
 }
 .wizard__crs-list label.is-selected {
   background: var(--accent-subtle);
-  color: var(--accent);
+  color: var(--amber-700);
 }
 .wizard__crs-list input[type='radio'] {
   width: auto;
@@ -8671,7 +10110,7 @@ fieldset.cf-calc__row label {
 /* Wizard segmented toggle (Manual / Import) */
 .wizard__toggle {
   display: inline-flex;
-  border: 1px solid var(--border, rgba(120, 130, 140, 0.4));
+  border: 1px solid var(--border-default);
   border-radius: var(--radius-sm, 6px);
   overflow: hidden;
 }
@@ -8686,11 +10125,16 @@ fieldset.cf-calc__row label {
   white-space: nowrap;
 }
 .wizard__toggle-btn + .wizard__toggle-btn {
-  border-left: 1px solid var(--border, rgba(120, 130, 140, 0.4));
+  border-left: 1px solid var(--border-default);
 }
 .wizard__toggle-btn.is-active {
   background: var(--accent);
   color: var(--text-onaccent, #fff);
+}
+
+/* What a kind of layer will be made of, said under its name. */
+.wizard__made {
+  margin: 12px 0;
 }
 
 /* Wizard color picker (react-colorful) — compact, sized for the modal */
@@ -8711,7 +10155,7 @@ fieldset.cf-calc__row label {
   width: 1.25rem;
   height: 1.25rem;
   border-radius: 4px;
-  border: 1px solid var(--border, rgba(120, 130, 140, 0.4));
+  border: 1px solid var(--border-default);
   flex: 0 0 auto;
 }
 .wizard__colorpicker-hex input {
@@ -8721,17 +10165,38 @@ fieldset.cf-calc__row label {
 
 /* --- "Use in…" wizard (Interop I-1) — the goal-first connection assistant. ------------------- */
 
+/* The ways to use an item elsewhere: two to a row where there is room, each its name over one line. */
+.use-in__how {
+  margin-bottom: 12px;
+}
+
 .use-in__goals {
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 8px;
+}
+
+.use-in__goal-hint {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+/* A way chosen: the way back to the choices, above its steps. */
+.use-in__back {
+  margin: 0 0 4px -8px;
+}
+
+.use-in__back .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .use-in__goal {
   display: flex;
-  align-items: baseline;
-  gap: 0.6rem;
-  padding: 0.55rem 0.75rem;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0.6rem 0.75rem;
   font: inherit;
   text-align: left;
   color: var(--color-text);
@@ -9087,18 +10552,6 @@ fieldset.cf-calc__row label {
   color: var(--text-body);
 }
 
-/* Accent (amber) action button — the checklist's Verify step (design 1a). */
-.btn--accent {
-  color: var(--text-onaccent);
-  background: var(--accent);
-  border-color: var(--accent);
-}
-
-.btn--accent:hover:not(:disabled) {
-  background: var(--accent-hover);
-  border-color: var(--accent-hover);
-}
-
 /* The "Use in…" plug glyph on the catalog action cluster — sized to the type-icon scale; color
    rides the .catalog__star button's currentColor (muted → text on hover). */
 .catalog__plug {
@@ -9430,7 +10883,7 @@ fieldset.cf-calc__row label {
 
 .connect-card__icon {
   display: inline-flex;
-  color: var(--accent);
+  color: var(--accent-strong);
 }
 
 .connect-card__title {
@@ -9507,6 +10960,39 @@ fieldset.cf-calc__row label {
   }
 }
 
+/* The header in a narrow window that is not a phone's. Someone signed in has eight or nine things in the
+   row of tabs, and with everything a server can add to the bar the one-row bar needs about 1,105px for
+   them: under that it ran off the side of the window, the identity button with it, and the whole page
+   scrolled sideways. From there down to the phone layout below, the bar is two rows, as on a phone: the
+   wordmark and the identity share the first, the tabs take the second, a little closer together. The
+   longest set of tabs fits on one line at the narrow end unless the release dot is lit, when the last tab
+   takes a line of its own in the narrowest few pixels; a very long name can do the same to the first
+   row. A visitor's bar is short and keeps its one row, which is why the rules ask for the identity
+   button. The record drawer starts under the bar, whose height the bar itself tells the page (two rows
+   is the fallback). The range starts just above 700px, with no gap for a window whose width is not a
+   whole number of pixels (a browser zoomed in). It is written 700.02px because browsers measure a width in
+   steps of about a sixtieth of a pixel: nearer to 700 than that step is read as 700 itself, and this range
+   and the phone's below would both hold at 700px. */
+@media (min-width: 700.02px) and (max-width: 1110px) {
+  .navbar:has(.navbar__user-chip) {
+    flex-wrap: wrap;
+    row-gap: 0.35rem;
+  }
+  .navbar:has(.navbar__user-chip) .navbar__tabs {
+    order: 3;
+    flex: 1 0 100%;
+    flex-wrap: wrap; /* a longer set than today's would take a second line before it ran off the side */
+    gap: 0.15rem;
+  }
+  .navbar:has(.navbar__user-chip) .navbar__tab {
+    padding-left: 0.55rem;
+    padding-right: 0.55rem;
+  }
+  body:has(.navbar__user-chip) .record-detail {
+    top: var(--navbar-height, 5.75rem);
+  }
+}
+
 /* The header on a phone (a first-touch finding): the desk bar is one nowrap row —
    wordmark, tabs, theme, the offline pill, the identity — and overflowed the viewport sideways on
    an iPhone, so the first screen a QR-scanning phone sees is cut off. Below 700px the row wraps:
@@ -9537,6 +11023,13 @@ fieldset.cf-calc__row label {
   .syncind__pill {
     white-space: normal;
     line-height: 1.3;
+  }
+  /* The record drawer is placed against a one-row bar. Here the bar is two rows or more, and how many
+     depends on how many tabs the person has, so the drawer started part-way down it and lay over the
+     lower rows with a strip of the bar left showing. It takes the window's full height instead: on a
+     phone it is nearly the whole screen already, and its own Close is at its top. */
+  .record-detail {
+    top: 0;
   }
 }
 
@@ -9677,12 +11170,6 @@ fieldset.cf-calc__row label {
 
 .grp-role--none {
   color: var(--text-subtle);
-}
-
-.grp-empty {
-  padding: 14px 16px;
-  font-size: 12.5px;
-  color: var(--text-muted);
 }
 
 /* --- Public-map embed + papercuts (decision-map-embed.md) ------------------------------------ */
@@ -9922,13 +11409,14 @@ fieldset.cf-calc__row label {
 }
 
 .icon-picker__cell.is-selected {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
+  border-color: var(--accent-strong);
+  box-shadow: 0 0 0 1px var(--accent-strong);
 }
 
 .icon-picker__cell:focus-visible {
   outline: 2px solid var(--border-focus);
   outline-offset: 1px;
+  box-shadow: none; /* the outline is this cell's focus mark; without this the page-wide ring draws a second one */
 }
 
 .icon-picker__glyph {
@@ -9972,12 +11460,34 @@ fieldset.cf-calc__row label {
 }
 
 /* Talus Field f2 — the Inspector's Form tab (FormPanel.tsx). */
-.form-panel__bar {
+/* Its three parts (Sections, Templates, Inboxes): a heading with the part's Add button beside it, one
+   sentence under, then what has been added. A rule sets each apart from the one above; the first sits
+   under the tab's own first line, which already ends in a rule. */
+.form-block {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+}
+.inspector-scope + .form-block {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.form-block__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  margin-top: var(--space-3);
+}
+.form-block__title {
+  margin: 0;
+  font-size: 0.85rem;
+}
+.form-block__line {
+  margin: var(--space-1) 0 0;
+  font-size: 0.8rem;
+  line-height: 1.4;
+  color: var(--text-muted);
 }
 .form-panel__group {
   border: 1px solid var(--border-subtle);
@@ -10090,15 +11600,10 @@ fieldset.cf-calc__row label {
   height: 7px;
   margin-left: 0.15rem;
   border-radius: 50%;
-  background: var(--warning-500);
+  background: var(--accent-strong);
 }
 
 /* Admin → Health: the release check's one-time question (neutral, not a problem) and its switch. */
-.callout--info {
-  /* The blue tint pair, not --info-*: the dark theme re-maps blue-50/blue-700 and not the info ramp. */
-  background: var(--blue-50);
-  color: var(--blue-700);
-}
 
 .release-question__body {
   margin: 0.35rem 0 0.6rem;

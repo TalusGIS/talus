@@ -30,6 +30,7 @@ import {
 } from '@/features/map/basemapNames'
 import ExtentPicker from '@/features/map/ExtentPicker'
 import { fieldBasemapNote } from '@paid'
+import Callout from '@/components/Callout'
 
 /**
  * Admin ▸ Basemap. Three parts (decision-streamed-basemap.md §14.4, §15.10, §16):
@@ -545,7 +546,7 @@ export default function BasemapSection() {
           <div className="basemap__streamed-actions">
             <button
               type="button"
-              className="btn btn--sm"
+              className="btn btn--sm btn--primary"
               onClick={() => void saveStreamed()}
               disabled={!listDirty || !listValid || savingStreamed}
             >
@@ -568,7 +569,7 @@ export default function BasemapSection() {
             )}
           </div>
           {defaultReset !== null && (
-            <div className="callout callout--warning basemap__notice" role="status">
+            <Callout tone="warning" role="status" className="basemap__notice">
               <p>
                 {BASEMAP_LABELS[defaultReset.from]} is no longer listed, so new maps now open on{' '}
                 {BASEMAP_LABELS[defaultReset.to]}. You can choose another below.
@@ -580,7 +581,7 @@ export default function BasemapSection() {
               >
                 Dismiss
               </button>
-            </div>
+            </Callout>
           )}
 
           <div className="basemap__default">
@@ -676,7 +677,7 @@ export default function BasemapSection() {
               )}
               <button
                 type="button"
-                className="btn btn--sm"
+                className="btn btn--sm btn--primary"
                 onClick={() => void saveDefaultExtent([ew, es, ee, en])}
                 disabled={!extComplete || extInvalid || savingExtent}
               >
@@ -738,7 +739,7 @@ export default function BasemapSection() {
             network.
           </p>
           {installSeen && status.installed && !listed && (
-            <div className="callout callout--success basemap__notice" role="status">
+            <Callout tone="success" role="status" className="basemap__notice">
               <p>
                 The area is downloaded. This portal lists streamed maps only, so Light, Dark and
                 Gray are not in the basemap list. To list them, choose Downloaded or Streamed and
@@ -751,10 +752,10 @@ export default function BasemapSection() {
               >
                 Dismiss
               </button>
-            </div>
+            </Callout>
           )}
           {installSeen && status.installed && listed && isStreamedBasemap(status.defaultBasemap) && (
-            <div className="callout callout--success basemap__notice" role="status">
+            <Callout tone="success" role="status" className="basemap__notice">
               <p>
                 The area is downloaded. New maps still open on{' '}
                 {BASEMAP_LABELS[status.defaultBasemap]}, a streamed map.
@@ -779,7 +780,7 @@ export default function BasemapSection() {
                   Keep {BASEMAP_LABELS[status.defaultBasemap]}
                 </button>
               </div>
-            </div>
+            </Callout>
           )}
           <p>
             {status.installed ? (
@@ -902,7 +903,7 @@ export default function BasemapSection() {
             </label>
             <button
               type="button"
-              className="btn btn--sm"
+              className="btn btn--sm btn--primary"
               onClick={() => void doFetch()}
               disabled={!bboxComplete || bboxInvalid || zoomInvalid || dateInvalid || busy || running}
             >

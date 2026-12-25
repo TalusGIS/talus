@@ -18,7 +18,10 @@ Object.assign(globalThis, { window: { location: { host: 'talus.example.org', ori
 const { mount, findAll, textOf } = await import('../../testing/standInReact.ts')
 const { default: CurateSection } = await import('./CurateSection.tsx')
 const { default: SharingSection } = await import('./SharingSection.tsx')
-const { default: ManageTabs } = await import('./ManageTabs.tsx')
+const { default: Callout } = await import('../../components/Callout.tsx')
+const { default: Fold } = await import('../../components/Fold.tsx')
+const { default: SharingPanel } = await import('./SharingPanel.tsx')
+const { default: ManageFrame } = await import('./ManageFrame.tsx')
 const { default: ManageLayerDialog } = await import('./ManageLayerDialog.tsx')
 const { default: ManageRasterDialog } = await import('./ManageRasterDialog.tsx')
 const { default: ManageMapDialog } = await import('./ManageMapDialog.tsx')
@@ -92,6 +95,21 @@ async function act(itemKind: 'layer' | 'raster', button: 'publish' | 'remove', t
   await settle()
   return { told, says: textOf(draw()) }
 }
+
+test('the warning before publishing is in view where the button is, never folded away', async () => {
+  start()
+  const draw = mount(CurateSection, { layerId: 'i1', itemKind: 'layer', accessToken: 't', publicEnabled: true, onGoToMetadata: () => {} })
+  draw()
+  await settle()
+  const callouts = () => findAll(draw(), (n) => n.type === Callout)
+  assert.equal(callouts().length, 0, 'nothing to warn of until publishing is asked for')
+  ;(findAll(draw(), (n) => n.type === 'button' && textOf(n).startsWith('Curate into Open Data'))[0].props.onClick as () => void)()
+  const [warning] = callouts()
+  assert.equal(warning.props.tone, 'warning')
+  assert.match(textOf(warning), /public on the internet/)
+  assert.equal(findAll(draw(), (n) => n.type === Fold).length, 0)
+  assert.equal(world.asked.filter((a) => a.startsWith('POST')).length, 0, 'and nothing is published by asking')
+})
 
 for (const kind of ['layer', 'raster'] as const) {
   test(`${kind}: a publish that stops half way says that it is public now, and the dialog is told`, async () => {
@@ -187,14 +205,19 @@ for (const kind of ['layer', 'raster'] as const) {
       ? mount(ManageLayerDialog, { ...props, layer: { id: 'tal_00000001', geomType: 'point' } } as never)
       : mount(ManageRasterDialog, { ...props, raster: { id: 'r1', title: 'Photo' } } as never)
     const part = (type: unknown) => findAll(draw(), (n) => n.type === type)[0]
-    const tab = (name: string) => (part(ManageTabs).props.onChange as (t: string) => void)(name)
+    const tab = (name: string) => (part(ManageFrame).props.onChange as (t: string) => void)(name)
+    // what the Sharing section is given to draw: the choices are its own to show or to hold back
+    const sharing = () => part(SharingPanel).props.sharing as { level: string; shared: unknown; setLevel: (l: string) => void }
     draw()
     await settle()
-    ;(part(SharingSection).props.onLevelChange as (l: string) => void)('org') // a choice not yet saved
+    sharing().setLevel('org') // a choice not yet saved
+    const frame = () => part(ManageFrame).props as { dirty: boolean; onDiscard: () => void }
+    assert.equal(frame().dirty, true, 'the frame is told, so it asks before another section is opened')
+    frame().onDiscard()
+    assert.equal(sharing().level, 'owner', 'discarding puts back what is stored')
+    assert.equal(frame().dirty, false)
     tab('opendata')
     assert.ok(part(CurateSection))
-    tab('sharing')
-    assert.equal(part(SharingSection).props.level, 'org', 'looking at the other tab does not drop it')
 
     tab('opendata')
     const changed = part(CurateSection).props.onCuratedChange as (now: unknown) => void
@@ -202,9 +225,9 @@ for (const kind of ['layer', 'raster'] as const) {
     changed({ public: true })
     assert.equal(badges.at(-1), 'public', 'at once, also if the dialog is closed now')
     tab('sharing')
-    assert.equal(part(SharingSection), undefined, 'no choices until it has been read again')
+    assert.equal(sharing().shared, null, 'no choices until it has been read again')
     await settle()
-    assert.equal(part(SharingSection).props.level, 'public')
+    assert.equal(sharing().level, 'public')
 
     tab('opendata')
     world.public = false
@@ -231,9 +254,15 @@ async function review() {
   }
   draw()
   await settle()
-  ;(findAll(draw(), (n) => n.type === SharingSection)[0].props.onLevelChange as (l: string) => void)('public')
-  await press('Save')
-  return { rows: () => [...new Set(rows)], closed, press, says: () => textOf(draw()) }
+  const panel = () => findAll(draw(), (n) => n.type === SharingPanel)[0].props as { sharing: { setLevel: (l: string) => void }; onSave: () => void }
+  panel().sharing.setLevel('public')
+  panel().onSave()
+  await settle()
+  /** The review is over: the sharing is shown again, as it was saved. */
+  const over = (): boolean => findAll(draw(), (n) => n.type === SharingPanel).length === 1
+  /** What the Sharing section is given to say under its choices, once the review is over. */
+  const sharingSays = (): string | null => (findAll(draw(), (n) => n.type === SharingPanel)[0].props.sharing as { error: string | null }).error
+  return { rows: () => [...new Set(rows)], closed, press, over, says: () => textOf(draw()), sharingSays }
 }
 
 test('layers and rasters made public from a map: each row follows, also when a later one fails', async () => {
@@ -246,12 +275,14 @@ test('layers and rasters made public from a map: each row follows, also when a l
     assert.match(d.says(), /authorization service unavailable/)
     assert.doesNotMatch(d.says(), /Layer 1/, 'it is public: not listed as not')
     assert.match(d.says(), /Layer 2.*Photo/)
+    assert.equal(d.over(), false, 'the review stays while something is left to do')
 
     world.readable = true
     world.refused.clear()
     await d.press('Update sharing')
     assert.deepEqual(d.rows(), ['layer tal_00000001', 'layer tal_00000002', 'raster r1'])
-    assert.equal(d.closed.length, 1)
+    assert.equal(d.over(), true, 'all of it done: back to the sharing')
+    assert.equal(d.closed.length, 0, 'and Manage stays open')
   }
 })
 
@@ -268,5 +299,139 @@ test('one made public from a map with only the answer lost is not listed as not 
   const last = await review()
   await last.press('Update sharing')
   assert.deepEqual(last.rows(), ['layer tal_00000001', 'layer tal_00000002', 'raster r1'])
-  assert.equal(last.closed.length, 1)
+  assert.equal(last.over(), true)
+  assert.equal(last.closed.length, 0)
+})
+
+// What a layer in the review was refused is about that layer. Once the review is left, the Sharing section
+// shows the map's own sharing, which was saved: the layer's refusal is not said under it, beside "Saved".
+test('a refusal in the review is not carried back to the map’s own sharing when the review is declined', async () => {
+  start({ refused: new Set(['tal_00000002']) })
+  const d = await review()
+  await d.press('Update sharing')
+  assert.match(d.says(), /authorization service unavailable/)
+  await d.press('Don’t update sharing')
+  assert.equal(d.over(), true)
+  assert.equal(d.sharingSays(), null)
+})
+
+test('a map made public and its review declined: nothing more is made public, and Manage stays open on the sharing', async () => {
+  start()
+  const d = await review()
+  assert.equal(d.over(), false)
+  world.asked.length = 0
+  await d.press('Don’t update sharing')
+  assert.equal(d.over(), true)
+  assert.deepEqual(d.rows(), [])
+  assert.equal(world.asked.filter((a) => !a.startsWith('GET')).length, 0)
+  assert.equal(d.closed.length, 0)
+})
+
+// ---- the one Sharing section, and the frame every kind of item is managed in ----
+const { default: ManageExternalRefDialog } = await import('./ManageExternalRefDialog.tsx')
+const { default: ManageFieldProjectDialog } = await import('./ManageFieldProjectDialog.tsx')
+
+type Held = { level: string; shared: unknown; ready: boolean; error: string | null; publicEnabled: boolean; mayTogglePublic: boolean; setLevel: (l: string) => void }
+const panelOf = (drawn: unknown) => findAll(drawn, (n) => n.type === SharingPanel)[0].props as { sharing: Held; onSave: () => void }
+
+test('the Sharing section shows no choices, and no Save to press, until the sharing has been read', () => {
+  const held = { groups: null, shared: null, ready: false, level: 'owner', selected: new Set(), saving: false, loadError: null, error: null }
+  const unread = mount(SharingPanel, { itemNoun: 'layer', sharing: held, onSave: () => {} } as never)()
+  assert.equal(findAll(unread, (n) => n.type === SharingSection).length, 0)
+  assert.equal(findAll(unread, (n) => n.type === 'button' && textOf(n) === 'Save')[0].props.disabled, true)
+
+  const read = { ...held, groups: [], shared: { organizationOnly: true, publicAccess: false, groups: [] }, ready: true, level: 'org' }
+  const drawn = mount(SharingPanel, { itemNoun: 'layer', sharing: read, onSave: () => {} } as never)()
+  assert.equal(findAll(drawn, (n) => n.type === SharingSection)[0].props.level, 'org')
+  assert.equal(findAll(drawn, (n) => n.type === 'button' && textOf(n) === 'Save')[0].props.disabled, false)
+})
+
+test('a save that finds the sharing changed by someone else stores nothing and shows how it stands', async () => {
+  start()
+  const closed: true[] = []
+  const badges: (string | null)[] = []
+  const draw = mount(ManageLayerDialog, {
+    accessToken: 't', layer: { id: 'tal_00000001', geomType: 'point' },
+    onClose: () => void closed.push(true), onSharesChange: (level: string | null) => void badges.push(level),
+  } as never)
+  draw()
+  await settle()
+  panelOf(draw()).sharing.setLevel('org')
+  world.public = true // made public from somewhere else while this was open
+  world.asked.length = 0
+  panelOf(draw()).onSave()
+  await settle()
+  assert.equal(world.asked.filter((a) => a.startsWith('PUT')).length, 0, 'nothing was sent to be stored')
+  assert.equal(panelOf(draw()).sharing.level, 'public')
+  assert.match(String(panelOf(draw()).sharing.error), /changed after this was opened/)
+  assert.equal(badges.at(-1), 'public', 'the row follows what was read')
+  assert.equal(closed.length, 0)
+})
+
+test('a field project is never offered to the public, whatever is read', async () => {
+  start({ public: true })
+  const draw = mount(ManageFieldProjectDialog, { accessToken: 't', project: { id: 'p1', title: 'Crew' }, onClose: () => {} } as never)
+  draw()
+  await settle()
+  const { sharing } = panelOf(draw())
+  assert.equal(sharing.ready, true)
+  assert.equal(sharing.level, 'owner')
+  assert.equal(sharing.publicEnabled, false)
+  assert.equal(sharing.mayTogglePublic, false)
+})
+
+test('every kind of item is managed in the one frame, with the sections it has', () => {
+  start()
+  const listed = (component: (props: never) => unknown, props: Record<string, unknown>): string =>
+    (findAll(mount(component, { accessToken: 't', onClose: () => {}, ...props } as never)(), (n) => n.type === ManageFrame)[0].props.sections as { id: string }[])
+      .map((s) => s.id).join(' ')
+  assert.equal(listed(ManageLayerDialog, { layer: { id: 'tal_00000001', geomType: 'point' } }), 'sharing opendata metadata fields relates views usein settings')
+  assert.equal(listed(ManageLayerDialog, { layer: { id: 'tal_00000001', geomType: 'none' } }), 'sharing opendata metadata fields views usein settings')
+  assert.equal(listed(ManageRasterDialog, { raster: { id: 'r1', title: 'Photo' } }), 'sharing opendata metadata settings')
+  assert.equal(listed(ManageMapDialog, { map: { id: 'm1', title: 'Roads' } }), 'sharing metadata settings')
+  assert.equal(listed(ManageExternalRefDialog, { refItem: { id: 'x1', title: 'Parcels', url: 'https://example.org/q', externalKind: 'geojson' } }), 'sharing details settings')
+  assert.equal(listed(ManageFieldProjectDialog, { project: { id: 'p1', title: 'Crew' } }), 'sharing details file settings')
+})
+
+test('a save keeps Manage open, says that it saved, and leaves nothing unsaved behind', async () => {
+  start()
+  const closed: true[] = []
+  const draw = mount(ManageLayerDialog, { accessToken: 't', layer: { id: 'tal_00000001', geomType: 'point' }, onClose: () => void closed.push(true) } as never)
+  const frame = () => findAll(draw(), (n) => n.type === ManageFrame)[0].props as { dirty: boolean }
+  const held = () => panelOf(draw()).sharing as Held & { saved: boolean; dirty: boolean }
+  draw()
+  await settle()
+  assert.equal(held().saved, false)
+  held().setLevel('public')
+  assert.equal(frame().dirty, true)
+  world.asked.length = 0
+  panelOf(draw()).onSave()
+  await settle()
+  assert.equal(world.asked.filter((a) => a.startsWith('PUT')).length, 1)
+  assert.equal(closed.length, 0)
+  assert.equal(held().saved, true)
+  assert.equal(frame().dirty, false)
+  held().setLevel('owner') // a change after it: no longer what was saved
+  assert.equal(held().saved, false)
+  assert.equal(frame().dirty, true)
+})
+
+test('what is typed in a reference’s or a field project’s Details counts as unsaved, and discarding puts it back', () => {
+  start()
+  for (const [component, props] of [
+    [ManageExternalRefDialog, { refItem: { id: 'x1', title: 'Parcels', url: 'https://example.org/q', externalKind: 'geojson' } }],
+    [ManageFieldProjectDialog, { project: { id: 'p1', title: 'Parcels' } }],
+  ] as const) {
+    const draw = mount(component as never, { accessToken: 't', onClose: () => {}, ...props } as never)
+    const frame = () => findAll(draw(), (n) => n.type === ManageFrame)[0].props as { dirty: boolean; onDiscard: () => void; onChange: (id: string) => void }
+    const title = () => findAll(draw(), (n) => n.type === 'input' && n.props.type === 'text')[0]
+    frame().onChange('details')
+    assert.equal(frame().dirty, false)
+    assert.equal(title().props.value, 'Parcels')
+    ;(title().props.onChange as (e: unknown) => void)({ target: { value: 'Parcels 2027' } })
+    assert.equal(frame().dirty, true)
+    frame().onDiscard()
+    assert.equal(title().props.value, 'Parcels')
+    assert.equal(frame().dirty, false)
+  }
 })

@@ -17,22 +17,22 @@ Only administrators manage geocoders.
 
 ## Add a geocoder
 
-1. Go to **Admin**, then **Geocoders**, and click **+ Add geocoder**.
+1. Go to **Admin**, then **Geocoders**, and click **Add geocoder**.
 2. Enter a **Name** (users see it in the map's **Search in** picker) and choose the **Type**.
 3. For ArcGIS or Nominatim, enter the **Service URL** (starting `http://` or `https://`). Leave **Out SR (EPSG)** at 4326.
 4. Optionally fill **Limit to extent (optional)** with `xmin, ymin, xmax, ymax` in longitude and latitude. With an
    extent, results stay inside it; without one, results are limited to the area on screen.
 5. For a secured ArcGIS service, paste the token into **Token (optional — for a secured service)**.
-6. Leave **Enabled** checked, click **Test**, then **Add**.
+6. Leave **Enabled** checked, click **Test**, then **Add geocoder**.
 
-**Test** runs one sample search: "✓" and a result count means the service answered (zero results still counts);
-"✕ no response" means it did not, and hovering shows why. A failed test does not block saving.
+**Test** runs one sample search: a result count means the service answered (zero results still counts);
+"No response" means it did not, and hovering shows why. A failed test does not block saving.
 
 ## Order, disable, edit or remove a geocoder
 
 - **Order:** use the up and down arrows. With **Search in** set to **All**, Talus asks the top geocoder first and uses
   the first that returns results.
-- **Disable:** click the **Enabled** badge. A **Disabled** geocoder is not used and is hidden from **Search in**.
+- **Disable:** turn off the **Enabled** switch. A **Disabled** geocoder is not used and is hidden from **Search in**.
 - **Edit:** click **Edit**, then **Save changes**.
 - **Remove:** click **Remove** and confirm; this affects everyone's map search. The shipped OpenStreetMap geocoder is
   not added back once removed.
@@ -52,15 +52,15 @@ settings, so save URL changes first.
 
 Load your address points as a point layer first (see `guide-layers.md`). View layers cannot be used.
 
-1. Click **+ Add geocoder** and choose **Your address layer (this portal)**.
+1. Click **Add geocoder** and choose **Your address layer (this portal)**.
 2. Pick the **Address layer**.
-3. Under **Address fields (in display order)**, use **+ Add field…** to add the street-address fields, house number
+3. Under **Address fields (in display order)**, use **Add field…** to add the street-address fields, house number
    first: one full-address field, or a number field then a street field. Up to six.
 4. Optionally, under **Locality fields (city, ZIP — optional)**, add city or ZIP fields. They appear in results and break
    ties between the same street address in two towns, but never count toward the score, so keep them out of the address
    fields.
 5. Note the form's warning: every signed-in member can search and see these addresses, whatever the layer's sharing.
-6. Click **Test**, then **Add**.
+6. Click **Test**, then **Add geocoder**.
 
 How it matches:
 
@@ -106,10 +106,11 @@ clear. It applies for everyone.
 
 ## Batch geocode a file or a table of addresses
 
-1. In the Catalog, on the **Layers** tab, click **Geocode addresses** (publishers and administrators).
+1. In the Catalog, on the **Layers** tab, click **Import**, then **A list of addresses** and **Next** (publishers and
+   administrators).
 2. **Locator:** choose a geocoder. The dialog says "Free — no credits." or "Consumes credits (estimate shown at the
    Output step)."
-3. **Input:** answer *Where are the addresses?*
+3. **Addresses:** answer *Where are the addresses?*
    - **A file — a CSV, or a KML/KMZ of addresses.** Choose an **Address CSV or KML/KMZ**. A CSV needs a header row; a
      KML/KMZ may carry addresses instead of coordinates (a Google My Maps export).
    - **A table or layer already in Talus.** Choose it under **Table or layer**. The list holds the tables and layers
@@ -165,7 +166,7 @@ deployment can make.
   **"address search is unavailable: every configured locator failed to answer"**: an administrator should **Test** each
   geocoder.
 - **"No match found"**: try fewer words, or another geocoder in **Search in**.
-- **"✕ no response"** on **Test**: check the URL and token.
+- **"No response"** on **Test**: check the URL and token.
 - **"This locator needs a stored token. Add one in Admin → Geocoders, then try again."**: an administrator adds it.
 - **"OpenStreetMap's public geocoder prohibits bulk use…"** or **"This locator only does single-address lookups…"**:
   choose another geocoder.

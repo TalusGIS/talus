@@ -3097,14 +3097,32 @@ export async function removeGroupItem(
   if (!res.ok) throw new ApiError(res.status, await errorDetail(res))
 }
 
+/** The kinds an item's own dialog can hand over. */
+export type TransferableItemType = FavoriteItemType | 'dashboard' | 'story_map' | 'report' | 'picklist'
+
+/** A report that has moved and will not run: its new owner cannot view these layers (by name), or some of
+ *  those it reads are gone. */
+export interface BlockedReport {
+  id: string
+  title: string
+  layers: string[]
+  deleted_layers: number
+}
+
+export interface TransferResult {
+  /** A picklist's new name, when the new owner had one of its name already. */
+  renamedTo: string | null
+  blockedReport: BlockedReport | null
+}
+
 /** POST /catalog/{item_type}/{item_id}/transfer — reassign ownership (admin always; a non-admin
- *  owner when the org policy allows). The server is the authority. */
+ *  owner when the org policy allows, and never a report). The server is the authority. */
 export async function transferOwnership(
-  itemType: FavoriteItemType,
+  itemType: TransferableItemType,
   itemId: string,
   newOwnerId: string,
   accessToken: string,
-): Promise<void> {
+): Promise<TransferResult> {
   const res = await fetch(
     `${API_BASE_URL}/catalog/${itemType}/${encodeURIComponent(itemId)}/transfer`,
     {
@@ -3114,6 +3132,7 @@ export async function transferOwnership(
     },
   )
   if (!res.ok) throw new ApiError(res.status, await errorDetail(res))
+  return (await res.json()) as TransferResult
 }
 
 // --- user administration (Talus 27) ---------------------------------------------
@@ -3144,6 +3163,9 @@ export interface AdminUser {
   last_seen_at: string | null
   role: string | null
   groups: AdminUserGroup[]
+  // false => the groups could not be read: `groups` is empty because nothing is known. Saving groups replaces
+  // them all, so they are not offered for change then.
+  groups_known?: boolean
   // false => an ATTRIBUTION-ONLY principal: a platform.users row with no identity-provider account,
   // synthesised by bulk import so imported features have a valid created_by. They can never sign
   // in, so password and role actions are not offered on them (decision-user-lifecycle.md F1).
@@ -3299,17 +3321,39 @@ export async function updateUserGroups(
   if (!res.ok) throw new ApiError(res.status, await errorDetail(res))
 }
 
+/** How many of each kind, of the kinds Transfer moves. */
+export interface OwnedKinds {
+  maps: number
+  layers: number
+  rasters: number
+  field_projects: number
+  picklists: number
+  dashboards: number
+  stories: number
+  reports: number
+  groups: number
+}
+
+/** What a person owns, and what stops when their account is disabled. */
+export interface OwnedContent extends OwnedKinds {
+  scheduled_reports: number
+  /** Field projects whose crews are signed in by a token of this person's, whoever owns the project. */
+  crew_projects: number
+  /** Field projects of theirs whose file holds a sign-in that works, whoever's it is. */
+  live_project_files: number
+}
+
 /** GET /admin/users/{id}/owned-content — counts for the reassign dialog. */
 export async function fetchUserOwnedContent(
   userId: string,
   accessToken: string,
-): Promise<{ maps: number; layers: number }> {
+): Promise<OwnedContent> {
   const res = await fetch(
     `${API_BASE_URL}/admin/users/${encodeURIComponent(userId)}/owned-content`,
     { headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' } },
   )
   if (!res.ok) throw new ApiError(res.status, await errorDetail(res))
-  return (await res.json()) as { maps: number; layers: number }
+  return (await res.json()) as OwnedContent
 }
 
 /** Result of an all-to-one offboard reassign (POST /admin/users/{id}/reassign-content). */
@@ -3318,6 +3362,17 @@ export interface ReassignResult {
   to_user: string
   moved_maps: string[]
   moved_layers: string[]
+  moved_rasters: string[]
+  moved_field_projects: string[]
+  moved_picklists: string[]
+  moved_dashboards: string[]
+  moved_stories: string[]
+  moved_reports: string[]
+  moved_groups: string[]
+  blocked_reports: BlockedReport[]
+  /** Moved, but their crews are signed in as somebody other than the new owner. */
+  projects_to_remake: { title: string; signs_in_as: string | null; still_works: boolean }[]
+  renamed_picklists: { old: string; new: string }[]
   failed: { type: string; id: string; error: string }[]
 }
 
@@ -5305,7 +5360,7 @@ export async function cancelSqlPullRun(id: string, accessToken: string): Promise
 }
 
 // --- Web sources: a layer the server keeps up to date from a web address ----------------------
-// A publisher's own sources (Catalog → Data sources, and the Import data dialog), and an
+// A publisher's own sources (Catalog → Data sources, and Import's web address), and an
 // administrator's overview, approved inside hosts and switch (Admin → Data sources).
 
 export interface WebSourceSchedule {

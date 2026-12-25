@@ -28,6 +28,7 @@
   --danger-50:  #2a1614;
 
   /* ---- accent text that sits on those tints (lightened) ---- */
+  --blue-400:    #718fab;   /* eyebrow / muted brand text */
   --blue-700:    #7fa8d6;   /* brand text / icons on tints */
   --amber-700:   #f0b24a;
   --success-600: #4ec27c;
@@ -48,7 +49,7 @@
   --text-strong:   #f0f4f9;
   --text-body:     #c4cedb;
   --text-muted:    #8d99a9;
-  --text-subtle:   #6b7585;
+  --text-subtle:   #818d9d;
   --text-inverse:  #ffffff;
   --text-oninverse: #11161d; /* on the dark theme's LIGHT inverse surface */
   --text-brand:    #7fa8d6;
@@ -56,18 +57,19 @@
   --text-onaccent: #0b0f14;
 
   --border-subtle:  #232b35;
-  --border-default: #2f3946;
-  --border-strong:  #3e4956;
+  --border-default: #636f7d;
+  --border-strong:  #636f7d;
   --border-brand:   #3a72ab;
   --border-focus:   #5a8fc4;
 
   --brand:         #2f6aa3;
-  --brand-hover:   #3f7eba;
+  --brand-hover:   #3b78b4;
   --brand-active:  #1f4d7a;
   --brand-subtle:  #15273a;
   --accent:        #f59e0b;
   --accent-hover:  #fbbf24;
   --accent-subtle: #2a2113;
+  --accent-strong: #f59e0b;
 
-  --ring: 0 0 0 3px rgba(90, 143, 196, 0.40);
+  --ring: 0 0 0 3px #48719a;
 }

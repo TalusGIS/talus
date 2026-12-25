@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import CloseButton from '@/components/CloseButton'
+import Dialog, { DialogActions } from '@/components/Dialog'
 
 // Map export (decision-map-export.md) — one left-rail tool, two tabs. Screenshot (PNG) is the quick
 // paste-anywhere grab: current viewport + a drawn legend of the visible layers + the mandatory
@@ -64,19 +64,7 @@ export default function MapExportPanel(props: MapExportPanelProps) {
   }
 
   return (
-    <div className="modal__backdrop" role="presentation" onClick={props.onClose}>
-    <div
-      className="modal map-export"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Export map"
-      onClick={(e) => e.stopPropagation()}
-    >
-      <div className="add-layers__header">
-        <span className="add-layers__title">Export map</span>
-        <CloseButton onClick={props.onClose} className="add-layers__close" />
-      </div>
-
+    <Dialog title="Export map" className="map-export" onClose={props.onClose} busy={busy} cancelLabel="Close">
       <div className="map-export__tabs" role="tablist" aria-label="Export format">
         <button
           type="button"
@@ -117,14 +105,16 @@ export default function MapExportPanel(props: MapExportPanelProps) {
             Saves the current map view — visible layers, a legend, and the required map attribution —
             as a PNG. Tool panels aren’t included.
           </p>
-          <button
-            type="button"
-            className="btn"
-            disabled={busy}
-            onClick={() => void run(() => props.onDownloadPng(name.trim() || 'map'))}
-          >
-            {busy ? 'Preparing…' : 'Download PNG'}
-          </button>
+          <DialogActions>
+            <button
+              type="button"
+              className="btn btn--primary"
+              disabled={busy}
+              onClick={() => void run(() => props.onDownloadPng(name.trim() || 'map'))}
+            >
+              {busy ? 'Preparing…' : 'Download PNG'}
+            </button>
+          </DialogActions>
           {error && (
             <p className="map-export__error" role="alert">
               {error}
@@ -191,16 +181,18 @@ export default function MapExportPanel(props: MapExportPanelProps) {
               ? 'Tilted view: this PDF will not be georeferenced. Reset the tilt to get a map that opens in Avenza Maps.'
               : 'Georeferenced: opens as a map in Avenza Maps, QGIS and Acrobat.'}
           </p>
-          <button
-            type="button"
-            className="btn"
-            disabled={busy}
-            onClick={() =>
-              void run(() => props.onDownloadPdf({ title: title.trim() || 'Map', orientation, dpi }))
-            }
-          >
-            {busy ? 'Rendering…' : 'Download PDF'}
-          </button>
+          <DialogActions>
+            <button
+              type="button"
+              className="btn btn--primary"
+              disabled={busy}
+              onClick={() =>
+                void run(() => props.onDownloadPdf({ title: title.trim() || 'Map', orientation, dpi }))
+              }
+            >
+              {busy ? 'Rendering…' : 'Download PDF'}
+            </button>
+          </DialogActions>
           {error && (
             <p className="map-export__error" role="alert">
               {error}
@@ -208,7 +200,6 @@ export default function MapExportPanel(props: MapExportPanelProps) {
           )}
         </div>
       )}
-    </div>
-    </div>
+    </Dialog>
   )
 }

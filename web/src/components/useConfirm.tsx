@@ -1,6 +1,7 @@
-import { useCallback, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import ConfirmDialog from './ConfirmDialog'
+import { rowHeir } from './dialogFocus'
 
 /**
  * The shell that retires `window.confirm` (docs/css-conventions.md §3). A browser alert can't state
@@ -19,6 +20,11 @@ import ConfirmDialog from './ConfirmDialog'
  * `onConfirm` runs with the dialog in its busy state and the dialog closes when it settles —
  * including on a throw, so an error surfaces through the caller's own notice/error path exactly as
  * it did when the work ran straight after `window.confirm`.
+ *
+ * A question asked from a row whose answer removes that row (Delete, in a list) leaves nothing to give
+ * the keyboard back to. Once the dialog has closed, the keyboard goes to the row beside the one removed
+ * (`rowHeir`). For that, `onConfirm` should not settle before the row is gone: a list that reads itself
+ * again after a delete waits for that read inside `onConfirm`.
  */
 export interface ConfirmRequest {
   title: string
@@ -43,10 +49,22 @@ export default function useConfirm(): {
   const [req, setReq] = useState<ConfirmRequest | null>(null)
   const [busy, setBusy] = useState(false)
 
+  // Noted when the question is asked: after it, the document no longer says which row asked.
+  const afterwards = useRef<(() => void) | null>(null)
+
   const confirm = useCallback((next: ConfirmRequest) => {
+    // (No document where a screen is drawn without a browser.)
+    afterwards.current = typeof document === 'undefined' ? null : rowHeir(document)
     setBusy(false)
     setReq(next)
   }, [])
+
+  // Runs after the dialog has left the page and given the keyboard back, if there was anything to give it to.
+  useEffect(() => {
+    if (req !== null) return
+    afterwards.current?.()
+    afterwards.current = null
+  }, [req])
 
   const confirmDialog = req ? (
     <ConfirmDialog

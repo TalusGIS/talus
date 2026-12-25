@@ -17,14 +17,16 @@ import {
   downloadTextFile,
 } from '@/lib/connectionFiles'
 import type { PatMinted } from '@/lib/api'
-import CloseButton from '@/components/CloseButton'
+import Dialog from '@/components/Dialog'
 import useAdvertisedBase from '@/components/useAdvertisedBase'
 import Caret from '@/components/Caret'
 
+import UseInChoices, { type UseInGoal } from './UseInChoices'
+
 /**
  * The raster "Use in…" wizard (Interop I-2 + I-6, decision-interop-i2-wmts.md /
- * decision-interop-i6-coverages.md) — the imagery twin of the vector UseInWizard, same paged
- * chrome (intro → goal → recipe, Cancel · Back · Next · Finish). A hosted raster is a WMTS layer
+ * decision-interop-i6-coverages.md) — the imagery twin of the vector UseInWizard, in the same shape:
+ * it opens on the ways there are, and a way chosen shows its recipe. A hosted raster is a WMTS layer
  * (stream a picture) AND a WCS coverage (query the live pixel values): Pro/QGIS reach both with a
  * PAT through the sign-in doors. Goals: Stream in Pro / Stream in QGIS (WMTS) / Query live values
  * in Pro / in QGIS (WCS 1.0.0) / Download a copy (the existing raster export). No server URL as an
@@ -32,14 +34,14 @@ import Caret from '@/components/Caret'
  */
 
 type Goal = 'pro' | 'qgis' | 'pro-values' | 'qgis-values' | 'download'
-type Page = 'intro' | 'goals' | 'recipe'
 
-const GOALS: Array<{ id: Goal; label: string; hint: string }> = [
-  { id: 'pro', label: 'Stream in ArcGIS Pro', hint: 'live imagery over the network (WMTS)' },
-  { id: 'qgis', label: 'Stream in QGIS', hint: 'live imagery over the network (WMTS)' },
-  { id: 'pro-values', label: 'Query live values in ArcGIS Pro', hint: 'elevation / pixel values from the source (WCS)' },
-  { id: 'qgis-values', label: 'Query live values in QGIS', hint: 'elevation / pixel values from the source (WCS)' },
-  { id: 'download', label: 'Download a copy', hint: 'GeoTIFF / COG and other formats' },
+// eslint-disable-next-line react-refresh/only-export-components -- the words of the choices, kept with what they lead to
+export const RASTER_GOALS: UseInGoal<Goal>[] = [
+  { id: 'pro', label: 'Stream in ArcGIS Pro', hint: 'Live imagery over the network (WMTS)' },
+  { id: 'qgis', label: 'Stream in QGIS', hint: 'Live imagery over the network (WMTS)' },
+  { id: 'pro-values', label: 'Query live values in ArcGIS Pro', hint: 'Elevation or pixel values from the source (WCS)' },
+  { id: 'qgis-values', label: 'Query live values in QGIS', hint: 'Elevation or pixel values from the source (WCS)' },
+  { id: 'download', label: 'Download a copy', hint: 'GeoTIFF, COG and other formats' },
 ]
 
 function Expandable({ label, children }: { label: string; children: ReactNode }) {
@@ -63,119 +65,47 @@ export default function RasterUseInWizard({
   accessToken: string
   onClose: () => void
 }) {
-  const [page, setPage] = useState<Page>('intro')
   const [goal, setGoal] = useState<Goal | null>(null)
-  const { base, unset, notice } = useAdvertisedBase(accessToken)
+  const { base, notice, unsetNote } = useAdvertisedBase(accessToken)
   const capsUrl = `${base}/api/v1/wmts-auth/1.0.0/WMTSCapabilities.xml`
   const wcsUrl = `${base}/api/v1/wcs-auth`
 
   return (
-    <div className="modal__backdrop" role="presentation" onClick={onClose}>
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Use this raster in desktop apps"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal__header">
-          <h2 className="modal__title">Use “{raster.title}” in…</h2>
-          <CloseButton onClick={onClose} />
-        </div>
-
-        {notice}
-
-        {page === 'intro' && (
-          <section className="modal__section">
+    <Dialog title={<>Use “{raster.title}” in…</>} size="md" cancelLabel="Close" onClose={onClose}>
+      {notice}
+      {unsetNote}
+      <UseInChoices
+        lead="Connect a desktop app once, and every raster you can view streams into it."
+        how={
+          <>
             <p>
               Streaming imagery to a desktop GIS (ArcGIS Pro, QGIS) takes two steps, once per
               computer: <strong>1</strong> — create an access token (your app password),{' '}
               <strong>2</strong> — add the WMTS connection and sign in with the token when the app
               asks.
             </p>
-            <p className="modal__muted">
-              Every raster you can view is served as a WMTS layer — no publish step. Click Next to
-              pick what you want to do with “{raster.title}”.
-            </p>
-            {unset && (
-              <p className="modal__muted">
-                Connection URLs currently use this portal’s API address. An administrator can set
-                the advertised base URL under Admin → Connections so they show an address other
-                machines can reach.
-              </p>
-            )}
-          </section>
-        )}
-
-        {page === 'goals' && (
-          <section className="modal__section">
-            <h3 className="modal__section-title">I want to…</h3>
-            <div className="use-in__goals">
-              {GOALS.map((g) => (
-                <button
-                  key={g.id}
-                  type="button"
-                  className="use-in__goal"
-                  onClick={() => {
-                    setGoal(g.id)
-                    setPage('recipe')
-                  }}
-                >
-                  <span className="use-in__goal-label">{g.label}</span>
-                  <span className="modal__muted">{g.hint}</span>
-                </button>
-              ))}
-            </div>
-          </section>
-        )}
-
-        {page === 'recipe' &&
-          (goal === 'download' ? (
-            <DownloadRecipe raster={raster} accessToken={accessToken} />
-          ) : goal === 'pro-values' || goal === 'qgis-values' ? (
-            <ValuesRecipe
-              client={goal === 'pro-values' ? 'pro' : 'qgis'}
-              raster={raster}
-              wcsUrl={wcsUrl}
-              accessToken={accessToken}
-            />
-          ) : goal ? (
-            <StreamRecipe client={goal} raster={raster} capsUrl={capsUrl} accessToken={accessToken} />
-          ) : null)}
-
-        <div className="sign-form__actions wizard__actions">
-          <button type="button" className="btn btn--sm btn--danger" onClick={onClose}>
-            Cancel
-          </button>
-          <span className="wizard__actions-spacer" />
-          {page !== 'intro' && (
-            <button
-              type="button"
-              className="btn btn--sm"
-              style={{ background: 'var(--brand-subtle)', color: 'var(--text-brand)', borderColor: 'var(--border-default)' }}
-              onClick={() => setPage(page === 'recipe' ? 'goals' : 'intro')}
-            >
-              Back
-            </button>
-          )}
-          {page === 'intro' && (
-            <button type="button" className="btn btn--sm" onClick={() => setPage('goals')}>
-              Next
-            </button>
-          )}
-          {page === 'recipe' && (
-            <button
-              type="button"
-              className="btn btn--sm"
-              style={{ background: 'var(--success-600)', color: 'var(--text-inverse)', borderColor: 'var(--success-600)' }}
-              onClick={onClose}
-            >
-              Finish
-            </button>
-          )}
-        </div>
-      </div>
-    </div>
+            <p>Every raster you can view is served as a WMTS layer — no publish step.</p>
+          </>
+        }
+        goals={RASTER_GOALS}
+        goal={goal}
+        onGoal={setGoal}
+        backLabel="All ways to use this raster"
+      >
+        {goal === 'download' ? (
+          <DownloadRecipe raster={raster} accessToken={accessToken} />
+        ) : goal === 'pro-values' || goal === 'qgis-values' ? (
+          <ValuesRecipe
+            client={goal === 'pro-values' ? 'pro' : 'qgis'}
+            raster={raster}
+            wcsUrl={wcsUrl}
+            accessToken={accessToken}
+          />
+        ) : goal ? (
+          <StreamRecipe client={goal} raster={raster} capsUrl={capsUrl} accessToken={accessToken} />
+        ) : null}
+      </UseInChoices>
+    </Dialog>
   )
 }
 
@@ -236,7 +166,7 @@ function StreamRecipe({
       ) : (
         <div className="use-in__credrow">
           <button type="button" className="btn btn--sm" onClick={() => setShowMint(true)}>
-            + Token
+            Create token
           </button>
           <span className="modal__muted">you’ll paste it as the password when the app asks.</span>
         </div>
@@ -389,7 +319,7 @@ function ValuesRecipe({
       ) : (
         <div className="use-in__credrow">
           <button type="button" className="btn btn--sm" onClick={() => setShowMint(true)}>
-            + Token
+            Create token
           </button>
           <span className="modal__muted">you’ll paste it as the password when the app asks.</span>
         </div>

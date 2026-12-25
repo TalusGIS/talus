@@ -137,6 +137,11 @@ county layer, four vCPUs carry about fifteen simultaneous requests, roughly 150 
 typical duty cycles, and adding CPU raises that ceiling. The one allowance anywhere is the Talus+
 AI assists, which pause at their ceiling and never bill on their own.
 
+**Does Talus+ need a connection to Talus?** No. An administrator downloads each Talus+ release by
+hand, on any computer with internet access, and copies it to the server. The server never fetches it,
+and it checks the license by itself. For a site with no internet connection, we ship a USB drive
+instead. The one part of Talus+ that uses our service is the AI assists, and only if you turn them on.
+
 **Do we need Kubernetes?** No. The graceful ladder is: one host → externalize the database and
 storage to managed services if you outgrow it → orchestration only if you genuinely reach that
 scale. Talus does not push you up the ladder.
@@ -213,8 +218,8 @@ safety copy first, and puts the old release back by itself if the new one fails 
   tokens only in a header, by decision (QGIS and Pro never needed a URL token; a token in a URL
   leaks into browser history and proxy logs). On an editing-enabled public layer GeoLibre will offer
   the save, Talus refuses it with a 401, and nothing is written.
-- **Can we bring our ArcGIS web maps across?** Yes, one public web map at a time (**Catalog → Import
-  an ArcGIS web map**). The layers arrive in order as live references to the services they already
+- **Can we bring our ArcGIS web maps across?** Yes, one public web map at a time (**Catalog → Import →
+  An ArcGIS web map**). The layers arrive in order as live references to the services they already
   use, and any feature layer can be copied into Talus with its single-symbol, unique-value or
   number-range colors. A report lists everything that did not come across, such as Arcade
   expressions, layer groups and vector tile layers. Dashboards, story maps and apps are still rebuilt.
