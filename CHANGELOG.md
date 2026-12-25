@@ -3,6 +3,73 @@
 All notable changes to Talus GIS are documented here. Versions follow semantic
 versioning; entries describe the product surface, not internal development history.
 
+## v1.6.0 (2026-12-25)
+
+The portal's dialogs, pages and buttons rebuilt to one pattern, with one Import and one New layer in the Catalog. Transfer now moves everything a departing person owns. **A new api image. No database
+migration.**
+
+### ★ Read before upgrading
+
+- **Upgrade with the command or by the standard procedure,** both in `docs/upgrade-runbook.md`, from 1.5.1, 1.5.0, 1.4.0, any 1.3 release, 1.2.0 or any 1.1 release. Coming from before 1.5.0, read the
+  1.5.0 entry below as well: that release has a database migration.
+- **Talus+ needs the 1.6.0 bundle.** Keep it outside the install folder.
+- **Talus Field updates itself.** After the upgrade, open it once with a signal, close it fully and open it again.
+- **Buttons have moved.** Nothing has to be set up again, and nothing people made is changed. The user guides in `docs/` describe the screens as they are now.
+- **An account that still owns anything cannot be deleted.** Use Transfer… on the Users page first; it now moves everything the person owns.
+
+### Changed
+
+**The Catalog**
+
+- **Import and New layer take the place of six buttons on the Layers tab.** Import asks first what you are bringing in: a file, a web address, an ArcGIS web map, an XLSForm or a list of addresses. New
+  layer asks what kind: a blank layer, a table or a task layer. The Maps tab has Import as well, for an ArcGIS web map.
+- **Talus+: the Dashboards, Stories and Reports lists have the Catalog's search and filters.**
+- On a layer's table page, the button that adds features from a file is named **Import features**.
+
+**Dialogs and pages**
+
+- **Dialogs work one way across the portal.** Escape closes a dialog. A click beside it no longer does, and a dialog asks before it discards what you entered. Cancel is at the left and the one filled
+  button at the right.
+- **Manage lists its sections down the left and stays open when you save.** It says Saved, and asks before it drops something you entered. The same frame serves a layer, a map, a raster, a reference and
+  a field project. Use in… opens on its choices.
+- **Admin: the Users page has a search, and a ⋯ menu in each row** for Transfer…, Reset password, Disable and Delete. **Backups** is now **Backups & recovery,** and shows first what is in effect: the last
+  good backup, the schedule, how long backups are kept, and encryption.
+- **In a map, each tab of a layer's panel says where a change goes:** to this map only, or to the layer in every map that uses it. A change to the layer is saved with **Save to layer**.
+- **Reset to default on the Style and Form tabs asks first.** It writes to the layer for every map, and on the Form tab it removes the layer's whole form.
+- **Talus+: the dashboard, story map and report editors have a bar across the top with Save always in view,** and ask before unsaved work is lost.
+- **Sign out asks first** when a map, dashboard, story map or report has unsaved changes.
+- **Text, borders and focus marks are easier to see** in the light and the dark theme: small labels, the outlines of fields and buttons, and the off position of a switch.
+
+**People and ownership**
+
+- **Transfer moves everything a departing person owns.** On the Users page, Transfer… now moves rasters, field projects, picklists and groups and, on Talus+, dashboards, stories and reports, as well as
+  maps and layers. It then lists what is left to do: a report the new owner cannot run until its layers are shared with them, a field project whose crews need a new file, and a picklist that was renamed
+  because the new owner already had one of that name.
+- **An account cannot be deleted while the person still owns any of these.** Before, only maps and layers held a delete back. The refusal names what is still owned.
+- **Disable says first what will stop:** how many field projects' crews lose their connection, and how many scheduled reports pause.
+- **A picklist, dashboard, story or report can be given a new owner by itself:** a picklist on the Domains page, the others in their Share dialog. A report is transferred by an administrator only.
+- **A field project that has changed owners can no longer be regenerated,** because it still signs its crews in as the person who generated it. Generate a new one from its map and send crews the new
+  file. The same holds while that person's account is disabled.
+
+**Talus Field (Talus+)**
+
+- **With a weak signal, the maps on the phone come first.** When the server is slow to answer, the list shows the packs already on the phone after a moment. After ten seconds it says that Talus is not
+  answering and offers Try again.
+
+### Fixed
+
+- **Editing a user no longer changes what it could not read.** If the server could not read a person's role or groups, saving their record could make them a viewer or take them out of their other
+  groups. Neither is sent now unless you choose it.
+- **Import: a coordinate system belongs to the file you chose it for.** One chosen for a file was also used for the next file picked in the same window, which could put a layer in the wrong place. The
+  same went for a time zone.
+- **Talus+: New ▸ Dashboard, Story map or Report, chosen from inside an editor of the same kind, opens an empty editor.** It kept the open item on screen as the new one, and Create made a copy of it.
+- **Talus+: opening a story or a dashboard that shows a map no longer leaves "recovered" unsaved changes on that map.** Restoring them and saving could write the story's or the dashboard's view into the
+  map.
+- **Talus+: Tasks ▸ Assign no longer reopens a task that was completed in the meantime.**
+- **Talus+: the New menu offers Dashboard, Story map and Report to publishers and administrators only.** A viewer was offered all three, and each opened a page that said the editor isn't available.
+- **Smaller fixes:** a Test result in Admin's Geocoders or Delivery targets no longer shows in the next form opened; Import drops a Check that answers after the address was changed; Import's "Existing
+  layer" lists every layer, not only those the Catalog's filters were showing; Transfer… offers only people who can sign in; when the first save of a map is refused, the reason is in the Save map dialog.
+
 ## v1.5.1 (2026-12-21)
 
 Sign out in Talus Field, and backups that say so when they fail. **A new api image. No database migration.**
